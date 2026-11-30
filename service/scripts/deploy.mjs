@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { plan, refusal } from "./lib/deploy-plan.mjs";
+import { deployCredsFor } from "./lib/secrets-manifest.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8" }).trim();
@@ -13,8 +14,10 @@ const tryGit = (...a) => {
   }
 };
 
-function run(command, args) {
-  const done = spawnSync(command, args, { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
+function run(command, args, env = {}) {
+  const done = spawnSync(command, args, {
+    cwd: root, stdio: "inherit", shell: process.platform === "win32", env: { ...process.env, ...env },
+  });
   if (done.status !== 0) {
     console.error(`${command} ${args.join(" ")} failed. Nothing was deployed`);
     process.exit(1);
@@ -39,4 +42,4 @@ const step = plan(args[0]);
 run("npm", ["run", "typecheck"]);
 run("npm", ["test"]);
 console.log(`Deploying ${step.worker} (${step.stage})`);
-run("npx", ["wrangler", ...step.wrangler]);
+run("op", ["run", "--", "npx", "wrangler", ...step.wrangler], deployCredsFor(step.stage));

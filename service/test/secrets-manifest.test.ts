@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { secretsFor, VAULTS } from "../scripts/lib/secrets-manifest.mjs";
+import { deployCredsFor, secretsFor, VAULTS } from "../scripts/lib/secrets-manifest.mjs";
 import { STAGES } from "../src/stage";
 
 describe("secrets manifest", () => {
@@ -9,7 +9,7 @@ describe("secrets manifest", () => {
   });
 
   it.each(STAGES)("%s reads only its own vault", (stage) => {
-    for (const ref of Object.values(secretsFor(stage))) {
+    for (const ref of [...Object.values(secretsFor(stage)), ...Object.values(deployCredsFor(stage))]) {
       expect(ref.startsWith(`op://${VAULTS[stage]}/`)).toBe(true);
     }
   });
@@ -24,5 +24,6 @@ describe("secrets manifest", () => {
   it("refuses an unknown stage", () => {
     expect(() => secretsFor("constructor")).toThrow();
     expect(() => secretsFor("dev")).toThrow();
+    expect(() => deployCredsFor("dev")).toThrow();
   });
 });
