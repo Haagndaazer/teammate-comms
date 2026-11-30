@@ -149,7 +149,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       return new Response("this ticket is no longer valid", { status: 403 });
     }
     const mine = this.socketsOf(agent).sort((a, b) => a.bound.at - b.bound.at);
-    while (mine.length >= LINK.socketsPerAgent) this.drop(mine.shift()!.socket, { t: "replaced" }, 1000);
+    while (mine.length >= LINK.socketsPerAgent) this.drop(mine.shift()!.socket, { t: "displaced" }, 1000);
     if (this.open().length >= LINK.sockets) {
       return new Response("too many connections for this account", { status: 429 });
     }

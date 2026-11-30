@@ -3,7 +3,7 @@ import { bearer, identify, type Identity } from "./auth";
 import { readStage, type Stage, type StageEnv } from "./stage";
 import { canIssue, readTicket, type TicketClaims } from "./ticket";
 
-export const SERVICE_VERSION = "0.4.0";
+export const SERVICE_VERSION = "0.4.1";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";

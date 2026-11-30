@@ -93,13 +93,22 @@ class FakeService:
 
     def read(self, conn):
         """One client frame: (opcode, unmasked payload)."""
-        head = conn.recv(2)
+        def exact(n):
+            data = b""
+            while len(data) < n:
+                chunk = conn.recv(n - len(data))
+                if not chunk:
+                    return data
+                data += chunk
+            return data
+
+        head = exact(2)
         if len(head) < 2:
             return None, b""
         size = head[1] & 0x7F
         masked = bool(head[1] & 0x80)
-        mask = conn.recv(4) if masked else b"\x00" * 4
-        payload = conn.recv(size) if size else b""
+        mask = exact(4) if masked else b"\x00" * 4
+        payload = exact(size)
         out = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
         self.received.append((head[0] & 0x0F, out, masked))
         return head[0] & 0x0F, out
@@ -123,7 +132,7 @@ def wait_for(test, seconds=5.0):
 
 def test_wake_rules():
     m = wake.new_memory()
-    check(wake.on_state(m, {"unread": 2, "latest": 5}, 0) is False, "the first state never wakes: register already reported it")
+    check(wake.on_state(m, {"unread": 2, "latest": 5}, 0, announced=True) is False, "the first state does not wake when register reports it")
     check(wake.on_tick(m, 10_000, True) is False, "and mail present at linking is not nudged")
     check(wake.on_state(m, {"unread": 3, "latest": 6, "urgent": True}, 100) is True, "newer mail wakes")
     check(m["urgent"] is True, "and carries the urgent flag")
@@ -139,6 +148,19 @@ def test_wake_rules():
     check(wake.on_tick(m, 3000 + 500, False) is False, "a durable-wake harness is never nudged")
     m["pending"] = True
     check(wake.on_tick(m, 3001, False) is True, "but a wake that could not be delivered is retried")
+    wake.not_delivered(m, 4000, failed=False)
+    check(wake.on_tick(m, 4001, False) is False and wake.on_tick(m, 4002, False) is True, "a busy wake is retried after two seconds")
+    for n in range(1, wake.RETRY_MAX_FAILURES + 1):
+        wake.not_delivered(m, 5000, failed=True)
+        check(wake.on_tick(m, 5000 + 10 * n - 1, False) is False and wake.on_tick(m, 5000 + 10 * n, False) is True,
+              f"failed wake {n} is retried after {10 * n} seconds")
+    wake.not_delivered(m, 6000, failed=True)
+    check(wake.on_tick(m, 10 ** 7, False) is False, "and given up after repeated failures")
+    check(wake.on_state(m, {"unread": 2, "latest": 8}, 7000) is True and m["failures"] == 0, "until new mail arrives")
+    late = wake.new_memory()
+    check(wake.on_state(late, {"unread": 3, "latest": 4}, 0, announced=False) is True, "a first state nobody reported to the agent does wake")
+    told = wake.new_memory()
+    check(wake.on_state(told, {"unread": 3, "latest": 4}, 0, announced=True) is False, "one that register reports does not")
     for bad in ({"unread": "2", "latest": 9}, {"unread": True, "latest": 9}, {"latest": 9}, {"unread": 1}):
         check(wake.on_state(wake.new_memory(), bad, 0) is False, f"a malformed state is ignored: {bad}")
     check(wake.clean_session("  abc   def ") == "abc def", "a thread id is tidied")
@@ -160,6 +182,20 @@ def test_wake_rules():
     wait_for(lambda: not waker.thread.is_alive())
     check(runs == [["codex.exe", "queue", "--thread", "thread-1", "--message", "hello"]], "codex wake runs the queue command once")
     check(wake.CodexQueueWaker("t", lambda t: None, which=lambda name: None).wake("x", {}) is False, "no codex command means no wake")
+
+    class Done:
+        returncode = 3
+
+    bad = wake.CodexQueueWaker("t", lambda t: None, run=lambda argv, **k: Done(), which=lambda name: "codex")
+    bad.wake("x", {})
+    check(wait_for(bad.failed.is_set), "a codex queue that exits non-zero is reported as failed")
+
+    def boom(argv, **k):
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    slow_fail = wake.CodexQueueWaker("t", lambda t: None, run=boom, which=lambda name: "codex")
+    slow_fail.wake("x", {})
+    check(wait_for(slow_fail.failed.is_set), "and so is one that times out")
 
 
 def test_websocket_client():
@@ -183,6 +219,29 @@ def test_websocket_client():
         check(False, "a close frame ends the connection")
     except ws.Closed:
         check(True, "a close frame ends the connection")
+    c.close()
+    service.close()
+
+    def split(service, conn, n):
+        whole = frame(1, b"x" * 300)
+        conn.sendall(whole[:3])
+        time.sleep(0.6)
+        conn.sendall(whole[3:200])
+        time.sleep(0.6)
+        conn.sendall(whole[200:] + frame(1, b"first ", final=False))
+        time.sleep(0.6)
+        conn.sendall(frame(0, b"second"))
+        time.sleep(0.5)
+
+    service = FakeService(split)
+    c = ws.connect(service.url, "/link", TICKET)
+    got, idles = [], 0
+    while len(got) < 2 and idles < 40:
+        try:
+            got.append(c.receive(0.2))
+        except ws.Idle:
+            idles += 1
+    check(got == ["x" * 300, "first second"] and idles >= 3, f"a frame or message split across timeouts is read whole ({idles} timeouts)")
     c.close()
     service.close()
 
@@ -290,6 +349,46 @@ def test_session():
     time.sleep(0.5)
     check(service.connections == 1, "and is not retried")
     service.close()
+
+    def late_script(service, conn, n):
+        time.sleep(0.6)
+        conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode()))
+        time.sleep(0.3)
+        conn.sendall(frame(1, json.dumps({"t": "displaced"}).encode()))
+        time.sleep(0.5)
+
+    service = FakeService(late_script)
+    sent = []
+    server.FIRST_STATE_SECONDS = 0.2
+    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
+    session.initialized.set()
+    got = session.register({"ticket": TICKET})
+    server.FIRST_STATE_SECONDS = 15
+    check(got.get("linked") is False, f"register says so when the service has not answered yet: {got}")
+    check(wait_for(lambda: len(sent) >= 1), "and the late first state then wakes the session, since nobody reported it")
+    check("rm -rf" not in json.dumps(sent[0]) and "this agent" in sent[0]["params"]["content"], "an agent name with unsafe characters never reaches the wake")
+    check(wait_for(lambda: len(sent) >= 2) and "more than three" in sent[1]["params"]["content"], "a displaced program says why it stopped")
+    service.close()
+
+    def raising(message):
+        raise BrokenPipeError()
+
+    service = FakeService(lambda s, conn, n: (conn.sendall(state(0, 1)), time.sleep(0.3), conn.sendall(state(1, 2)), time.sleep(1.5)))
+    session = server.Session(send=raising, env={"TEAMMATE_COMMS_URL": service.url})
+    session.initialized.set()
+    session.register({"ticket": TICKET})
+    time.sleep(1.0)
+    check(session.link is not None and session.link.is_alive() and session.memory["pending"], "a wake that cannot be written does not kill the link")
+    session.close()
+    service.close()
+
+    failing = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
+    failing.link = object()
+    failing.waker = wake.CodexQueueWaker("t", lambda t: None, which=lambda name: None)
+    failing.waker.failed.set()
+    failing.memory.update(seeded=True, unread=1)
+    failing.tick()
+    check(failing.memory["pending"] and failing.memory["failures"] == 1 and not failing.waker.failed.is_set(), "a failed codex wake is queued for a retry")
 
     codex = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
     check("harness_session" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex must pass its thread id")

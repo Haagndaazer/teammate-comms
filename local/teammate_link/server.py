@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
 FIRST_STATE_SECONDS = 15
 TICKET_MAX_CHARS = 1024
+AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 REGISTER_TOOL = {
     "name": "register",
@@ -71,9 +73,6 @@ class Link(threading.Thread):
 
     def stop(self):
         self.stop_event.set()
-        connection = self.connection
-        if connection is not None:
-            connection.close()
 
     def _wait(self, seconds):
         deadline = time.monotonic() + seconds
@@ -83,6 +82,7 @@ class Link(threading.Thread):
     def _listen(self, connection):
         """None to connect again, or the reason this link is over."""
         last_heard = last_ping = time.monotonic()
+        self.heard_state = False
         while not self.stop_event.is_set():
             try:
                 text = connection.receive(POLL_SECONDS)
@@ -98,8 +98,9 @@ class Link(threading.Thread):
                         frame = None
                     kind = frame.get("t") if isinstance(frame, dict) else None
                     if kind == "state":
+                        self.heard_state = True
                         self.on_frame(self, frame)
-                    elif kind in ("replaced", "refused"):
+                    elif kind in ("replaced", "displaced", "refused"):
                         return kind
             if now - last_heard > SILENCE_SECONDS:
                 return None
@@ -112,12 +113,17 @@ class Link(threading.Thread):
         delay = 0.0
         while not self.stop_event.is_set():
             try:
+                self.heard_state = False
                 self.connection = self.connect(self.url, LINK_PATH, self.ticket)
-                delay = 0.0
                 ended = self._listen(self.connection)
+                if self.heard_state:
+                    delay = 0.0
             except ws.Refused as e:
                 ended = "ticket" if e.status in (401, 403) else None
             except ws.WsError:
+                ended = None
+            except Exception as e:
+                log(f"link error: {type(e).__name__}")
                 ended = None
             finally:
                 if self.connection is not None:
@@ -125,7 +131,10 @@ class Link(threading.Thread):
                     self.connection = None
             if ended is not None:
                 if ended != "stopped" and not self.stop_event.is_set():
-                    self.on_end(self, ended)
+                    try:
+                        self.on_end(self, ended)
+                    except Exception as e:
+                        log(f"could not report the link ending: {type(e).__name__}")
                 return
             delay = random.uniform(0, 5) if delay == 0.0 else min(BACKOFF_MAX_SECONDS, delay * 2)
             self._wait(delay + random.uniform(0, 1))
@@ -134,6 +143,7 @@ class Link(threading.Thread):
 ENDINGS = {
     "ticket": "its ticket is no longer accepted",
     "replaced": "this agent name was registered again, here or in another session",
+    "displaced": "more than three programs were linked as this agent and this was the oldest",
     "refused": "this agent was removed",
 }
 
@@ -155,23 +165,31 @@ class Session:
         self.first = threading.Event()
         self.first_frame = None
         self.ended = None
+        self.session_id = None
+        self.reporting = False
 
     def _emit(self, text):
         if not self.initialized.is_set() or self.waker is None:
             return False
-        return self.waker.wake(text, {"count": str(self.memory["unread"]), "agent": self.agent or ""})
+        try:
+            return self.waker.wake(text, {"count": str(self.memory["unread"]), "agent": self.agent or ""})
+        except Exception as e:
+            log(f"wake failed: {type(e).__name__}")
+            return False
 
     def _wake(self):
-        sent = self._emit(wake.wake_text(self.agent, self.memory["unread"], self.memory["urgent"]))
-        self.memory["pending"] = not sent
+        if not self._emit(wake.wake_text(self.agent or "this agent", self.memory["unread"], self.memory["urgent"])):
+            wake.not_delivered(self.memory, self.clock(), failed=False)
+            if not self.initialized.is_set():
+                self.memory["retry_at"] = 0.0
 
     def on_frame(self, link, frame):
         with self.lock:
             if link is not self.link:
                 return
-            if isinstance(frame.get("agent"), str):
-                self.agent = frame["agent"][:64]
-            should = wake.on_state(self.memory, frame, self.clock())
+            if isinstance(frame.get("agent"), str) and AGENT_RE.match(frame["agent"]):
+                self.agent = frame["agent"]
+            should = wake.on_state(self.memory, frame, self.clock(), announced=self.reporting)
             if self.first_frame is None:
                 self.first_frame = frame
                 self.first.set()
@@ -193,7 +211,13 @@ class Session:
 
     def tick(self):
         with self.lock:
-            if self.link is not None and wake.on_tick(self.memory, self.clock(), self.harness["renudge"]):
+            if self.link is None:
+                return
+            failed = getattr(self.waker, "failed", None)
+            if failed is not None and failed.is_set():
+                failed.clear()
+                wake.not_delivered(self.memory, self.clock(), failed=True)
+            if wake.on_tick(self.memory, self.clock(), self.harness["renudge"]):
                 self._wake()
 
     def register(self, arguments):
@@ -209,7 +233,7 @@ class Session:
                 return {"refused": "on Codex, pass your thread id as harness_session"}
         with self.lock:
             old = self.link
-            if old is not None and old.ticket == ticket and old.is_alive():
+            if old is not None and old.ticket == ticket and old.is_alive() and session == self.session_id:
                 return {"linked": True, "agent": self.agent, "unread": self.memory["unread"], "note": "already linked with this ticket"}
             self.waker = (wake.CodexQueueWaker(session, log) if self.harness["wake"] == "codex-queue"
                           else wake.ChannelWaker(self.send))
@@ -218,6 +242,8 @@ class Session:
             self.first_frame = None
             self.ended = None
             self.agent = None
+            self.session_id = session
+            self.reporting = True
             first = self.first
             self.link = self.link_factory(self.url, ticket, self.on_frame, self.on_end)
             link = self.link
@@ -226,6 +252,7 @@ class Session:
         link.start()
         first.wait(FIRST_STATE_SECONDS)
         with self.lock:
+            self.reporting = False
             if self.ended is not None:
                 return {"refused": f"not linked: {ENDINGS.get(self.ended, self.ended)}. Call the remote register tool again for a new ticket"}
             if self.first_frame is None:
@@ -268,6 +295,20 @@ def handle(session, message):
     return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "method not found"}}
 
 
+def answer(session, message):
+    try:
+        reply = handle(session, message)
+    except Exception as e:
+        log(f"request failed: {type(e).__name__}")
+        reply = ({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32603, "message": "internal error"}}
+                 if message.get("id") is not None else None)
+    if reply is not None:
+        try:
+            send_message(reply)
+        except OSError:
+            pass
+
+
 def main():
     session = Session()
     stop = threading.Event()
@@ -292,14 +333,10 @@ def main():
             if not isinstance(message, dict):
                 send_message({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
                 continue
-            try:
-                reply = handle(session, message)
-            except Exception as e:
-                log(f"request failed: {type(e).__name__}")
-                reply = ({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32603, "message": "internal error"}}
-                         if message.get("id") is not None else None)
-            if reply is not None:
-                send_message(reply)
+            if message.get("method") == "tools/call":
+                threading.Thread(target=answer, args=(session, message), daemon=True).start()
+            else:
+                answer(session, message)
     finally:
         stop.set()
         session.close()

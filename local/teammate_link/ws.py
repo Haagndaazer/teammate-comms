@@ -48,8 +48,11 @@ class Connection:
         self.buffer = leftover
         self.send_lock = threading.Lock()
         self.closed = False
+        self.parts = None
+        self.total = 0
 
-    def _exact(self, n):
+    # Nothing is consumed until a whole frame is buffered, so a timeout can never split one.
+    def _fill(self, n):
         while len(self.buffer) < n:
             try:
                 chunk = self.sock.recv(4096)
@@ -60,22 +63,29 @@ class Connection:
             if not chunk:
                 raise Closed("the connection ended")
             self.buffer += chunk
-        out, self.buffer = self.buffer[:n], self.buffer[n:]
-        return out
 
     def _frame(self):
-        first, second = self._exact(2)
+        self._fill(2)
+        first, second = self.buffer[0], self.buffer[1]
         if first & 0x70 or second & 0x80:
             raise WsError("a frame used an extension or was masked")
         size = second & 0x7F
+        start = 2
         if size == 126:
-            size = struct.unpack(">H", self._exact(2))[0]
+            self._fill(4)
+            size = struct.unpack(">H", self.buffer[2:4])[0]
+            start = 4
         elif size == 127:
-            size = struct.unpack(">Q", self._exact(8))[0]
+            self._fill(10)
+            size = struct.unpack(">Q", self.buffer[2:10])[0]
+            start = 10
         opcode = first & 0x0F
         if size > MAX_MESSAGE_BYTES or (opcode >= 8 and (size > 125 or not first & 0x80)):
             raise WsError("a frame was too large")
-        return bool(first & 0x80), opcode, self._exact(size)
+        self._fill(start + size)
+        payload = self.buffer[start:start + size]
+        self.buffer = self.buffer[start + size:]
+        return bool(first & 0x80), opcode, payload
 
     def _send(self, opcode, payload):
         mask = os.urandom(4)
@@ -99,8 +109,6 @@ class Connection:
     def receive(self, timeout):
         """The next text message. Raises Idle when nothing arrived in time, Closed when it ended."""
         self.sock.settimeout(timeout)
-        parts = None
-        total = 0
         while True:
             final, opcode, payload = self._frame()
             if opcode == 9:
@@ -114,18 +122,20 @@ class Connection:
                 except Closed:
                     pass
                 raise Closed("the server closed the connection")
-            if opcode == 1 and parts is None:
-                parts = [payload]
-            elif opcode == 0 and parts is not None:
-                parts.append(payload)
+            if opcode == 1 and self.parts is None:
+                self.parts = [payload]
+                self.total = 0
+            elif opcode == 0 and self.parts is not None:
+                self.parts.append(payload)
             else:
                 raise WsError("an unexpected frame arrived")
-            total += len(payload)
-            if total > MAX_MESSAGE_BYTES:
+            self.total += len(payload)
+            if self.total > MAX_MESSAGE_BYTES:
                 raise WsError("a message was too large")
             if final:
+                whole, self.parts = b"".join(self.parts), None
                 try:
-                    return b"".join(parts).decode("utf-8")
+                    return whole.decode("utf-8")
                 except UnicodeDecodeError:
                     raise WsError("a message was not valid text")
 
@@ -146,11 +156,16 @@ class Connection:
 def connect(url, path, token):
     host, port, secure = endpoint(url)
     try:
-        sock = socket.create_connection((host, port), timeout=CONNECT_SECONDS)
-        if secure:
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        raw = socket.create_connection((host, port), timeout=CONNECT_SECONDS)
     except OSError as e:
         raise Closed(str(e))
+    sock = raw
+    if secure:
+        try:
+            sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+        except (OSError, ValueError) as e:
+            raw.close()
+            raise Closed(str(e))
     key = base64.b64encode(os.urandom(16)).decode("ascii")
     name = host if port in (80, 443) else f"{host}:{port}"
     request = (
@@ -184,7 +199,8 @@ def connect(url, path, token):
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
     accept = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
-    if headers.get("upgrade", "").lower() != "websocket" or headers.get("sec-websocket-accept") != accept:
+    if (headers.get("upgrade", "").lower() != "websocket" or "upgrade" not in headers.get("connection", "").lower()
+            or headers.get("sec-websocket-accept") != accept or "sec-websocket-extensions" in headers):
         sock.close()
         raise WsError("the server did not complete the handshake")
     return Connection(sock, leftover)

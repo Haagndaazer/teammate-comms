@@ -5,6 +5,9 @@ import threading
 
 REEMIT_BASE_SECONDS = 120
 REEMIT_MAX_ATTEMPTS = 3
+RETRY_BUSY_SECONDS = 2
+RETRY_FAILED_SECONDS = 10
+RETRY_MAX_FAILURES = 5
 CODEX_QUEUE_TIMEOUT_SECONDS = 20
 SESSION_MAX_CHARS = 200
 
@@ -34,11 +37,22 @@ def wake_text(agent, unread, urgent):
 
 
 def new_memory():
-    return {"seeded": False, "latest": 0, "unread": 0, "urgent": False, "attempts": 0, "last_emit": None, "pending": False}
+    return {"seeded": False, "latest": 0, "unread": 0, "urgent": False, "attempts": 0, "last_emit": None,
+            "pending": False, "retry_at": 0.0, "failures": 0}
 
 
-def on_state(memory, frame, now):
-    """Fold one state frame in. True when the session should be woken now."""
+def not_delivered(memory, now, failed):
+    """Records that a wake did not reach the session, so on_tick offers it again."""
+    memory["pending"] = True
+    if failed:
+        memory["failures"] += 1
+    memory["retry_at"] = now + (RETRY_FAILED_SECONDS * memory["failures"] if failed else RETRY_BUSY_SECONDS)
+
+
+def on_state(memory, frame, now, announced=False):
+    """Fold one state frame in. True when the session should be woken now.
+
+    announced: this frame is being reported to the agent directly, so it needs no wake."""
     unread = frame.get("unread")
     latest = frame.get("latest")
     if isinstance(unread, bool) or isinstance(latest, bool) or not isinstance(unread, int) or not isinstance(latest, int):
@@ -47,18 +61,22 @@ def on_state(memory, frame, now):
     memory["urgent"] = frame.get("urgent") is True
     if not memory["seeded"]:
         memory["seeded"] = True
-        memory["latest"] = latest
-        return False
+        if announced:
+            memory["latest"] = latest
+            return False
     if memory["unread"] == 0:
         memory["latest"] = max(memory["latest"], latest)
         memory["attempts"] = 0
         memory["last_emit"] = None
         memory["pending"] = False
+        memory["failures"] = 0
         return False
     if latest > memory["latest"]:
         memory["latest"] = latest
         memory["attempts"] = 0
         memory["last_emit"] = now
+        memory["pending"] = False
+        memory["failures"] = 0
         return True
     return False
 
@@ -68,6 +86,9 @@ def on_tick(memory, now, renudge):
     if memory["unread"] == 0:
         return False
     if memory["pending"]:
+        if memory["failures"] > RETRY_MAX_FAILURES or now < memory["retry_at"]:
+            return False
+        memory["pending"] = False
         return True
     if not renudge or memory["last_emit"] is None or memory["attempts"] >= REEMIT_MAX_ATTEMPTS:
         return False
@@ -96,6 +117,7 @@ class CodexQueueWaker:
         self.which = which
         self.thread = None
         self.warned = False
+        self.failed = threading.Event()
 
     def wake(self, content, meta):
         cli = self.which("codex")
@@ -109,11 +131,14 @@ class CodexQueueWaker:
 
         def go():
             try:
-                self.run([cli, "queue", "--thread", self.session, "--message", content],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         timeout=CODEX_QUEUE_TIMEOUT_SECONDS)
+                done = self.run([cli, "queue", "--thread", self.session, "--message", content],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=CODEX_QUEUE_TIMEOUT_SECONDS)
+                if getattr(done, "returncode", 0) != 0:
+                    self.failed.set()
             except Exception as e:
                 self.log(f"codex queue failed: {type(e).__name__}")
+                self.failed.set()
 
         self.thread = threading.Thread(target=go, daemon=True)
         self.thread.start()

@@ -336,7 +336,7 @@ describe("link socket", () => {
     }
     const extra = await open(account, "bob");
     await extra.json();
-    expect(await links[0]!.json()).toEqual({ t: "replaced" });
+    expect(await links[0]!.json()).toEqual({ t: "displaced" });
     await expect(links[1]!.next()).rejects.toThrow("no frame");
   });
 
