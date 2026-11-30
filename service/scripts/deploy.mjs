@@ -1,0 +1,42 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { plan, refusal } from "./lib/deploy-plan.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8" }).trim();
+const tryGit = (...a) => {
+  try {
+    return git(...a);
+  } catch {
+    return "";
+  }
+};
+
+function run(command, args) {
+  const done = spawnSync(command, args, { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
+  if (done.status !== 0) {
+    console.error(`${command} ${args.join(" ")} failed. Nothing was deployed`);
+    process.exit(1);
+  }
+}
+
+const args = process.argv.slice(2);
+git("fetch", "--quiet");
+const stop = refusal({
+  args,
+  branch: git("rev-parse", "--abbrev-ref", "HEAD"),
+  dirty: git("status", "--porcelain") !== "",
+  head: git("rev-parse", "HEAD"),
+  remoteHead: tryGit("rev-parse", "@{upstream}"),
+});
+if (stop) {
+  console.error(stop);
+  process.exit(1);
+}
+
+const step = plan(args[0]);
+run("npm", ["run", "typecheck"]);
+run("npm", ["test"]);
+console.log(`Deploying ${step.worker} (${step.stage})`);
+run("npx", ["wrangler", ...step.wrangler]);

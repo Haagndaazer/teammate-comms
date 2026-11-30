@@ -21,3 +21,8 @@ dist/
 cloud-mailbox-worker/.wrangler/
 cloud-mailbox-worker/.dev.vars
 cloud-mailbox-worker/node_modules/
+
+# Hosted service Worker: dependencies, local wrangler state and dev secrets.
+service/node_modules/
+service/.wrangler/
+service/.dev.vars

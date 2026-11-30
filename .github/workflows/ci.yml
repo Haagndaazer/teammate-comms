@@ -75,3 +75,18 @@ jobs:
       - name: Run mailbox Worker suite
         if: ${{ !cancelled() }}
         run: node --test cloud-mailbox-worker/test/mailbox.test.mjs cloud-mailbox-worker/test/email.test.mjs cloud-mailbox-worker/test/emailbox.test.mjs cloud-mailbox-worker/test/emailsend.test.mjs
+
+  service:
+    name: hosted service (Worker)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Install
+        run: npm ci
+      - name: Type-check
+        run: npm run typecheck
+      - name: Test
+        run: npm test

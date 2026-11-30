@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "teammate-comms-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "staging.teammatecomms.app", "custom_domain": true }],
+  "observability": { "enabled": true },
+  "vars": {
+    "STAGE": "staging",
+    "PUBLIC_ORIGIN": "https://staging.teammatecomms.app",
+    "MCP_RESOURCE": "https://staging.teammatecomms.app/mcp",
+    "AUTH_ISSUER": "https://beautiful-nebula-28-staging.authkit.app"
+  }
+}

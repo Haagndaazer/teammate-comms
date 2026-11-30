@@ -1,0 +1,58 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { STAGE_RULES } from "../scripts/lib/deploy-plan.mjs";
+import { readStage, STAGES, type StageName } from "../src/stage";
+
+const root = resolve(__dirname, "..");
+const load = (stage: StageName) => JSON.parse(readFileSync(resolve(root, STAGE_RULES[stage].config), "utf8"));
+const configs = Object.fromEntries(STAGES.map((s) => [s, load(s)]));
+const leaves = (value: unknown): string[] =>
+  typeof value === "string" ? [value]
+    : value && typeof value === "object" ? Object.values(value).flatMap(leaves)
+      : [];
+
+describe("wrangler configs", () => {
+  it("has no default config, so a bare deploy cannot reach a stage", () => {
+    for (const name of ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
+      expect(existsSync(resolve(root, name)), name).toBe(false);
+    }
+  });
+
+  it.each(STAGES)("%s is a standalone, valid stage", (stage) => {
+    const config = configs[stage];
+    expect(config.env).toBeUndefined();
+    expect(config.name).toBe(STAGE_RULES[stage].worker);
+    expect(config.workers_dev).toBe(false);
+    expect(config.preview_urls).toBe(false);
+    expect(config.vars.STAGE).toBe(stage);
+    expect(readStage(config.vars)).not.toHaveProperty("error");
+    expect(config.routes.map((r: { pattern: string }) => `https://${r.pattern}`)).toEqual([config.vars.PUBLIC_ORIGIN]);
+  });
+
+  it("shares no name, host, issuer or binding id between stages", () => {
+    const { staging, production } = configs;
+    expect(staging.name).not.toBe(production.name);
+    expect(staging.vars.PUBLIC_ORIGIN).not.toBe(production.vars.PUBLIC_ORIGIN);
+    if (staging.vars.AUTH_ISSUER !== "") expect(staging.vars.AUTH_ISSUER).not.toBe(production.vars.AUTH_ISSUER);
+    const ids = (config: Record<string, unknown>) =>
+      Object.entries(config)
+        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars"].includes(key))
+        .flatMap(([, value]) => leaves(value));
+    const shared = ids(staging).filter((id) => ids(production).includes(id));
+    expect(shared).toEqual([]);
+  });
+
+  it("keeps the same runtime settings on both stages", () => {
+    const { staging, production } = configs;
+    expect(staging.compatibility_date).toBe(production.compatibility_date);
+    expect(staging.compatibility_flags).toEqual(production.compatibility_flags);
+    expect(Object.keys(staging.vars).sort()).toEqual(Object.keys(production.vars).sort());
+  });
+
+  it("names production nowhere in the staging config", () => {
+    const text = readFileSync(resolve(root, STAGE_RULES.staging.config), "utf8");
+    expect(text).not.toContain('"teammate-comms"');
+    expect(text.replaceAll("staging.teammatecomms.app", "")).not.toContain("teammatecomms.app");
+  });
+});
