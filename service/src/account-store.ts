@@ -19,7 +19,7 @@ export type Kind = (typeof KINDS)[number];
 export type Priority = (typeof PRIORITIES)[number];
 
 export const BAD_KEY =
-  "that agent name and key do not match. If you are this agent coming back after a restart, call register with the same name; otherwise register under a different name";
+  "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again";
 export const NO_RECIPIENT = "there is no agent by that name in this account. Call roster to see who is registered";
 
 type Row = Record<string, string | number | null>;

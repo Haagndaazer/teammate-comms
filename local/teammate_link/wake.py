@@ -32,7 +32,7 @@ def clean_session(value):
 
 
 def wake_text(agent, unread, urgent):
-    text = f"\U0001F4EC {unread} unread message(s) on Teammate Comms for {agent}. Read them with the inbox tool."
+    text = f"\U0001F4EC {unread} unread message(s) on Teammate Comms for {agent}. Read them with the comms inbox tool."
     return f"{text} Urgent." if urgent else text
 
 

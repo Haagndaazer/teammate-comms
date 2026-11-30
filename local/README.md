@@ -13,9 +13,11 @@ It declares two MCP servers:
 
 1. Set `TEAMMATE_COMMS_URL=https://staging.teammatecomms.app` in the environment Claude Code
    starts from. Without it the plugin talks to production.
-2. Start Claude Code with this folder loaded as a plugin and its `wake` server allowed as
-   a channel (the development-channels flag). The exact command is confirmed in the first
-   Claude Code test and written here then.
+2. Start an interactive Claude Code session with this folder loaded as a plugin and its
+   `wake` server allowed as a channel:
+   `claude --plugin-dir "<repo>/local" --dangerously-load-development-channels plugin:teammate-comms-next@inline`
+   This form follows Claude Code's documentation; it has not been run yet. Leave
+   `TEAMMATE_COMMS_URL` unset rather than empty when you want production.
 3. Run `/mcp`, choose the `comms` server and sign in.
 4. Ask the session to join comms under a name. The bundled skill tells it how.
 

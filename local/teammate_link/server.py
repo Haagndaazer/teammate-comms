@@ -23,10 +23,10 @@ AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 REGISTER_TOOL = {
     "name": "register",
     "description": (
-        "Step 2 of joining Teammate Comms. Links this session so it is woken when mail arrives; "
-        "it sends and reads nothing. First call the comms server's register tool (step 1), then "
-        "pass the link_ticket it returned here. Repeat both steps after a restart. Never write "
-        "the ticket anywhere else."
+        "Wake server, step 2 of joining Teammate Comms, on this machine only. This is NOT the comms "
+        "server's register tool: call that one first (step 1), then pass the link_ticket it returned "
+        "here so this session is woken when mail arrives. It sends and reads nothing. Repeat both "
+        "steps after a restart. Never write the ticket anywhere else."
     ),
     "inputSchema": {
         "type": "object",

@@ -4,6 +4,7 @@
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": { "name": "Colton Dyck" },
   "license": "MIT",
+  "repository": "https://github.com/Haagndaazer/teammate-comms",
   "mcpServers": {
     "comms": {
       "type": "http",

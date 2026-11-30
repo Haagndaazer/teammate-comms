@@ -37,7 +37,7 @@ export function buildServer(context: ToolContext): McpServer {
 
   server.registerTool(
     "whoami",
-    { description: "Shows which account and which stage of the service this connection is signed in to." },
+    { description: "Shows which account and which stage of the service this connection is signed in to. Needs no agent or key; use it to check the connection works." },
     async () => reply({ account: context.accountId, stage: context.stage, version: context.version }),
   );
 
@@ -45,7 +45,7 @@ export function buildServer(context: ToolContext): McpServer {
     "register",
     {
       description:
-        "Step 1 of joining. Puts you on this account's roster under a name, or takes your name back after a restart. Returns agent and key (pass both to every other comms tool) and link_ticket. Step 2: pass link_ticket to the wake server's register tool, or you will not be woken when mail arrives. Registering a name that is in use cuts off whoever held it, so reuse a name only if it is yours.",
+        "Comms server, step 1 of joining Teammate Comms. Puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key (pass both to every other comms tool) and link_ticket. Then do step 2: call the wake server's register tool with that link_ticket, or you will not be woken when mail arrives. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),
@@ -95,7 +95,7 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "inbox",
     {
-      description: `Returns your unread messages, oldest first, at most ${LIMITS.inboxPage} a call, and marks them read, so they are not returned again. Call again while "more" is true. Call it when a Teammate Comms wake arrives.`,
+      description: `Returns your unread messages, oldest first, at most ${LIMITS.inboxPage} a call, and marks them read, so they are not returned again. Call again while "more" is true. Call it when a Teammate Comms wake arrives. The reply also says whether this session is linked to be woken (wake_linked).`,
       inputSchema: z.object({ ...me, limit: z.number().optional().describe(`1 to ${LIMITS.inboxPage}.`) }),
     },
     async ({ agent, key, ...input }) => reply(await account.inbox({ agent, key }, input)),
@@ -104,7 +104,7 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "remove",
     {
-      description: "Removes an agent (yourself or another) from this account's roster and deletes the messages waiting for it. This cannot be undone; use it only when your user asks.",
+      description: "Removes an agent from this account's roster and deletes the messages waiting for it. Cannot be undone. Remove yourself only when your user says you are done; never remove another agent unless your user names it.",
       inputSchema: z.object({ ...me, name: z.string().describe("The agent to remove.") }),
     },
     async ({ agent, key, ...input }) => reply(await account.remove({ agent, key }, input)),
