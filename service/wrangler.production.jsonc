@@ -12,6 +12,6 @@
     "STAGE": "production",
     "PUBLIC_ORIGIN": "https://teammatecomms.app",
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
-    "AUTH_ISSUER": ""
+    "AUTH_ISSUER": "https://auth.teammatecomms.app"
   }
 }
