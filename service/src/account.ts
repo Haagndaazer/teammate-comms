@@ -110,6 +110,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return { you: who.agent, wake_linked: this.linked(who.agent), ...this.store.unread(who.agent), agents: this.store.roster() };
   }
 
+  async update(caller: Caller, input: { project?: unknown; status?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return this.store.update(who.agent, input ?? {});
+  }
+
   async send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
@@ -149,13 +155,14 @@ export class Account extends DurableObject<Record<string, unknown>> {
       return new Response("this ticket is no longer valid", { status: 403 });
     }
     const mine = this.socketsOf(agent).sort((a, b) => a.bound.at - b.bound.at);
+    const at = Math.max(Date.now(), ...mine.map((entry) => entry.bound.at + 1));
     while (mine.length >= LINK.socketsPerAgent) this.drop(mine.shift()!.socket, { t: "displaced" }, 1000);
     if (this.open().length >= LINK.sockets) {
       return new Response("too many connections for this account", { status: 429 });
     }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment({ at: Date.now(), agent, instance } satisfies Bound);
+    pair[1].serializeAttachment({ at, agent, instance } satisfies Bound);
     pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent) }));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }

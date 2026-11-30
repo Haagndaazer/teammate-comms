@@ -175,6 +175,24 @@ export class AccountStore {
     });
   }
 
+  update(agent: string, about: { project?: unknown; status?: unknown }): { agent: string; project: string | null; status: string | null } | Refusal {
+    const project = field(about.project);
+    if (refused(project)) return project;
+    const status = field(about.status);
+    if (refused(status)) return status;
+    if (project === undefined && status === undefined) return { error: "give a status, a project, or both" };
+    this.sql.exec(
+      "UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END WHERE name = ?",
+      project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, agent,
+    );
+    const row = this.rows("SELECT name, project, status FROM agents WHERE name = ?", agent)[0]!;
+    return {
+      agent: String(row.name),
+      project: row.project === null ? null : String(row.project),
+      status: row.status === null ? null : String(row.status),
+    };
+  }
+
   // The agent's stored name and instance when the key matches, else null.
   check(name: unknown, keyHash: string): { agent: string; instance: string } | null {
     const row = typeof name === "string" && name.length <= 32

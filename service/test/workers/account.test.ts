@@ -48,6 +48,17 @@ describe("registration", () => {
     expect(await account.roster(back)).toMatchObject({ agents: [{ name: "canary", kind: "cloud", project: "demo", status: null }] });
   });
 
+  it("updates status and project without a new key or ticket", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada", { project: "demo" });
+    expect(await account.update(ada, { status: "reviewing" })).toEqual({ agent: "ada", project: "demo", status: "reviewing" });
+    expect(await account.update(ada, { project: "", status: "done" })).toEqual({ agent: "ada", project: null, status: "done" });
+    expect(await account.update(ada, {})).toHaveProperty("error");
+    expect(await account.update(ada, { status: 7 })).toHaveProperty("error");
+    expect(await account.update({ agent: "ada", key: "x" }, { status: "hi" })).toEqual({ error: BAD_KEY });
+    expect(await account.roster(ada)).toMatchObject({ agents: [{ name: "ada", status: "done", project: null }] });
+  });
+
   it("refuses a bad kind and an oversized field", async () => {
     const account = fresh();
     expect(await account.register({ name: "a", kind: "robot" })).toHaveProperty("error");

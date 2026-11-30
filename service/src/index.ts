@@ -50,6 +50,7 @@ const app = createApp({
         };
       },
       roster: (caller) => stub.roster(caller),
+      update: (caller, input) => stub.update(caller, input),
       send: (caller, input) => stub.send(caller, input),
       inbox: (caller, input) => stub.inbox(caller, input),
       remove: (caller, input) => stub.remove(caller, input),

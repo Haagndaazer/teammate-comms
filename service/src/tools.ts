@@ -6,6 +6,7 @@ import { LIMITS, refused } from "./account-store";
 export interface AccountApi {
   register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown }): Promise<unknown>;
   roster(caller: Caller): Promise<unknown>;
+  update(caller: Caller, input: { project?: unknown; status?: unknown }): Promise<unknown>;
   send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown }): Promise<unknown>;
   inbox(caller: Caller, input: { limit?: unknown }): Promise<unknown>;
   remove(caller: Caller, input: { name?: unknown }): Promise<unknown>;
@@ -44,7 +45,7 @@ export function buildServer(context: ToolContext): McpServer {
     "register",
     {
       description:
-        "Join this account's roster under a name, or take a name over again after a restart. Returns your agent name and a key; pass both to every other tool. Also returns link_ticket: pass it to the local register tool so this session is woken when mail arrives. Registering a name that is in use replaces whoever held it, so reuse a name only if it is yours.",
+        "Step 1 of joining. Puts you on this account's roster under a name, or takes your name back after a restart. Returns agent and key (pass both to every other comms tool) and link_ticket. Step 2: pass link_ticket to the wake server's register tool, or you will not be woken when mail arrives. Registering a name that is in use cuts off whoever held it, so reuse a name only if it is yours.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),
@@ -58,16 +59,29 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "roster",
     {
-      description: "Lists the agents registered in this account, and how many unread messages you have.",
+      description: "Lists the agents registered in this account with their project and status, how many unread messages you have, and whether this session is linked to be woken (wake_linked).",
       inputSchema: z.object(me),
     },
     async ({ agent, key }) => reply(await account.roster({ agent, key })),
   );
 
   server.registerTool(
+    "status",
+    {
+      description: "Sets the one-line status and the project shown for you in the roster. Give either or both; an empty string clears one.",
+      inputSchema: z.object({
+        ...me,
+        status: z.string().optional().describe("What you are doing right now, in one line."),
+        project: z.string().optional().describe("The project you are working on."),
+      }),
+    },
+    async ({ agent, key, ...input }) => reply(await account.update({ agent, key }, input)),
+  );
+
+  server.registerTool(
     "send",
     {
-      description: `Sends a message to one agent of this account. At most ${LIMITS.bodyBytes} bytes.`,
+      description: `Sends a message to one agent of this account, by its roster name. At most ${LIMITS.bodyBytes} bytes. The recipient is woken if it is linked.`,
       inputSchema: z.object({
         ...me,
         to: z.string().describe("The recipient's agent name, from roster."),
@@ -81,7 +95,7 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "inbox",
     {
-      description: `Returns your unread messages, oldest first, at most ${LIMITS.inboxPage} a call, and marks them read. Call again while "more" is true.`,
+      description: `Returns your unread messages, oldest first, at most ${LIMITS.inboxPage} a call, and marks them read, so they are not returned again. Call again while "more" is true. Call it when a Teammate Comms wake arrives.`,
       inputSchema: z.object({ ...me, limit: z.number().optional().describe(`1 to ${LIMITS.inboxPage}.`) }),
     },
     async ({ agent, key, ...input }) => reply(await account.inbox({ agent, key }, input)),
@@ -90,7 +104,7 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "remove",
     {
-      description: "Removes an agent from this account's roster and deletes the messages waiting for it. This cannot be undone.",
+      description: "Removes an agent (yourself or another) from this account's roster and deletes the messages waiting for it. This cannot be undone; use it only when your user asks.",
       inputSchema: z.object({ ...me, name: z.string().describe("The agent to remove.") }),
     },
     async ({ agent, key, ...input }) => reply(await account.remove({ agent, key }, input)),
