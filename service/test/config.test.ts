@@ -37,7 +37,7 @@ describe("wrangler configs", () => {
     if (staging.vars.AUTH_ISSUER !== "") expect(staging.vars.AUTH_ISSUER).not.toBe(production.vars.AUTH_ISSUER);
     const ids = (config: Record<string, unknown>) =>
       Object.entries(config)
-        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars"].includes(key))
+        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations"].includes(key))
         .flatMap(([, value]) => leaves(value));
     const shared = ids(staging).filter((id) => ids(production).includes(id));
     expect(shared).toEqual([]);
@@ -48,6 +48,14 @@ describe("wrangler configs", () => {
     expect(staging.compatibility_date).toBe(production.compatibility_date);
     expect(staging.compatibility_flags).toEqual(production.compatibility_flags);
     expect(Object.keys(staging.vars).sort()).toEqual(Object.keys(production.vars).sort());
+    expect(staging.durable_objects).toEqual(production.durable_objects);
+    expect(staging.migrations).toEqual(production.migrations);
+    expect(JSON.stringify(staging.durable_objects)).not.toContain("script_name");
+  });
+
+  it("serves the link socket on staging only until PC linking exists", () => {
+    expect(configs.staging.vars.LINK).toBe("on");
+    expect(configs.production.vars.LINK).toBe("off");
   });
 
   it("names production nowhere in the staging config", () => {

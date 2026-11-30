@@ -2,13 +2,15 @@ import type { JWTVerifyGetKey } from "jose";
 import { bearer, identify, type Identity } from "./auth";
 import { readStage, type Stage, type StageEnv } from "./stage";
 
-export const SERVICE_VERSION = "0.2.0";
+export const SERVICE_VERSION = "0.3.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
+export const LINK_PATH = "/link";
 
 export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
   serveMcp(request: Request, env: StageEnv, ctx: ExecutionContext, who: { identity: Identity; stage: Stage }): Promise<Response>;
+  serveLink(env: StageEnv, who: { identity: Identity; stage: Stage }): Promise<Response>;
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -37,8 +39,11 @@ export function createApp(parts: AppParts) {
       });
     }
 
-    if (path === MCP_PATH) {
+    if (path === MCP_PATH || (path === LINK_PATH && stage.link)) {
       if (!stage.issuer) return json({ error: "sign-in is not set up" }, 503);
+      const link = path === LINK_PATH;
+      if (link && request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected a websocket" }, 426);
+      if (link && request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
       const refuse = () => json({ error: "sign in to use this server" }, 401, {
         "www-authenticate": `Bearer resource_metadata="${stage.origin}${METADATA_PATH}"`,
       });
@@ -50,6 +55,7 @@ export function createApp(parts: AppParts) {
         keys: parts.keysFor(stage.issuer),
       });
       if (!identity) return refuse();
+      if (link) return parts.serveLink(env, { identity, stage });
       return parts.serveMcp(request, env, ctx, { identity, stage });
     }
 

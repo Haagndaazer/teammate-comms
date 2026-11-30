@@ -6,7 +6,7 @@ import { bearer, identify, uuidv5 } from "../src/auth";
 const ISSUER = "https://auth.staging.example.app";
 const ORIGIN = "https://staging.example.app";
 const AUDIENCE = `${ORIGIN}/mcp`;
-const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER };
+const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER, LINK: "on" };
 
 let keys: JWTVerifyGetKey;
 let sign: (claims: Record<string, unknown>, options?: { alg?: string; key?: CryptoKey; expires?: string | null }) => Promise<string>;
@@ -82,6 +82,7 @@ describe("app", () => {
   const app = () => createApp({
     keysFor: () => keys,
     serveMcp: async (_request, _env, _ctx, who) => Response.json({ account: who.identity.accountId, stage: who.stage.name }),
+    serveLink: async (_env, who) => Response.json({ link: who.identity.accountId }),
   });
   const call = (path: string, headers: Record<string, string> = {}, over: object = {}) =>
     app()(new Request(`${ORIGIN}${path}`, { method: path === "/mcp" ? "POST" : "GET", headers }), { ...env, ...over }, ctx);
@@ -111,6 +112,17 @@ describe("app", () => {
   it("serves nothing behind sign-in when no issuer is set", async () => {
     expect((await call("/mcp", { authorization: `Bearer ${await sign({})}` }, { AUTH_ISSUER: "" })).status).toBe(503);
     expect((await call(METADATA_PATH, {}, { AUTH_ISSUER: "" })).status).toBe(503);
+  });
+
+  it("opens the link only to a signed-in program asking for a socket, never a web page", async () => {
+    const authorization = `Bearer ${await sign({})}`;
+    const link = (headers: Record<string, string>, over: object = {}) =>
+      app()(new Request(`${ORIGIN}/link`, { headers }), { ...env, ...over }, ctx);
+    expect(await (await link({ authorization, upgrade: "websocket" })).json()).toEqual({ link: await uuidv5(`${ISSUER}|user_1`) });
+    expect((await link({ upgrade: "websocket" })).status).toBe(401);
+    expect((await link({ authorization })).status).toBe(426);
+    expect((await link({ authorization, upgrade: "websocket", origin: "https://evil.example" })).status).toBe(403);
+    expect((await link({ authorization, upgrade: "websocket" }, { LINK: "off" })).status).toBe(404);
   });
 
   it("keeps health and unknown paths as before", async () => {

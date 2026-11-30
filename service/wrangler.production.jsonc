@@ -3,15 +3,41 @@
   "name": "teammate-comms",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "teammatecomms.app", "custom_domain": true }],
-  "observability": { "enabled": true },
+  "routes": [
+    {
+      "pattern": "teammatecomms.app",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
   "vars": {
     "STAGE": "production",
     "PUBLIC_ORIGIN": "https://teammatecomms.app",
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
-    "AUTH_ISSUER": "https://auth.teammatecomms.app"
-  }
+    "AUTH_ISSUER": "https://auth.teammatecomms.app",
+    "LINK": "off"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ACCOUNT",
+        "class_name": "Account"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Account"
+      ]
+    }
+  ]
 }
