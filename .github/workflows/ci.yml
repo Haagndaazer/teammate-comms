@@ -66,6 +66,9 @@ jobs:
       - name: Run cloud mailbox suite
         if: ${{ !cancelled() }}
         run: uv run --no-sync python tests/test_mailbox.py
+      - name: Run local wake program suite (hosted service)
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python tests/test_link.py
       - name: Run agent email suites
         if: ${{ !cancelled() }}
         run: |

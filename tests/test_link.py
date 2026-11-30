@@ -1,0 +1,333 @@
+"""Acceptance suite for the local wake program (local/teammate_link). Standard library only."""
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "local"))
+
+from teammate_link import server, wake, ws  # noqa: E402
+
+failures = []
+TICKET = "tcl1.payload.signature"
+
+
+def check(ok, label):
+    print(("PASS " if ok else "FAIL ") + label)
+    if not ok:
+        failures.append(label)
+
+
+def frame(opcode, payload=b"", final=True, masked=False):
+    head = bytes([(0x80 if final else 0) | opcode])
+    size = len(payload)
+    bit = 0x80 if masked else 0
+    if size < 126:
+        head += bytes([bit | size])
+    elif size < 65536:
+        head += bytes([bit | 126]) + struct.pack(">H", size)
+    else:
+        head += bytes([bit | 127]) + struct.pack(">Q", size)
+    return head + (b"\x00\x00\x00\x00" if masked else b"") + payload
+
+
+class FakeService:
+    """Accepts WebSocket upgrades on 127.0.0.1 and runs a script against each connection."""
+
+    def __init__(self, script, status=101, bad_accept=False):
+        self.script = script
+        self.status = status
+        self.bad_accept = bad_accept
+        self.requests = []
+        self.received = []
+        self.connections = 0
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _one(self, conn):
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            text = data.decode("latin-1")
+            self.requests.append(text)
+            self.connections += 1
+            if self.status != 101:
+                conn.sendall(f"HTTP/1.1 {self.status} Nope\r\nContent-Length: 0\r\n\r\n".encode())
+                return
+            key = [line.split(":", 1)[1].strip() for line in text.split("\r\n") if line.lower().startswith("sec-websocket-key")][0]
+            accept = base64.b64encode(hashlib.sha1((key + ws.GUID).encode()).digest()).decode()
+            if self.bad_accept:
+                accept = "wrong"
+            conn.sendall(f"HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+            self.script(self, conn, self.connections)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def read(self, conn):
+        """One client frame: (opcode, unmasked payload)."""
+        head = conn.recv(2)
+        if len(head) < 2:
+            return None, b""
+        size = head[1] & 0x7F
+        masked = bool(head[1] & 0x80)
+        mask = conn.recv(4) if masked else b"\x00" * 4
+        payload = conn.recv(size) if size else b""
+        out = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.received.append((head[0] & 0x0F, out, masked))
+        return head[0] & 0x0F, out
+
+    def close(self):
+        self.listener.close()
+
+
+def state(unread, latest, urgent=False, agent="Ada"):
+    return frame(1, json.dumps({"t": "state", "agent": agent, "unread": unread, "latest": latest, "urgent": urgent}).encode())
+
+
+def wait_for(test, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if test():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_wake_rules():
+    m = wake.new_memory()
+    check(wake.on_state(m, {"unread": 2, "latest": 5}, 0) is False, "the first state never wakes: register already reported it")
+    check(wake.on_tick(m, 10_000, True) is False, "and mail present at linking is not nudged")
+    check(wake.on_state(m, {"unread": 3, "latest": 6, "urgent": True}, 100) is True, "newer mail wakes")
+    check(m["urgent"] is True, "and carries the urgent flag")
+    check(wake.on_state(m, {"unread": 3, "latest": 6}, 101) is False, "the same latest does not wake twice")
+    check(wake.on_tick(m, 100 + 119, True) is False, "no nudge before 120 seconds")
+    check(wake.on_tick(m, 100 + 120, True) is True, "first nudge at 120 seconds")
+    check(wake.on_tick(m, 220 + 239, True) is False, "second not before 240 more")
+    check(wake.on_tick(m, 220 + 240, True) is True, "second nudge at 240 more")
+    check(wake.on_tick(m, 460 + 480, True) is True, "third nudge at 480 more")
+    check(wake.on_tick(m, 10 ** 6, True) is False, "then no more nudges")
+    check(wake.on_state(m, {"unread": 0, "latest": 6}, 2000) is False and m["last_emit"] is None, "reading the inbox clears the nudges")
+    check(wake.on_state(m, {"unread": 1, "latest": 7}, 3000) is True, "and later mail wakes again")
+    check(wake.on_tick(m, 3000 + 500, False) is False, "a durable-wake harness is never nudged")
+    m["pending"] = True
+    check(wake.on_tick(m, 3001, False) is True, "but a wake that could not be delivered is retried")
+    for bad in ({"unread": "2", "latest": 9}, {"unread": True, "latest": 9}, {"latest": 9}, {"unread": 1}):
+        check(wake.on_state(wake.new_memory(), bad, 0) is False, f"a malformed state is ignored: {bad}")
+    check(wake.clean_session("  abc   def ") == "abc def", "a thread id is tidied")
+    check(wake.clean_session("-rf") is None and wake.clean_session("") is None and wake.clean_session("x" * 201) is None
+          and wake.clean_session(7) is None, "an unsafe thread id is refused")
+    check("Urgent." in wake.wake_text("Ada", 2, True) and "Urgent" not in wake.wake_text("Ada", 2, False), "wake text marks urgent mail")
+
+    runs = []
+    gate = threading.Event()
+
+    def slow(argv, **kwargs):
+        runs.append(argv)
+        gate.wait(2)
+
+    waker = wake.CodexQueueWaker("thread-1", lambda t: None, run=slow, which=lambda name: "codex.exe")
+    check(waker.wake("hello", {}) is True, "codex wake starts")
+    check(waker.wake("again", {}) is False, "a second codex wake is refused while one is in flight")
+    gate.set()
+    wait_for(lambda: not waker.thread.is_alive())
+    check(runs == [["codex.exe", "queue", "--thread", "thread-1", "--message", "hello"]], "codex wake runs the queue command once")
+    check(wake.CodexQueueWaker("t", lambda t: None, which=lambda name: None).wake("x", {}) is False, "no codex command means no wake")
+
+
+def test_websocket_client():
+    def happy(service, conn, n):
+        conn.sendall(frame(1, b"hel", final=False) + frame(9, b"p1") + frame(0, b"lo"))
+        service.read(conn)
+        service.read(conn)
+        conn.sendall(frame(8, struct.pack(">H", 1000)))
+        service.read(conn)
+
+    service = FakeService(happy)
+    c = ws.connect(service.url, "/link", TICKET)
+    check("authorization: bearer " + TICKET in service.requests[0].lower() and "GET /link " in service.requests[0], "the ticket travels in the header, not the address")
+    check(c.receive(2) == "hello", "a fragmented message with a ping in the middle is joined")
+    c.send_text("ping")
+    wait_for(lambda: len(service.received) >= 2)
+    check(service.received[0] == (10, b"p1", True), "the ping is answered with a masked pong")
+    check(service.received[1] == (1, b"ping", True), "text is sent masked")
+    try:
+        c.receive(2)
+        check(False, "a close frame ends the connection")
+    except ws.Closed:
+        check(True, "a close frame ends the connection")
+    c.close()
+    service.close()
+
+    for label, script, error in (
+        ("a masked server frame", lambda s, conn, n: conn.sendall(frame(1, b"x", masked=True)), ws.WsError),
+        ("an oversized frame", lambda s, conn, n: conn.sendall(frame(1, b"x" * (ws.MAX_MESSAGE_BYTES + 1))), ws.WsError),
+        ("a stray continuation", lambda s, conn, n: conn.sendall(frame(0, b"x")), ws.WsError),
+        ("text that is not UTF-8", lambda s, conn, n: conn.sendall(frame(1, b"\xff\xfe")), ws.WsError),
+        ("a dropped connection", lambda s, conn, n: None, ws.Closed),
+    ):
+        service = FakeService(script)
+        c = ws.connect(service.url, "/link", TICKET)
+        try:
+            c.receive(2)
+            check(False, f"{label} is refused")
+        except error:
+            check(True, f"{label} is refused")
+        c.close()
+        service.close()
+
+    service = FakeService(lambda s, conn, n: time.sleep(1))
+    c = ws.connect(service.url, "/link", TICKET)
+    try:
+        c.receive(0.2)
+        check(False, "silence raises Idle")
+    except ws.Idle:
+        check(True, "silence raises Idle, and the connection stays usable")
+    c.close()
+    service.close()
+
+    service = FakeService(lambda s, conn, n: None, status=401)
+    try:
+        ws.connect(service.url, "/link", TICKET)
+        check(False, "a 401 is reported as refused")
+    except ws.Refused as e:
+        check(e.status == 401, "a 401 is reported as refused")
+    service.close()
+
+    service = FakeService(lambda s, conn, n: None, bad_accept=True)
+    try:
+        ws.connect(service.url, "/link", TICKET)
+        check(False, "a wrong handshake answer is refused")
+    except ws.WsError:
+        check(True, "a wrong handshake answer is refused")
+    service.close()
+
+    for url in ("http://example.com", "ftp://x", "http://localhost:1", ""):
+        try:
+            ws.endpoint(url)
+            check(False, f"address refused: {url!r}")
+        except ws.WsError:
+            check(True, f"address refused: {url!r}")
+    check(ws.endpoint("https://teammatecomms.app") == ("teammatecomms.app", 443, True), "an https address is accepted")
+
+
+def test_session():
+    sent = []
+    hold = threading.Event()
+
+    def script(service, conn, n):
+        if n == 1:
+            conn.sendall(state(2, 5))
+            hold.wait(5)
+            conn.sendall(state(3, 6, urgent=True))
+            time.sleep(0.3)
+            return
+        conn.sendall(state(3, 6))
+        time.sleep(0.2)
+        conn.sendall(state(0, 6))
+        time.sleep(0.2)
+        conn.sendall(frame(1, json.dumps({"t": "replaced"}).encode()))
+        time.sleep(0.5)
+
+    service = FakeService(script)
+    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
+    check(session.register({"ticket": "nope"}).get("refused") is not None, "a value that is not a ticket is refused")
+    check(session.register({"ticket": TICKET, "url": "https://evil.example"}).get("refused") is not None, "an extra argument such as an address is refused")
+    check(service.connections == 0, "and nothing was dialled")
+    got = session.register({"ticket": TICKET})
+    check(got == {"linked": True, "agent": "Ada", "unread": 2, "urgent": False}, f"register reports the first state: {got}")
+    check(session.register({"ticket": TICKET}).get("note") == "already linked with this ticket", "the same ticket again does nothing")
+    hold.set()
+    check(not wait_for(lambda: sent, 0.3), "nothing wakes the session before it is initialized")
+    session.initialized.set()
+    session.tick()
+    check(wait_for(lambda: len(sent) == 1), "new mail wakes the session through the channel")
+    note = sent[0]
+    check(note["method"] == "notifications/claude/channel" and "3 unread" in note["params"]["content"] and "Urgent." in note["params"]["content"]
+          and note["params"]["meta"] == {"count": "3", "agent": "Ada"}, f"with the right text and meta: {note}")
+    check(wait_for(lambda: service.connections == 2, 12), "a dropped connection is dialled again")
+    check(wait_for(lambda: len(sent) == 2, 5), "being replaced tells the session once")
+    check("no longer linked" in sent[1]["params"]["content"] and "registered again" in sent[1]["params"]["content"], "and says why")
+    time.sleep(1.2)
+    check(service.connections == 2 and session.link is None, "after being replaced it does not dial again")
+    check(len(sent) == 2, "the reconnect's first state did not wake again for mail already announced")
+    session.close()
+    service.close()
+
+    service = FakeService(lambda s, conn, n: None, status=401)
+    sent = []
+    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
+    session.initialized.set()
+    got = session.register({"ticket": TICKET})
+    check("refused" in got and "no longer accepted" in got["refused"], f"a refused ticket is reported by register: {got}")
+    time.sleep(0.5)
+    check(service.connections == 1, "and is not retried")
+    service.close()
+
+    codex = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
+    check("harness_session" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex must pass its thread id")
+    check("harness_session" in codex.register({"ticket": TICKET, "harness_session": "--bad"}).get("refused", ""), "and a safe one")
+
+
+def test_stdio():
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "local"), TEAMMATE_COMMS_URL="http://127.0.0.1:9")
+    proc = subprocess.Popen([sys.executable, "-m", "teammate_link.server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=env)
+
+    def ask(message):
+        proc.stdin.write((json.dumps(message) + "\n").encode())
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline().decode("utf-8"))
+
+    try:
+        init = ask({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        check(init["result"]["capabilities"] == {"experimental": {"claude/channel": {}}, "tools": {}}, "initialize declares the channel")
+        proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        tools = ask({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        check([t["name"] for t in tools] == ["register"], "the only tool is register")
+        bad = ask({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "register", "arguments": {"ticket": "x"}}})
+        check(bad["result"]["isError"] is True and TICKET not in json.dumps(bad), "a bad ticket is an error result")
+        other = ask({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+        check(other["error"]["code"] == -32602, "no other tool exists")
+        check(ask({"jsonrpc": "2.0", "id": 5, "method": "nope"})["error"]["code"] == -32601, "unknown methods are refused")
+        check(ask([1, 2])["error"]["code"] == -32600, "a frame that is not an object is refused")
+    finally:
+        proc.stdin.close()
+        check(proc.wait(10) == 0, "the program exits when its input closes")
+
+
+if __name__ == "__main__":
+    server.POLL_SECONDS = 0.2
+    test_wake_rules()
+    test_websocket_client()
+    test_session()
+    test_stdio()
+    print(f"\n{len(failures)} failure(s)")
+    sys.exit(1 if failures else 0)

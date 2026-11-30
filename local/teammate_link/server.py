@@ -1,0 +1,309 @@
+"""The local half of Teammate Comms: one tool, one outbound connection, and the wake."""
+import json
+import os
+import random
+import sys
+import threading
+import time
+
+from . import __version__, wake, ws
+
+PROTOCOL_VERSION = "2025-06-18"
+DEFAULT_URL = "https://teammatecomms.app"
+LINK_PATH = "/link"
+PING_SECONDS = 30
+SILENCE_SECONDS = 90
+POLL_SECONDS = 5
+BACKOFF_MAX_SECONDS = 60
+FIRST_STATE_SECONDS = 15
+TICKET_MAX_CHARS = 1024
+
+REGISTER_TOOL = {
+    "name": "register",
+    "description": (
+        "Links this session to Teammate Comms so it is woken when mail arrives. First call the "
+        "remote register tool, then pass its link_ticket here. Call again with a new ticket "
+        "after registering again. Never write the ticket anywhere else."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ticket": {"type": "string", "description": "link_ticket from the remote register tool."},
+            "harness_session": {"type": "string", "description": "Codex only: your thread id."},
+        },
+        "required": ["ticket"],
+        "additionalProperties": False,
+    },
+}
+
+_stdout_lock = threading.Lock()
+
+
+def log(text):
+    print(f"[teammate-link] {text}", file=sys.stderr, flush=True)
+
+
+def send_message(message):
+    line = json.dumps(message, ensure_ascii=False) + "\n"
+    with _stdout_lock:
+        sys.stdout.buffer.write(line.encode("utf-8"))
+        sys.stdout.buffer.flush()
+
+
+def looks_like_ticket(value):
+    return (isinstance(value, str) and len(value) <= TICKET_MAX_CHARS and value.startswith("tcl1.")
+            and value.count(".") == 2 and all(c.isalnum() or c in "._-" for c in value))
+
+
+class Link(threading.Thread):
+    """Holds the connection for one ticket until stopped, replaced or refused."""
+
+    def __init__(self, url, ticket, on_frame, on_end, connect=ws.connect, sleep=time.sleep):
+        super().__init__(daemon=True)
+        self.url = url
+        self.ticket = ticket
+        self.on_frame = on_frame
+        self.on_end = on_end
+        self.connect = connect
+        self.sleep = sleep
+        self.stop_event = threading.Event()
+        self.connection = None
+
+    def stop(self):
+        self.stop_event.set()
+        connection = self.connection
+        if connection is not None:
+            connection.close()
+
+    def _wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.stop_event.is_set() and time.monotonic() < deadline:
+            self.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+    def _listen(self, connection):
+        """None to connect again, or the reason this link is over."""
+        last_heard = last_ping = time.monotonic()
+        while not self.stop_event.is_set():
+            try:
+                text = connection.receive(POLL_SECONDS)
+            except ws.Idle:
+                text = None
+            now = time.monotonic()
+            if text is not None:
+                last_heard = now
+                if text != "pong":
+                    try:
+                        frame = json.loads(text)
+                    except ValueError:
+                        frame = None
+                    kind = frame.get("t") if isinstance(frame, dict) else None
+                    if kind == "state":
+                        self.on_frame(self, frame)
+                    elif kind in ("replaced", "refused"):
+                        return kind
+            if now - last_heard > SILENCE_SECONDS:
+                return None
+            if now - last_ping >= PING_SECONDS:
+                last_ping = now
+                connection.send_text("ping")
+        return "stopped"
+
+    def run(self):
+        delay = 0.0
+        while not self.stop_event.is_set():
+            try:
+                self.connection = self.connect(self.url, LINK_PATH, self.ticket)
+                delay = 0.0
+                ended = self._listen(self.connection)
+            except ws.Refused as e:
+                ended = "ticket" if e.status in (401, 403) else None
+            except ws.WsError:
+                ended = None
+            finally:
+                if self.connection is not None:
+                    self.connection.close()
+                    self.connection = None
+            if ended is not None:
+                if ended != "stopped" and not self.stop_event.is_set():
+                    self.on_end(self, ended)
+                return
+            delay = random.uniform(0, 5) if delay == 0.0 else min(BACKOFF_MAX_SECONDS, delay * 2)
+            self._wait(delay + random.uniform(0, 1))
+
+
+ENDINGS = {
+    "ticket": "its ticket is no longer accepted",
+    "replaced": "this agent name was registered again, here or in another session",
+    "refused": "this agent was removed",
+}
+
+
+class Session:
+    def __init__(self, send=send_message, env=None, link_factory=Link, clock=time.monotonic):
+        env = os.environ if env is None else env
+        self.send = send
+        self.url = (env.get("TEAMMATE_COMMS_URL") or DEFAULT_URL).rstrip("/")
+        self.harness = wake.harness_named(env.get("TEAMMATE_HARNESS"))
+        self.link_factory = link_factory
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.initialized = threading.Event()
+        self.link = None
+        self.waker = None
+        self.agent = None
+        self.memory = wake.new_memory()
+        self.first = threading.Event()
+        self.first_frame = None
+        self.ended = None
+
+    def _emit(self, text):
+        if not self.initialized.is_set() or self.waker is None:
+            return False
+        return self.waker.wake(text, {"count": str(self.memory["unread"]), "agent": self.agent or ""})
+
+    def _wake(self):
+        sent = self._emit(wake.wake_text(self.agent, self.memory["unread"], self.memory["urgent"]))
+        self.memory["pending"] = not sent
+
+    def on_frame(self, link, frame):
+        with self.lock:
+            if link is not self.link:
+                return
+            if isinstance(frame.get("agent"), str):
+                self.agent = frame["agent"][:64]
+            should = wake.on_state(self.memory, frame, self.clock())
+            if self.first_frame is None:
+                self.first_frame = frame
+                self.first.set()
+            if should:
+                self._wake()
+
+    def on_end(self, link, reason):
+        with self.lock:
+            if link is not self.link:
+                return
+            self.link = None
+            self.ended = reason
+            self.first.set()
+            self._emit(
+                f"Teammate Comms: this session is no longer linked for waking because {ENDINGS.get(reason, reason)}. "
+                "If you still want to be woken, call the remote register tool and pass the new link_ticket "
+                "to the local register tool."
+            )
+
+    def tick(self):
+        with self.lock:
+            if self.link is not None and wake.on_tick(self.memory, self.clock(), self.harness["renudge"]):
+                self._wake()
+
+    def register(self, arguments):
+        if not isinstance(arguments, dict) or set(arguments) - {"ticket", "harness_session"}:
+            return {"refused": "register takes ticket and, on Codex, harness_session"}
+        ticket = arguments.get("ticket")
+        if not looks_like_ticket(ticket):
+            return {"refused": "that is not a link_ticket. Call the remote register tool and pass its link_ticket"}
+        session = None
+        if self.harness["needs_session"]:
+            session = wake.clean_session(arguments.get("harness_session"))
+            if session is None:
+                return {"refused": "on Codex, pass your thread id as harness_session"}
+        with self.lock:
+            old = self.link
+            if old is not None and old.ticket == ticket and old.is_alive():
+                return {"linked": True, "agent": self.agent, "unread": self.memory["unread"], "note": "already linked with this ticket"}
+            self.waker = (wake.CodexQueueWaker(session, log) if self.harness["wake"] == "codex-queue"
+                          else wake.ChannelWaker(self.send))
+            self.memory = wake.new_memory()
+            self.first = threading.Event()
+            self.first_frame = None
+            self.ended = None
+            self.agent = None
+            first = self.first
+            self.link = self.link_factory(self.url, ticket, self.on_frame, self.on_end)
+            link = self.link
+        if old is not None:
+            old.stop()
+        link.start()
+        first.wait(FIRST_STATE_SECONDS)
+        with self.lock:
+            if self.ended is not None:
+                return {"refused": f"not linked: {ENDINGS.get(self.ended, self.ended)}. Call the remote register tool again for a new ticket"}
+            if self.first_frame is None:
+                return {"linked": False, "note": "the service has not answered yet; this program keeps trying, and you will be woken once it connects"}
+            return {"linked": True, "agent": self.agent, "unread": self.memory["unread"], "urgent": self.memory["urgent"]}
+
+    def close(self):
+        with self.lock:
+            link, self.link = self.link, None
+        if link is not None:
+            link.stop()
+
+
+def handle(session, message):
+    method = message.get("method")
+    ident = message.get("id")
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": ident, "result": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"experimental": {"claude/channel": {}}, "tools": {}},
+            "serverInfo": {"name": "teammate-link", "version": __version__},
+        }}
+    if method == "notifications/initialized":
+        session.initialized.set()
+        return None
+    if ident is None:
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": ident, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": ident, "result": {"tools": [REGISTER_TOOL]}}
+    if method == "tools/call":
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        if params.get("name") != "register":
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "unknown tool"}}
+        result = session.register(params.get("arguments") or {})
+        return {"jsonrpc": "2.0", "id": ident, "result": {
+            "content": [{"type": "text", "text": json.dumps(result)}], "isError": "refused" in result,
+        }}
+    return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "method not found"}}
+
+
+def main():
+    session = Session()
+    stop = threading.Event()
+
+    def ticker():
+        while not stop.wait(1.0):
+            try:
+                session.tick()
+            except Exception as e:
+                log(f"tick failed: {type(e).__name__}")
+
+    threading.Thread(target=ticker, daemon=True).start()
+    try:
+        while True:
+            raw = sys.stdin.buffer.readline()
+            if not raw:
+                break
+            try:
+                message = json.loads(raw.decode("utf-8-sig"))
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                send_message({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+                continue
+            try:
+                reply = handle(session, message)
+            except Exception as e:
+                log(f"request failed: {type(e).__name__}")
+                reply = ({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32603, "message": "internal error"}}
+                         if message.get("id") is not None else None)
+            if reply is not None:
+                send_message(reply)
+    finally:
+        stop.set()
+        session.close()
+
+
+if __name__ == "__main__":
+    main()
