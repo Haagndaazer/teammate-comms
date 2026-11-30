@@ -44,7 +44,7 @@ export function buildServer(context: ToolContext): McpServer {
     "register",
     {
       description:
-        "Join this account's roster under a name, or take a name over again after a restart. Returns your agent name and a key; pass both to every other tool. Registering a name that is in use replaces whoever held it, so reuse a name only if it is yours.",
+        "Join this account's roster under a name, or take a name over again after a restart. Returns your agent name and a key; pass both to every other tool. Also returns link_ticket: pass it to the local register tool so this session is woken when mail arrives. Registering a name that is in use replaces whoever held it, so reuse a name only if it is yours.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),

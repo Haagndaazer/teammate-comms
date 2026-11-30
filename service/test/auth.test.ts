@@ -2,11 +2,13 @@ import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, type JWTVerifyG
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp, METADATA_PATH } from "../src/app";
 import { bearer, identify, uuidv5 } from "../src/auth";
+import { mintTicket } from "../src/ticket";
 
 const ISSUER = "https://auth.staging.example.app";
 const ORIGIN = "https://staging.example.app";
 const AUDIENCE = `${ORIGIN}/mcp`;
-const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER, LINK: "on" };
+const LINK_KEY = "k".repeat(43);
+const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER, LINK: "on", LINK_KEY };
 
 let keys: JWTVerifyGetKey;
 let sign: (claims: Record<string, unknown>, options?: { alg?: string; key?: CryptoKey; expires?: string | null }) => Promise<string>;
@@ -82,7 +84,7 @@ describe("app", () => {
   const app = () => createApp({
     keysFor: () => keys,
     serveMcp: async (_request, _env, _ctx, who) => Response.json({ account: who.identity.accountId, stage: who.stage.name }),
-    serveLink: async (_env, who) => Response.json({ link: who.identity.accountId }),
+    serveLink: async (_env, claims) => Response.json({ link: claims }),
   });
   const call = (path: string, headers: Record<string, string> = {}, over: object = {}) =>
     app()(new Request(`${ORIGIN}${path}`, { method: path === "/mcp" ? "POST" : "GET", headers }), { ...env, ...over }, ctx);
@@ -114,15 +116,28 @@ describe("app", () => {
     expect((await call(METADATA_PATH, {}, { AUTH_ISSUER: "" })).status).toBe(503);
   });
 
-  it("opens the link only to a signed-in program asking for a socket, never a web page", async () => {
-    const authorization = `Bearer ${await sign({})}`;
+  it("opens the link only to a valid ticket asking for a socket, never a web page or a sign-in token", async () => {
+    const claims = { stage: "staging", account: "acct-1", agent: "ada", instance: "inst-1" };
+    const now = Date.now() / 1000;
+    const authorization = `Bearer ${await mintTicket(LINK_KEY, claims, now)}`;
     const link = (headers: Record<string, string>, over: object = {}) =>
       app()(new Request(`${ORIGIN}/link`, { headers }), { ...env, ...over }, ctx);
-    expect(await (await link({ authorization, upgrade: "websocket" })).json()).toEqual({ link: await uuidv5(`${ISSUER}|user_1`) });
+    expect(await (await link({ authorization, upgrade: "websocket" })).json()).toEqual({ link: claims });
     expect((await link({ upgrade: "websocket" })).status).toBe(401);
+    expect((await link({ authorization: `Bearer ${await sign({})}`, upgrade: "websocket" })).status).toBe(401);
+    expect((await link({ authorization: `Bearer ${await mintTicket("x".repeat(43), claims, now)}`, upgrade: "websocket" })).status).toBe(401);
     expect((await link({ authorization })).status).toBe(426);
     expect((await link({ authorization, upgrade: "websocket", origin: "https://evil.example" })).status).toBe(403);
     expect((await link({ authorization, upgrade: "websocket" }, { LINK: "off" })).status).toBe(404);
+    expect((await link({ authorization, upgrade: "websocket" }, { LINK_KEY: undefined })).status).toBe(503);
+    expect((await link({ authorization, upgrade: "websocket" }, { LINK_KEY: "short" })).status).toBe(503);
+    const rotated = { LINK_KEY: "n".repeat(43), LINK_KEY_PREVIOUS: LINK_KEY };
+    expect((await link({ authorization, upgrade: "websocket" }, rotated)).status).toBe(200);
+  });
+
+  it("still serves MCP when the link key is missing", async () => {
+    const res = await call("/mcp", { authorization: `Bearer ${await sign({})}` }, { LINK_KEY: undefined });
+    expect(res.status).toBe(200);
   });
 
   it("keeps health and unknown paths as before", async () => {

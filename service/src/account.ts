@@ -3,9 +3,10 @@ import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
 
 export const LINK = {
   sockets: 50,
-  frameChars: 4_096,
-  unboundMs: 30_000,
+  socketsPerAgent: 3,
   sweepEveryMs: 86_400_000,
+  agentHeader: "x-link-agent",
+  instanceHeader: "x-link-instance",
 } as const;
 
 export interface Caller {
@@ -15,8 +16,8 @@ export interface Caller {
 
 interface Bound {
   at: number;
-  agent?: string;
-  instance?: string;
+  agent: string;
+  instance: string;
 }
 
 async function sha256(text: string): Promise<string> {
@@ -46,24 +47,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.check(caller?.agent, hash) ?? { error: BAD_KEY };
   }
 
-  private open(): WebSocket[] {
-    return this.ctx.getWebSockets().filter((socket) => socket.readyState === 1);
-  }
-
-  // Sets the one alarm from current state, with no read in between that another event could slip past.
   private async arm(): Promise<void> {
-    let next = this.store.sweepAt() || Infinity;
-    for (const socket of this.open()) {
-      const state = this.bound(socket);
-      if (!state.agent) next = Math.min(next, state.at + LINK.unboundMs);
-    }
-    if (next === Infinity) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
-  }
-
-  private bound(socket: WebSocket): Bound {
-    const value = socket.deserializeAttachment() as Bound | null;
-    return value && typeof value.at === "number" ? value : { at: 0 };
+    const due = this.store.sweepAt();
+    if (due) await this.ctx.storage.setAlarm(Math.max(due, Date.now()));
+    else await this.ctx.storage.deleteAlarm();
   }
 
   private drop(socket: WebSocket, frame: object, code = 1008): void {
@@ -75,16 +62,27 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
   }
 
-  private socketsOf(agent: string): { socket: WebSocket; bound: Bound }[] {
-    const wanted = agent.toLowerCase();
-    return this.open()
-      .map((socket) => ({ socket, bound: this.bound(socket) }))
-      .filter(({ bound }) => bound.agent?.toLowerCase() === wanted);
+  private open(): { socket: WebSocket; bound: Bound }[] {
+    return this.ctx.getWebSockets()
+      .filter((socket) => socket.readyState === 1)
+      .map((socket) => ({ socket, bound: socket.deserializeAttachment() as Bound | null }))
+      .filter((entry): entry is { socket: WebSocket; bound: Bound } => typeof entry.bound?.agent === "string");
   }
 
-  private wake(agent: string): void {
+  private socketsOf(agent: string): { socket: WebSocket; bound: Bound }[] {
+    const wanted = agent.toLowerCase();
+    return this.open().filter(({ bound }) => bound.agent.toLowerCase() === wanted);
+  }
+
+  private linked(agent: string): boolean {
     const instance = this.store.instanceOf(agent);
-    const frame = JSON.stringify({ t: "wake", ...this.store.unread(agent) });
+    return this.socketsOf(agent).some(({ bound }) => bound.instance === instance);
+  }
+
+  // Tells every live socket of the agent how much unread mail it has.
+  private tell(agent: string): void {
+    const instance = this.store.instanceOf(agent);
+    const frame = JSON.stringify({ t: "state", agent, ...this.store.unread(agent) });
     for (const { socket, bound } of this.socketsOf(agent)) {
       if (bound.instance !== instance) continue;
       try {
@@ -100,18 +98,16 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const instance = crypto.randomUUID();
     const done = this.store.register(input?.name, await sha256(key), instance, input ?? {});
     if (refused(done)) return done;
-    for (const { socket, bound } of this.socketsOf(done.agent)) {
-      if (bound.instance !== instance) this.drop(socket, { t: "replaced" }, 1000);
-    }
+    for (const { socket } of this.socketsOf(done.agent)) this.drop(socket, { t: "replaced" }, 1000);
     if (!this.store.sweepAt()) this.store.setSweepAt(Date.now() + LINK.sweepEveryMs);
     await this.arm();
-    return { agent: done.agent, key, replaced: done.replaced, ...this.store.unread(done.agent) };
+    return { agent: done.agent, key, instance, replaced: done.replaced, ...this.store.unread(done.agent) };
   }
 
   async roster(caller: Caller) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return { you: who.agent, ...this.store.unread(who.agent), agents: this.store.roster() };
+    return { you: who.agent, wake_linked: this.linked(who.agent), ...this.store.unread(who.agent), agents: this.store.roster() };
   }
 
   async send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown }) {
@@ -119,14 +115,17 @@ export class Account extends DurableObject<Record<string, unknown>> {
     if (refused(who)) return who;
     const sent = this.store.send(who.agent, input?.to, input?.message, input?.priority, crypto.randomUUID());
     if (refused(sent)) return sent;
-    this.wake(sent.to);
+    this.tell(sent.to);
     return { sent: true, ...sent };
   }
 
   async inbox(caller: Caller, input: { limit?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return this.store.inbox(who.agent, input?.limit);
+    const page = this.store.inbox(who.agent, input?.limit);
+    if (refused(page)) return page;
+    this.tell(who.agent);
+    return { ...page, wake_linked: this.linked(who.agent) };
   }
 
   async remove(caller: Caller, input: { name?: unknown }) {
@@ -139,40 +138,30 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return done;
   }
 
+  // Reached only from the Worker, after it verified a connection ticket and set these headers itself.
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return new Response("expected a websocket", { status: 426 });
     }
+    const agent = request.headers.get(LINK.agentHeader) ?? "";
+    const instance = request.headers.get(LINK.instanceHeader) ?? "";
+    if (!agent || !instance || this.store.instanceOf(agent) !== instance) {
+      return new Response("this ticket is no longer valid", { status: 403 });
+    }
+    const mine = this.socketsOf(agent).sort((a, b) => a.bound.at - b.bound.at);
+    while (mine.length >= LINK.socketsPerAgent) this.drop(mine.shift()!.socket, { t: "replaced" }, 1000);
     if (this.open().length >= LINK.sockets) {
       return new Response("too many connections for this account", { status: 429 });
     }
     const pair = new WebSocketPair();
-    const now = Date.now();
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment({ at: now } satisfies Bound);
-    await this.arm();
+    pair[1].serializeAttachment({ at: Date.now(), agent, instance } satisfies Bound);
+    pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent) }));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    if (typeof data !== "string" || data.length > LINK.frameChars) {
-      return this.drop(socket, { t: "refused", why: "frames must be text of at most 4096 characters" });
-    }
-    let frame: { t?: unknown; agent?: unknown; key?: unknown };
-    try {
-      frame = JSON.parse(data);
-    } catch {
-      return this.drop(socket, { t: "refused", why: "frames must be JSON" });
-    }
-    const state = this.bound(socket);
-    if (frame?.t !== "bind" || state.agent) {
-      return this.drop(socket, { t: "refused", why: "send one bind frame, once" });
-    }
-    const who = await this.who(frame);
-    if (refused(who)) return this.drop(socket, { t: "refused", why: who.error });
-    if (this.bound(socket).agent) return this.drop(socket, { t: "refused", why: "send one bind frame, once" });
-    socket.serializeAttachment({ at: state.at, agent: who.agent, instance: who.instance } satisfies Bound);
-    socket.send(JSON.stringify({ t: "bound", agent: who.agent, ...this.store.unread(who.agent) }));
+  async webSocketMessage(socket: WebSocket): Promise<void> {
+    this.drop(socket, { t: "refused", why: "this connection only listens" });
   }
 
   async webSocketClose(socket: WebSocket, code: number): Promise<void> {
@@ -193,12 +182,6 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
-    for (const socket of this.open()) {
-      const state = this.bound(socket);
-      if (!state.agent && now - state.at >= LINK.unboundMs) {
-        this.drop(socket, { t: "refused", why: "no bind frame arrived in time" });
-      }
-    }
     const due = this.store.sweepAt();
     if (due && now >= due) {
       const more = this.store.sweep();

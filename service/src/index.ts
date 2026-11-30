@@ -1,9 +1,11 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
-import { Account } from "./account";
+import { Account, LINK } from "./account";
+import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import type { StageEnv } from "./stage";
-import { buildServer } from "./tools";
+import { mintTicket } from "./ticket";
+import { buildServer, type AccountApi } from "./tools";
 
 export { Account };
 
@@ -30,16 +32,35 @@ const accountOf = (env: StageEnv, accountId: string) => {
 const app = createApp({
   keysFor,
   async serveMcp(request, env, ctx, { identity, stage }) {
-    const build = () => buildServer({
-      accountId: identity.accountId,
-      stage: stage.name,
-      version: SERVICE_VERSION,
-      account: accountOf(env, identity.accountId),
-    });
+    const stub = accountOf(env, identity.accountId);
+    const account: AccountApi = {
+      async register(input) {
+        const done = await stub.register(input);
+        if (refused(done)) return done;
+        const { instance, ...shown } = done;
+        const ticket = stage.link
+          ? await mintTicket(env.LINK_KEY, { stage: stage.name, account: identity.accountId, agent: done.agent, instance }, Date.now() / 1000)
+          : null;
+        return {
+          ...shown,
+          link_ticket: ticket,
+          wake: ticket
+            ? "To be woken when mail arrives, pass link_ticket to the local register tool now. Do not write the ticket anywhere else."
+            : "Waking is not available on this server; check your inbox yourself.",
+        };
+      },
+      roster: (caller) => stub.roster(caller),
+      send: (caller, input) => stub.send(caller, input),
+      inbox: (caller, input) => stub.inbox(caller, input),
+      remove: (caller, input) => stub.remove(caller, input),
+    };
+    const build = () => buildServer({ accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account });
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
-  async serveLink(env, { identity }) {
-    return accountOf(env, identity.accountId).fetch("https://account/link", { headers: { upgrade: "websocket" } });
+  async serveLink(env, claims) {
+    return accountOf(env, claims.account).fetch("https://account/link", {
+      headers: { upgrade: "websocket", [LINK.agentHeader]: claims.agent, [LINK.instanceHeader]: claims.instance },
+    });
   },
 });
 

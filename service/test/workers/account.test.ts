@@ -10,8 +10,11 @@ const accounts = (env as unknown as { ACCOUNT: Namespace }).ACCOUNT;
 let serial = 0;
 const fresh = () => accounts.get(accounts.idFromName(`account-${++serial}`));
 
+const instances = new Map<string, string>();
+
 async function join(account: DurableObjectStub<Account>, name: string, more: object = {}) {
-  const done = (await account.register({ name, ...more })) as { agent: string; key: string; replaced: boolean };
+  const done = (await account.register({ name, ...more })) as { agent: string; key: string; replaced: boolean; instance: string };
+  instances.set(`${account.id.toString()}/${done.agent.toLowerCase()}`, done.instance);
   return { agent: done.agent, key: done.key, replaced: done.replaced };
 }
 
@@ -219,133 +222,165 @@ describe("messages", () => {
 });
 
 describe("link socket", () => {
-  async function open(account: DurableObjectStub<Account>) {
-    const response = await account.fetch("https://account/link", { headers: { upgrade: "websocket" } });
+  const dial = (account: DurableObjectStub<Account>, agent: string, instance?: string) =>
+    account.fetch("https://account/link", {
+      headers: {
+        upgrade: "websocket",
+        [LINK.agentHeader]: agent,
+        [LINK.instanceHeader]: instance ?? instances.get(`${account.id.toString()}/${agent.toLowerCase()}`) ?? "",
+      },
+    });
+
+  async function open(account: DurableObjectStub<Account>, agent: string) {
+    const response = await dial(account, agent);
     expect(response.status).toBe(101);
     const socket = response.webSocket!;
     const frames: string[] = [];
     const waiters: ((frame: string) => void)[] = [];
+    let closed = false;
     socket.addEventListener("message", (event) => {
       const waiter = waiters.shift();
       if (waiter) waiter(String(event.data));
       else frames.push(String(event.data));
     });
+    socket.addEventListener("close", () => {
+      closed = true;
+    });
     socket.accept();
     const next = () => new Promise<string>((resolve, reject) => {
       const ready = frames.shift();
       if (ready !== undefined) return resolve(ready);
-      const timer = setTimeout(() => reject(new Error("no frame arrived")), 2_000);
+      const timer = setTimeout(() => reject(new Error("no frame arrived")), 1_500);
       waiters.push((frame) => {
         clearTimeout(timer);
         resolve(frame);
       });
     });
-    return { socket, next, json: async () => JSON.parse(await next()) };
+    return { socket, next, json: async () => JSON.parse(await next()), isClosed: () => closed };
   }
 
-  it("binds with the key, then wakes on a new message without carrying its text", async () => {
+  it("arrives bound, reports unread mail at once, and never carries message text or sender", async () => {
     const account = fresh();
     const ada = await join(account, "ada");
     const bob = await join(account, "bob");
-    await account.send(ada, { to: "bob", message: "before bind" });
-    const link = await open(account);
-    link.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    expect(await link.json()).toEqual({ t: "bound", agent: "bob", unread: 1, latest: 1, urgent: false });
+    await account.send(ada, { to: "bob", message: "before connect" });
+    const link = await open(account, "bob");
+    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 1, latest: 1, urgent: false });
+    expect(await account.roster(bob)).toMatchObject({ wake_linked: true });
+    expect(await account.roster(ada)).toMatchObject({ wake_linked: false });
     await account.send(ada, { to: "bob", message: "secret text", priority: "urgent" });
-    const wake = await link.next();
-    expect(JSON.parse(wake)).toEqual({ t: "wake", unread: 2, latest: 2, urgent: true });
-    expect(wake).not.toContain("secret");
-    expect(wake).not.toContain("ada");
+    const frame = await link.next();
+    expect(JSON.parse(frame)).toEqual({ t: "state", agent: "bob", unread: 2, latest: 2, urgent: true });
+    expect(frame).not.toContain("secret");
+    expect(frame).not.toContain("ada");
   });
 
-  it("wakes every socket of the agent and nobody else's", async () => {
+  it("tells every socket of the agent about new mail and about the inbox being read", async () => {
     const account = fresh();
     const ada = await join(account, "ada");
     const bob = await join(account, "bob");
-    const one = await open(account);
-    const two = await open(account);
-    const other = await open(account);
-    one.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    two.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    other.socket.send(JSON.stringify({ t: "bind", ...ada }));
+    const one = await open(account, "bob");
+    const two = await open(account, "bob");
+    const other = await open(account, "ada");
     await one.json();
     await two.json();
     await other.json();
     await account.send(ada, { to: "bob", message: "hi" });
-    expect(await one.json()).toMatchObject({ t: "wake", unread: 1 });
-    expect(await two.json()).toMatchObject({ t: "wake", unread: 1 });
+    expect(await one.json()).toMatchObject({ t: "state", unread: 1 });
+    expect(await two.json()).toMatchObject({ t: "state", unread: 1 });
+    expect(await account.inbox(bob, {})).toMatchObject({ wake_linked: true, unread: 0 });
+    expect(await one.json()).toMatchObject({ t: "state", unread: 0 });
+    expect(await two.json()).toMatchObject({ t: "state", unread: 0 });
     await expect(other.next()).rejects.toThrow("no frame");
   });
 
-  it("refuses a wrong key, a second bind, and anything that is not a bind", async () => {
+  it("refuses a missing, unknown or outdated instance, and a plain request", async () => {
     const account = fresh();
-    const bob = await join(account, "bob");
-    const wrong = await open(account);
-    wrong.socket.send(JSON.stringify({ t: "bind", agent: "bob", key: "nope" }));
-    expect(await wrong.json()).toEqual({ t: "refused", why: BAD_KEY });
-    const twice = await open(account);
-    twice.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    await twice.json();
-    twice.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    expect(await twice.json()).toMatchObject({ t: "refused" });
-    for (const frame of ["not json", JSON.stringify({ t: "send", to: "bob" }), "x".repeat(5_000)]) {
-      const link = await open(account);
-      link.socket.send(frame);
-      expect(await link.json()).toMatchObject({ t: "refused" });
-    }
+    await join(account, "bob");
+    const old = instances.get(`${account.id.toString()}/bob`)!;
+    expect((await dial(account, "bob", "wrong")).status).toBe(403);
+    expect((await dial(account, "nobody", old)).status).toBe(403);
+    expect((await dial(account, "", "")).status).toBe(403);
+    await join(account, "bob");
+    expect((await dial(account, "bob", old)).status).toBe(403);
+    expect((await account.fetch("https://account/link")).status).toBe(426);
   });
 
   it("tells the old session it was replaced when the name is registered again", async () => {
     const account = fresh();
-    const bob = await join(account, "bob");
-    const old = await open(account);
-    old.socket.send(JSON.stringify({ t: "bind", ...bob }));
+    await join(account, "bob");
+    const old = await open(account, "bob");
     await old.json();
     await join(account, "bob");
     expect(await old.json()).toEqual({ t: "replaced" });
   });
 
-  it("closes a socket that never binds, on the alarm", async () => {
-    const account = fresh();
-    const bob = await join(account, "bob");
-    const idle = await open(account);
-    const bound = await open(account);
-    bound.socket.send(JSON.stringify({ t: "bind", ...bob }));
-    await bound.json();
-    await runInDurableObject(account, async (_instance, state) => {
-      for (const socket of state.getWebSockets()) {
-        const kept = socket.deserializeAttachment() as { at: number };
-        socket.serializeAttachment({ ...kept, at: Date.now() - LINK.unboundMs - 1 });
-      }
-    });
-    expect(await runDurableObjectAlarm(account)).toBe(true);
-    expect(await idle.json()).toMatchObject({ t: "refused" });
-    await expect(bound.next()).rejects.toThrow("no frame");
-  });
-
   it("closes the sockets of a removed agent", async () => {
     const account = fresh();
     const ada = await join(account, "ada");
-    const bob = await join(account, "bob");
-    const link = await open(account);
-    link.socket.send(JSON.stringify({ t: "bind", ...bob }));
+    await join(account, "bob");
+    const link = await open(account, "bob");
     await link.json();
     await account.remove(ada, { name: "bob" });
     expect(await link.json()).toMatchObject({ t: "refused" });
   });
 
-  it("caps the live sockets of one account", async () => {
+  it("keeps the newest three sockets of an agent and replaces the oldest", async () => {
     const account = fresh();
-    for (let i = 0; i < LINK.sockets; i++) await open(account);
-    const over = await account.fetch("https://account/link", { headers: { upgrade: "websocket" } });
-    expect(over.status).toBe(429);
+    await join(account, "bob");
+    const links = [];
+    for (let i = 0; i < LINK.socketsPerAgent; i++) {
+      const link = await open(account, "bob");
+      await link.json();
+      links.push(link);
+    }
+    const extra = await open(account, "bob");
+    await extra.json();
+    expect(await links[0]!.json()).toEqual({ t: "replaced" });
+    await expect(links[1]!.next()).rejects.toThrow("no frame");
   });
 
-  it("answers the keepalive and refuses a plain request", async () => {
+  it("caps the live sockets of one account", async () => {
     const account = fresh();
-    const link = await open(account);
+    const perAgent = LINK.socketsPerAgent;
+    for (let i = 0; i < Math.ceil(LINK.sockets / perAgent); i++) {
+      await join(account, `agent-${i}`);
+      for (let n = 0; n < perAgent && i * perAgent + n < LINK.sockets; n++) await open(account, `agent-${i}`);
+    }
+    await join(account, "late");
+    expect((await dial(account, "late")).status).toBe(429);
+  });
+
+  it("answers the keepalive without help, and closes on any other frame", async () => {
+    const account = fresh();
+    await join(account, "bob");
+    const link = await open(account, "bob");
+    await link.json();
     link.socket.send("ping");
     expect(await link.next()).toBe("pong");
-    expect((await account.fetch("https://account/link")).status).toBe(426);
+    link.socket.send(JSON.stringify({ t: "bind" }));
+    expect(await link.json()).toMatchObject({ t: "refused" });
+  });
+
+  it("runs the sweep alarm and stops setting alarms for an empty account", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE meta SET value = '1' WHERE key = 'sweep_at'");
+      await state.storage.setAlarm(Date.now());
+    });
+    expect(await runDurableObjectAlarm(account)).toBe(true);
+    await runInDurableObject(account, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now() + LINK.sweepEveryMs - 60_000);
+    });
+    await account.remove(ada, { name: "ada" });
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE meta SET value = '1' WHERE key = 'sweep_at'");
+      await state.storage.setAlarm(Date.now());
+    });
+    expect(await runDurableObjectAlarm(account)).toBe(true);
+    await runInDurableObject(account, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
   });
 });

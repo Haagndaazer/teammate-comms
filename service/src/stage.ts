@@ -7,6 +7,8 @@ export interface StageEnv {
   MCP_RESOURCE?: string;
   AUTH_ISSUER?: string;
   LINK?: string;
+  LINK_KEY?: string;
+  LINK_KEY_PREVIOUS?: string;
 }
 
 export interface Stage {
