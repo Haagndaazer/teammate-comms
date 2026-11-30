@@ -1,0 +1,58 @@
+import type { JWTVerifyGetKey } from "jose";
+import { bearer, identify, type Identity } from "./auth";
+import { readStage, type Stage, type StageEnv } from "./stage";
+
+export const SERVICE_VERSION = "0.2.0";
+export const METADATA_PATH = "/.well-known/oauth-protected-resource";
+export const MCP_PATH = "/mcp";
+
+export interface AppParts {
+  keysFor(issuer: string): JWTVerifyGetKey;
+  serveMcp(request: Request, env: StageEnv, ctx: ExecutionContext, who: { identity: Identity; stage: Stage }): Promise<Response>;
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
+  });
+}
+
+export function createApp(parts: AppParts) {
+  return async function fetch(request: Request, env: StageEnv, ctx: ExecutionContext): Promise<Response> {
+    const stage = readStage(env);
+    if ("error" in stage) return json({ error: "the service is not configured" }, 503);
+    const path = new URL(request.url).pathname;
+
+    if (request.method === "GET" && path === "/health") {
+      return json({ ok: true, stage: stage.name, version: SERVICE_VERSION, sign_in: stage.issuer !== null });
+    }
+
+    if (request.method === "GET" && (path === METADATA_PATH || path === `${METADATA_PATH}${MCP_PATH}`)) {
+      if (!stage.issuer) return json({ error: "sign-in is not set up" }, 503);
+      return json({
+        resource: stage.mcpResource,
+        authorization_servers: [stage.issuer],
+        bearer_methods_supported: ["header"],
+      });
+    }
+
+    if (path === MCP_PATH) {
+      if (!stage.issuer) return json({ error: "sign-in is not set up" }, 503);
+      const refuse = () => json({ error: "sign in to use this server" }, 401, {
+        "www-authenticate": `Bearer resource_metadata="${stage.origin}${METADATA_PATH}"`,
+      });
+      const token = bearer(request.headers.get("authorization"));
+      if (!token) return refuse();
+      const identity = await identify(token, {
+        issuer: stage.issuer,
+        audience: stage.mcpResource,
+        keys: parts.keysFor(stage.issuer),
+      });
+      if (!identity) return refuse();
+      return parts.serveMcp(request, env, ctx, { identity, stage });
+    }
+
+    return json({ error: "not found" }, 404);
+  };
+}

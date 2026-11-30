@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-service",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Hosted Teammate Comms service (Cloudflare Worker). Plan: docs/managed-service-plan.md",
   "type": "module",
@@ -16,5 +16,12 @@
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "wrangler": "4.169.1"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "jose": "6.2.12",
+    "zod": "4.4.3"
   }
 }

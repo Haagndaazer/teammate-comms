@@ -1,22 +1,36 @@
-import { readStage, type StageEnv } from "./stage";
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
+import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
+import type { StageEnv } from "./stage";
 
-export const SERVICE_VERSION = "0.1.0";
+const keySets = new Map<string, JWTVerifyGetKey>();
 
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-  });
+function keysFor(issuer: string): JWTVerifyGetKey {
+  let keys = keySets.get(issuer);
+  if (!keys) {
+    keys = createRemoteJWKSet(new URL(`${issuer}/oauth2/jwks`));
+    keySets.set(issuer, keys);
+  }
+  return keys;
 }
 
-export default {
-  async fetch(request: Request, env: StageEnv): Promise<Response> {
-    const stage = readStage(env);
-    if ("error" in stage) return json({ error: "the service is not configured" }, 503);
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, stage: stage.name, version: SERVICE_VERSION, sign_in: stage.issuer !== null });
-    }
-    return json({ error: "not found" }, 404);
+const app = createApp({
+  keysFor,
+  async serveMcp(request, env, ctx, { identity, stage }) {
+    const build = () => {
+      const server = new McpServer({ name: "teammate-comms", version: SERVICE_VERSION });
+      server.registerTool(
+        "whoami",
+        { description: "Shows which account and which stage of the service this connection is signed in to." },
+        async () => ({
+          content: [{ type: "text", text: JSON.stringify({ account: identity.accountId, stage: stage.name, version: SERVICE_VERSION }) }],
+        }),
+      );
+      return server;
+    };
+    return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
-};
+});
+
+export default { fetch: app } satisfies ExportedHandler<StageEnv>;

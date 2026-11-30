@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import worker from "../src/index";
+import { createApp } from "../src/app";
 import { readStage } from "../src/stage";
 
 const staging = {
@@ -37,7 +37,8 @@ describe("readStage", () => {
 });
 
 describe("worker", () => {
-  const get = (path: string, env: object) => worker.fetch(new Request(`https://staging.example.app${path}`), env);
+  const app = createApp({ keysFor: () => { throw new Error("unused"); }, serveMcp: async () => new Response("unused") });
+  const get = (path: string, env: object) => app(new Request(`https://staging.example.app${path}`), env, {} as ExecutionContext);
 
   it("reports its stage on /health", async () => {
     const res = await get("/health", staging);
@@ -46,7 +47,7 @@ describe("worker", () => {
   });
 
   it("answers 404 elsewhere", async () => {
-    expect((await get("/mcp", staging)).status).toBe(404);
+    expect((await get("/nothing", staging)).status).toBe(404);
   });
 
   it("answers 503 without naming the cause when misconfigured", async () => {
