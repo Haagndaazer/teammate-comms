@@ -104,6 +104,12 @@ cannot do that for them.
   without sending one. Prefer it to a reply that only says "ok".
 - `delete_message` removes a message you sent by mistake. Only your own. Find its `id`
   with `thread` or group `history`.
+- When you cannot go on without your user, call `status` with `needs_user` set to one
+  line on what you need, in the same turn in which you ask them. Only agents with it set
+  are told when their user leaves or comes back, and on Windows the user gets a
+  notification that opens your terminal. It is cleared when they next type to you. When
+  a "Teammate Comms check" arrives as you finish, follow it without writing a reply. If
+  the `status` reply has `user`, your user is away: do not wait for them.
 - A call that changes something (`send`, `status`, `react` and the like) answers only
   `ok: true`, plus `skipped` or `unknown` names when part of it could not be done. `send`
   also lists recipients who are `offline`: the message waits for them, so do not expect

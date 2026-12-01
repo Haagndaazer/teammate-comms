@@ -38,7 +38,7 @@ function palette(options) {
 }
 
 export function connect(dataFolder) {
-  // { agent, unread, urgent, from } for a session that has joined comms, else null.
+  // { agent, unread, urgent, needs, from, user } for a session that has joined comms, else null. needs: what the agent is waiting on its user for.
   function status(sessionId) {
     if (typeof sessionId !== "string" || !SESSION.test(sessionId)) return null;
     let raw;
@@ -52,6 +52,7 @@ export function connect(dataFolder) {
       agent: typeof raw.agent === "string" && NAME.test(raw.agent) ? raw.agent : null,
       unread: Number.isInteger(raw.unread) && raw.unread > 0 ? raw.unread : 0,
       urgent: raw.urgent === true,
+      needs: typeof raw.needs === "string" && raw.needs.trim() ? raw.needs.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 120) : null,
       from: Array.isArray(raw.from) ? raw.from.filter((n) => typeof n === "string" && SENDER.test(n)).slice(0, 3) : [],
       user: raw.user && typeof raw.user === "object" && USER_STATES.includes(raw.user.state)
         ? {

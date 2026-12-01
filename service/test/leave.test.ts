@@ -10,14 +10,16 @@ const claims: TicketClaims = { stage: "staging", account: "acct-1", agent: "help
 
 function build() {
   const left: TicketClaims[] = [];
+  const answered: TicketClaims[] = [];
   const app = createApp({
     keysFor: () => { throw new Error("not used"); },
     serveMcp: async () => new Response("mcp"),
     serveLink: async () => new Response("link"),
     leave: async (_env, who) => { left.push(who); },
+    answered: async (_env, who) => { answered.push(who); },
   });
-  const call = (init: RequestInit, with_: StageEnv = env) => app(new Request(`${ORIGIN}/link/leave`, init), with_, {} as ExecutionContext);
-  return { call, left };
+  const call = (init: RequestInit, with_: StageEnv = env, path = "/link/leave") => app(new Request(`${ORIGIN}${path}`, init), with_, {} as ExecutionContext);
+  return { call, left, answered };
 }
 
 describe("a temporary agent's plugin saying it has stopped", () => {
@@ -50,5 +52,20 @@ describe("a temporary agent's plugin saying it has stopped", () => {
     expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } })).status).toBe(405);
     expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" })).status).toBe(404);
     expect(left).toEqual([]);
+  });
+});
+
+describe("a plugin saying the user answered its session", () => {
+  it("is passed on for a valid link ticket and for nothing else", async () => {
+    const { call, left, answered } = build();
+    const ticket = (await mintTicket(KEY, claims, Date.now() / 1000))!;
+    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, env, "/link/answered")).status).toBe(200);
+    expect(answered).toEqual([claims]);
+    expect(left).toEqual([]);
+    expect(await (await call({ method: "POST", headers: { authorization: "Bearer nonsense" } }, env, "/link/answered")).json()).toEqual({ ok: true });
+    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}`, origin: "https://evil.example" } }, env, "/link/answered")).status).toBe(403);
+    expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } }, env, "/link/answered")).status).toBe(405);
+    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" }, "/link/answered")).status).toBe(404);
+    expect(answered).toEqual([claims]);
   });
 });

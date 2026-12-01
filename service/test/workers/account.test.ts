@@ -51,8 +51,8 @@ describe("registration", () => {
   it("updates status and project without a new key or ticket", async () => {
     const account = fresh();
     const ada = await join(account, "ada", { project: "demo" });
-    expect(await account.update(ada, { status: "reviewing" })).toEqual({ agent: "ada", project: "demo", status: "reviewing" });
-    expect(await account.update(ada, { project: "", status: "done" })).toEqual({ agent: "ada", project: null, status: "done" });
+    expect(await account.update(ada, { status: "reviewing" })).toMatchObject({ agent: "ada", project: "demo", status: "reviewing" });
+    expect(await account.update(ada, { project: "", status: "done" })).toMatchObject({ agent: "ada", project: null, status: "done" });
     expect(await account.update(ada, {})).toHaveProperty("error");
     expect(await account.update(ada, { status: 7 })).toHaveProperty("error");
     expect(await account.update({ agent: "ada", key: "x" }, { status: "hi" })).toEqual({ error: BAD_KEY });
@@ -226,8 +226,8 @@ describe("messages", () => {
     const account = fresh();
     const store = await storeOf(account, { now: 0 });
     await runInDurableObject(account, async () => {
-      expect(store.version()).toBe(6);
-      expect(store.migrate()).toBe(6);
+      expect(store.version()).toBe(7);
+      expect(store.migrate()).toBe(7);
     });
   });
 });

@@ -49,6 +49,7 @@ describe("storage version 3", () => {
       for (const table of ["posts", "deliveries", "groups", "members", "reactions", "projects", "approvals", "wakes", "addresses", "emails", "blobs", "email_hits", "email_seen", "uploads", "downloads", "sends", "send_requests"]) sql.exec(`DROP TABLE ${table}`);
       sql.exec("ALTER TABLE agents DROP COLUMN news");
       sql.exec("ALTER TABLE agents DROP COLUMN temp");
+      sql.exec("ALTER TABLE agents DROP COLUMN needs");
       sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
         recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
       sql.exec("INSERT INTO agents(name, key_hash, instance, kind, created, seen) VALUES('ada', 'h', 'i', 'local', 1, 1), ('bob', 'h', 'i', 'local', 1, 1)");
@@ -56,7 +57,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(6);
+      expect(store.migrate()).toBe(7);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });
@@ -319,6 +320,7 @@ describe("the person's availability", () => {
     const account = fresh();
     const ada = await join(account, "ada");
     const bob = await join(account, "bob");
+    for (const who of [ada, bob]) await account.update(who, { needs_user: "an answer" });
     expect(await account.userAvailability(ada, {})).toMatchObject({ state: "available", leave_at: null, behaviour: "work autonomously" });
     expect(await account.userAvailability(ada, { status: "gone" })).toHaveProperty("error");
     expect(await account.userAvailability(ada, { status: "away", in_minutes: 5 })).toHaveProperty("error");
@@ -343,6 +345,7 @@ describe("the person's availability", () => {
     await runInDurableObject(account, async () => {
       store.register("ada", "h", "i", {});
       store.register("bob", "h", "i", {});
+      for (const name of ["ada", "bob"]) store.update(name, { needs_user: "an answer" });
       expect(store.setUser("ada", { leave_at: "2020-01-01T00:00:00Z" })).toHaveProperty("error");
       expect(store.setUser("ada", { leave_at: "2027-01-15T10:00:00" })).toHaveProperty("error");
       expect(store.setUser("ada", { in_minutes: 60 * 24 * 40 })).toHaveProperty("error");
@@ -386,6 +389,7 @@ describe("the person's availability", () => {
   it("the alarm delivers the notices through the account object", async () => {
     const account = fresh();
     const ada = await join(account, "ada");
+    await account.update(ada, { needs_user: "an answer" });
     await account.userAvailability(ada, { in_minutes: 1 });
     await inbox(account, ada);
     await runInDurableObject(account, async (_instance, state) => {
@@ -476,6 +480,7 @@ describe("fixes from the code review", () => {
     const store = await storeOf(account, clock);
     await runInDurableObject(account, async () => {
       for (const name of ["ada", "bob", "cy"]) store.register(name, "h", "i", {});
+      for (const name of ["ada", "bob", "cy"]) store.update(name, { needs_user: "an answer" });
       expect(store.setUser("ada", { status: "available" })).toMatchObject({ state: "available", told: [] });
       expect(store.setUser("ada", { leave_at: "" })).toMatchObject({ told: [] });
       expect(store.setUser("ada", { away_behaviour: "wait" })).toMatchObject({ behaviour: "wait", told: [] });
@@ -708,5 +713,39 @@ describe("send says who is offline", () => {
       );
     });
     expect(await account.send(ada, { to: "Bob", message: "hi" })).not.toHaveProperty("offline");
+  });
+});
+
+describe("waiting on the user", () => {
+  it("only an agent that said it is waiting is told when the user's status changes, and its flag clears when the user answers", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    expect(await account.update(ada, { needs_user: "which‮ colour to use" })).toMatchObject({ needs_user: "which colour to use", needs_changed: true });
+    expect(await account.update(ada, { needs_user: "x".repeat(LIMITS.needsChars + 1) })).toHaveProperty("error");
+    expect(await account.roster(bob)).toMatchObject({ agents: [{ name: "ada", needs_user: "which colour to use" }, { name: "bob" }] });
+    expect(((await account.roster(bob)) as { agents: object[] }).agents[1]).not.toHaveProperty("needs_user");
+    expect(await account.userAvailability(bob, { status: "away" })).toMatchObject({ state: "away" });
+    expect((await inbox(account, ada)).messages.map((m) => m.kind)).toEqual(["notice"]);
+    expect(await inbox(account, bob)).toMatchObject({ messages: [], unread: 0, quiet_unread: 0 });
+    expect(await account.update(bob, { needs_user: "a review" })).toMatchObject({ user: "away" });
+    expect(await account.update(bob, { status: "idle" })).not.toHaveProperty("user");
+
+    const instance = await runInDurableObject(account, async (_i, state) => String(state.storage.sql.exec("SELECT instance FROM agents WHERE name = 'ada'").one().instance));
+    expect(await account.linkAnswered("ada", "not-this-registration")).toEqual({ cleared: false });
+    await account.userAvailability(bob, { reason: "lunch" });
+    expect(await account.roster(ada)).toMatchObject({ unread: 1 });
+    expect(await account.linkAnswered("ada", instance)).toEqual({ cleared: true });
+    expect(await account.roster(ada)).toMatchObject({ unread: 0 });
+    await expectExact(account);
+    expect(await account.linkAnswered("ada", instance)).toEqual({ cleared: false });
+    expect(await account.userAvailability(bob, { status: "available" })).toMatchObject({ state: "available" });
+    expect((await inbox(account, ada)).messages).toEqual([]);
+    expect((await inbox(account, bob)).messages.map((m) => m.kind)).toEqual(["notice"]);
+    expect(await account.update(bob, { needs_user: "" })).toMatchObject({ needs_user: null, needs_changed: true });
+
+    await account.update(ada, { needs_user: "again" });
+    await account.register({ name: "ada" });
+    expect(((await account.roster(bob)) as { agents: object[] }).agents[0]).not.toHaveProperty("needs_user");
   });
 });

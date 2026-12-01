@@ -112,6 +112,23 @@ Scripts in other languages can read the same data directly: the plugin keeps
 `~/.claude/plugins/data/teammate-comms*/sessions/<session id>.status`, a JSON object with
 `agent`, `unread`, `urgent` and `from` (up to three sender names).
 
+## Agents that are waiting on you
+
+When an agent cannot go on without you, it marks itself as waiting, with one line on
+what it needs. The plugin asks each agent about this when it finishes its work, and the
+mark is cleared the next time you type to that agent.
+
+- Only agents that are waiting are told when you leave or come back. The others stay
+  idle and cost nothing.
+- The dashboard and the roster show who is waiting and for what; `status(id).needs` in
+  the status line functions gives the same line.
+- On Windows you get a desktop notification. Clicking it brings that agent's terminal
+  window to the front. Inside Windows Terminal it cannot pick the tab for you. Set the
+  environment variable `TEAMMATE_COMMS_NOTIFY=off` to switch notifications off.
+
+The check when an agent finishes is one short extra turn for that agent, in which it is
+told to write nothing.
+
 ## Limits of this build
 
 - No proxy support: the hooks dial the service directly over TLS.

@@ -5,6 +5,7 @@ import { WEBHOOK, checkAddress, type WakeBody } from "./webhook";
 export const LIMITS = {
   agents: 200,
   tempAgents: 50,
+  needsChars: 120,
   scriptsPerHour: 600,
   tempIdleMs: 6 * 3_600_000,
   tempEvictIdleMs: 30 * 60_000,
@@ -199,6 +200,7 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE send_requests(key TEXT PRIMARY KEY, print TEXT NOT NULL, result TEXT, at INTEGER NOT NULL)`,
   ],
   [`ALTER TABLE agents ADD COLUMN temp INTEGER NOT NULL DEFAULT 0`],
+  [`ALTER TABLE agents ADD COLUMN needs TEXT`],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -357,7 +359,7 @@ export class AccountStore {
           return { error: `${String(existing.name)} is the name of a lasting agent. As a subagent, choose a different name` };
         }
         this.sql.exec(
-          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, news = ?, temp = ${temporary ? 1 : 0}, kind = COALESCE(?, kind),
+          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, needs = NULL, news = ?, temp = ${temporary ? 1 : 0}, kind = COALESCE(?, kind),
             project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ? WHERE name = ?`,
           keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
         );
@@ -380,19 +382,52 @@ export class AccountStore {
     });
   }
 
-  update(agent: string, about: { project?: unknown; status?: unknown }): { agent: string; project: string | null; status: string | null } | Refusal {
+  update(
+    agent: string, about: { project?: unknown; status?: unknown; needs_user?: unknown },
+  ): { agent: string; project: string | null; status: string | null; needs_user: string | null; needs_changed: boolean; user?: string } | Refusal {
     const project = field(about.project);
     if (refused(project)) return project;
     const status = field(about.status);
     if (refused(status)) return status;
-    if (project === undefined && status === undefined) return { error: "give a status, a project, or both" };
+    const needs = field(about.needs_user, LIMITS.needsChars, "needs_user");
+    if (refused(needs)) return needs;
+    if (project === undefined && status === undefined && needs === undefined) return { error: "give a status, a project, needs_user, or several" };
+    const before = text(this.rows("SELECT needs FROM agents WHERE name = ?", agent)[0]?.needs);
     this.sql.exec(
-      "UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END WHERE name = ?",
-      project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, agent,
+      `UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END,
+        needs = CASE WHEN ? THEN ? ELSE needs END WHERE name = ?`,
+      project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, needs === undefined ? 0 : 1, needs ?? null, agent,
     );
-    const row = this.rows("SELECT name, project, status FROM agents WHERE name = ?", agent)[0];
+    const row = this.rows("SELECT name, project, status, needs FROM agents WHERE name = ?", agent)[0];
     if (!row) return { error: BAD_KEY };
-    return { agent: String(row.name), project: text(row.project), status: text(row.status) };
+    const now = text(row.needs);
+    if (before !== null && now === null) this.dropStatusNotices(String(row.name));
+    const state = this.user().state;
+    return {
+      agent: String(row.name), project: text(row.project), status: text(row.status), needs_user: now, needs_changed: now !== before,
+      ...(needs && state !== "available" ? { user: state } : {}),
+    };
+  }
+
+  needsOf(name: string): string | null {
+    return text(this.rows("SELECT needs FROM agents WHERE name = ?", name)[0]?.needs);
+  }
+
+  // The user answered in that session: its plugin clears the flag. True when there was one.
+  clearNeeds(name: string, instance: string): boolean {
+    return this.transaction(() => {
+      const cleared = this.rows("UPDATE agents SET needs = NULL WHERE name = ? AND instance = ? AND needs IS NOT NULL RETURNING name", name, instance).length > 0;
+      if (cleared) this.dropStatusNotices(name);
+      return cleared;
+    });
+  }
+
+  // An agent that is no longer waiting has no use for an unread notice about its user.
+  private dropStatusNotices(name: string): void {
+    const gone = this.rows(
+      "DELETE FROM deliveries WHERE recipient = ? AND read_at IS NULL AND post IN (SELECT n FROM posts WHERE kind = 'notice') RETURNING seq", name,
+    ).length;
+    this.bump("messages_total", -gone);
   }
 
   // The agent's stored name and instance when the key matches, else null.
@@ -436,8 +471,9 @@ export class AccountStore {
     return this.rows("SELECT name FROM agents ORDER BY name").map((r) => String(r.name));
   }
 
-  roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number; temporary?: true }[] {
-    return this.rows("SELECT name, kind, project, status, seen, temp FROM agents ORDER BY name").map((r) => ({
+  roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number; temporary?: true; needs_user?: string }[] {
+    return this.rows("SELECT name, kind, project, status, seen, temp, needs FROM agents ORDER BY name").map((r) => ({
+      ...(r.needs === null ? {} : { needs_user: String(r.needs) }),
       name: String(r.name),
       kind: String(r.kind),
       project: text(r.project),
@@ -963,7 +999,8 @@ export class AccountStore {
     };
   }
 
-  // One post, one delivery per agent. An agent's earlier unread status notice is replaced, and notices nobody holds are dropped.
+  // One post, delivered only to agents that said they are waiting on their user; the rest learn the state from any reply.
+  // An agent's earlier unread status notice is replaced, and notices nobody holds are dropped.
   private notice(body: string): string[] {
     const old = this.rows(
       `DELETE FROM deliveries WHERE read_at IS NULL AND post IN (SELECT n FROM posts WHERE kind = 'notice') RETURNING seq`,
@@ -973,7 +1010,7 @@ export class AccountStore {
       "DELETE FROM posts WHERE kind = 'notice' AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.post = posts.n) RETURNING n",
     ).length;
     this.bump("posts_total", -stale);
-    const names = this.names();
+    const names = this.rows("SELECT name FROM agents WHERE needs IS NOT NULL ORDER BY name").map((r) => String(r.name));
     if (!names.length || this.posts() >= LIMITS.posts) return [];
     const n = this.insertPost({ id: crypto.randomUUID(), kind: "notice", sender: STATUS_SENDER, born: 0, priority: "normal", body });
     const told: string[] = [];

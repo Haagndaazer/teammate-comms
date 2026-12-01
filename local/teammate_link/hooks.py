@@ -17,6 +17,12 @@ BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
 LEAVE_SECONDS = 5
 LEAVE_TOTAL_SECONDS = 10
+NEEDS_MAX_CHARS = 120
+ASK = ("Teammate Comms check, not a new task. Write no reply. If you are now waiting on your user for an answer or an action "
+       "and cannot go on without it, call the comms status tool with needs_user set to one line saying what you need. "
+       "Otherwise call nothing. Then end your turn without writing anything.")
+INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<system-reminder", "Stop hook blocking error",
+            "This is a notice, not an error", "<local-command", "<command-name>")
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
@@ -148,6 +154,9 @@ class Store:
             "urgent": state.get("urgent") is True,
             "from": [n for n in names if isinstance(n, str) and SENDER_RE.match(n)][:3],
         }
+        needs = state.get("needs")
+        if isinstance(needs, str) and needs.strip():
+            status["needs"] = " ".join(needs.split())[:NEEDS_MAX_CHARS]
         user = state.get("user")
         if isinstance(user, dict) and user.get("state") in USER_STATES:
             status["user"] = {
@@ -298,7 +307,7 @@ def before_register(event):
     return wanted
 
 
-def leave(url, ticket, opener=None):
+def leave(url, ticket, opener=None, path="/link/leave"):
     """Tells the service a temporary agent has stopped. Failure is ignored: the service also expires it."""
     import urllib.parse
     import urllib.request
@@ -310,11 +319,55 @@ def leave(url, ticket, opener=None):
         return False
     if not (parsed.scheme == "https" or local) or not parsed.hostname or parsed.username or parsed.password:
         return False
-    request = urllib.request.Request(url.rstrip("/") + "/link/leave", data=b"{}", method="POST",
+    request = urllib.request.Request(url.rstrip("/") + path, data=b"{}", method="POST",
                                      headers={"authorization": f"Bearer {ticket}", "content-type": "application/json", "user-agent": "teammate-link"})
     try:
         with (opener or urllib.request.build_opener(NoRedirect).open)(request, timeout=LEAVE_SECONDS) as response:
             return response.status == 200
+    except Exception:
+        return False
+
+
+def should_ask(event, env):
+    """Whether to ask the agent, as it stops, if it is waiting on its user: only a registered lead that is done with all its work."""
+    if event.get("agent_id") is not None or event.get("stop_hook_active") is True:
+        return False
+    if event.get("background_tasks"):
+        return False
+    return Store(env).load(event.get("session_id")) is not None
+
+
+def typed_by_user(prompt):
+    return isinstance(prompt, str) and prompt.strip() != "" and not any(mark in prompt for mark in INJECTED)
+
+
+def answered(event, env, opener=None):
+    """The user typed to this session, so it is no longer waiting on them. True when the service was told."""
+    if event.get("agent_id") is not None or not typed_by_user(event.get("prompt")):
+        return False
+    link = Store(env).load(event.get("session_id"))
+    if link is None:
+        return False
+    return leave(link["url"], link["ticket"], opener, "/link/answered")
+
+
+def notify(agent, needs, env, run=None):
+    """A desktop notification that the agent needs its user; clicking it brings that terminal window forward. Windows only."""
+    if os.name != "nt" and run is None:
+        return False
+    if (env.get("TEAMMATE_COMMS_NOTIFY") or "").lower() in ("off", "0", "no", "false"):
+        return False
+    try:
+        import subprocess
+        script = (Path(__file__).parent / "notify.ps1").read_text(encoding="utf-8")
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        child = dict(os.environ)
+        child.update(TC_NOTIFY_PID=str(os.getpid()), TC_NOTIFY_TITLE=f"{agent} needs you", TC_NOTIFY_TEXT=f"{needs}\nClick to open its terminal.")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if run is None else 0
+        (run or subprocess.Popen)(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+            env=child, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+        return True
     except Exception:
         return False
 
@@ -478,7 +531,7 @@ def tell(text, out):
     sys.stderr.buffer.flush()
 
 
-def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False):
+def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
     store = Store(env)
     session = event.get("session_id")
@@ -565,7 +618,11 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                             ended = kind
                     if state is not None and ended is None:
                         named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
+                        before = (store.status(session) or {}).get("needs")
                         store.save_status(session, named or data.get("agent"), state)
+                        now_needs = (store.status(session) or {}).get("needs")
+                        if now_needs and now_needs != before:
+                            alert(named or data.get("agent") or "An agent", now_needs, env)
                         seen = store.seen(session)
                         wake, changed = due(seen, state, clock())
                         if changed:
@@ -663,6 +720,13 @@ def main(argv=None, env=None):
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "updatedInput": wanted,
             }}))
+        return 0
+    if mode == "ask":
+        if should_ask(event, env):
+            sys.stdout.write(json.dumps({"decision": "block", "reason": ASK}))
+        return 0
+    if mode == "answered":
+        answered(event, env)
         return 0
     if mode == "sub-stop":
         agent = event.get("agent_id")

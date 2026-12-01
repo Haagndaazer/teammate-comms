@@ -68,6 +68,8 @@ describe("dashboard state and actions", () => {
     expect(JSON.stringify(state)).not.toContain("key_hash");
     expect(JSON.stringify(state)).not.toContain(ada.key);
 
+    await account.update(ada, { needs_user: "an answer" });
+    expect(((await dash(account, "state")).agents as object[])[0]).toMatchObject({ name: "ada", needs_user: "an answer" });
     expect(await dash(account, "user", { status: "away", reason: "lunch" })).toMatchObject({ state: "away", set_by: "you, on the dashboard" });
     expect((await inbox(account, ada))[0]!.message).toContain("set by you, on the dashboard");
     expect(await dash(account, "groups/topic", { name: "team", topic: "new topic" })).toMatchObject({ topic: "new topic" });

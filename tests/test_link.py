@@ -417,7 +417,25 @@ def test_subagents():
         check(hooks.forget_subagents({"session_id": "s1"}, env, opener=opener) == 1 and len(called) == 2 and not (Path(folder) / "sessions" / "s1").exists(),
               "when the session ends, every remaining subagent is removed and its folder goes")
         check(store.load("s1")["agent"] == "Lead", "the lead's own registration stays")
-        check(hooks.leave("ftp://x", TICKET, opener) is False and hooks.leave("http://evil.example", TICKET, opener) is False and len(called) == 2, "the service is only ever called over https")
+        store.save("s7", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Ada"})
+        check(hooks.should_ask({"session_id": "s7"}, env) is True, "a registered session that has finished is asked whether it is waiting on its user")
+        check(not hooks.should_ask({"session_id": "s7", "stop_hook_active": True}, env) and not hooks.should_ask({"session_id": "s7", "agent_id": "a1"}, env)
+              and not hooks.should_ask({"session_id": "s7", "background_tasks": [{"id": "t"}]}, env) and not hooks.should_ask({"session_id": "never"}, env),
+              "but not twice in a row, not a subagent, not while background work is running, and not a session off comms")
+        check(hooks.typed_by_user("yes, go ahead") and not hooks.typed_by_user("") and not hooks.typed_by_user(None)
+              and not hooks.typed_by_user("<task-notification>\n<summary>x</summary>") and not hooks.typed_by_user("[SYSTEM NOTIFICATION - NOT USER INPUT] x")
+              and not hooks.typed_by_user("Stop hook blocking error from command"), "only a prompt the user typed counts as an answer")
+        before = len(called)
+        check(hooks.answered({"session_id": "s7", "prompt": "yes"}, env, opener) is True and called[-1][0] == "http://127.0.0.1:9/link/answered" and called[-1][2] == "POST",
+              f"the user's reply tells the service that session is no longer waiting: {called[-1]}")
+        check(hooks.answered({"session_id": "s7", "prompt": "<task-notification>x"}, env, opener) is False and hooks.answered({"session_id": "s7", "prompt": "yes", "agent_id": "a"}, env, opener) is False
+              and hooks.answered({"session_id": "never", "prompt": "yes"}, env, opener) is False and len(called) == before + 1, "an injected prompt, a subagent or a session off comms tells nothing")
+        shown = []
+        check(hooks.notify("Ada", "a colour", {}, run=lambda args, **kw: shown.append((args, kw["env"]))) is True and shown[0][0][0] == "powershell.exe" and "-EncodedCommand" in shown[0][0]
+              and shown[0][1]["TC_NOTIFY_TITLE"] == "Ada needs you" and "a colour" in shown[0][1]["TC_NOTIFY_TEXT"], "the notification names the agent and what it needs, passed outside the command line")
+        check(hooks.notify("Ada", "x", {"TEAMMATE_COMMS_NOTIFY": "off"}, run=lambda *a, **k: shown.append(1)) is False and len(shown) == 1, "and can be switched off")
+        store.forget("s7")
+        check(hooks.leave("ftp://x", TICKET, opener) is False and hooks.leave("http://evil.example", TICKET, opener) is False and len(called) == 3, "the service is only ever called over https")
 
         hooks.after_remove({"session_id": "s1", "agent_id": "zz9", "tool_input": {"name": "lead"}}, env)
         check(store.load("s1") is not None, "a subagent removing an agent does not drop the lead's link")
@@ -499,6 +517,26 @@ def test_listen_hook():
         check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue() and "Ada" in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
         check(store.seen("s1")["announced"] == 6 and store.load("s1")["ticket"] == TICKET, "and is remembered as announced, without touching the link")
         service.close()
+
+        def waiting(service, conn, n):
+            conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 6, "needs": "a   colour"}).encode()))
+            time.sleep(0.3)
+            conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 6, "needs": "a colour"}).encode()))
+            time.sleep(0.3)
+            conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 6}).encode()))
+            time.sleep(2)
+
+        service = FakeService(waiting)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        alerts, out, result = [], io.StringIO(), []
+        flagged = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out, alert=lambda agent, needs, e: alerts.append((agent, needs)))))
+        flagged.start()
+        check(wait_for(lambda: "needs" not in (store.status("s1") or {"needs": 1}) and len(alerts) > 0, 4), "the listener keeps the waiting flag for the status line and drops it when cleared")
+        check(alerts == [("Ada", "a colour")] and out.getvalue() == "", f"and shows one notification when the flag is set, without waking the agent: {alerts}")
+        store.pause("s1", True)
+        flagged.join(8)
+        service.close()
+        store.pause("s1", False)
 
         def read_in_time(service, conn, n):
             conn.sendall(state(1, 7))
@@ -667,7 +705,7 @@ def test_command():
         try:
             got = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, where["root"], folder], capture_output=True, timeout=30).stdout)
             message = "(2 unread from Bob, Cy, urgent)"
-            check(got[:5] == [3, "Ada " + message, {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"], "user": None}, "", None], f"a status line script can import them: {got[:5]}")
+            check(got[:5] == [3, "Ada " + message, {"agent": "Ada", "unread": 2, "urgent": True, "needs": None, "from": ["Bob", "Cy"], "user": None}, "", None], f"a status line script can import them: {got[:5]}")
             check(got[5] == f"\x1b[1;36mAda\x1b[0m \x1b[97m{message}\x1b[0m", f"text comes in the default colours: {got[5]!r}")
             check(got[6] == f"\x1b[32mAda\x1b[0m \x1b[38;2;255;136;0m{message}\x1b[0m", f"each colour can be overridden by name or hex: {got[6]!r}")
             check(got[7:9] == ["Ada", message], f"name and unread are also offered on their own, and plain: {got[7:9]}")
@@ -683,6 +721,9 @@ def test_command():
         check(run("listen", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0 and run("listen-start", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0,
               "a listener is never started from inside a subagent")
         check(run("sub-stop", {"session_id": "s1", "agent_id": "never-registered"}).returncode == 0, "a subagent that never registered stops cleanly")
+        asked = run("ask", {"session_id": "nobody"})
+        check(asked.returncode == 0 and asked.stdout == b"", "the ask hook is silent for a session off comms")
+        check(run("answered", {"session_id": "nobody", "prompt": "yes"}).returncode == 0, "and the answered hook is a quiet no-op there")
         check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
         service.close()
 

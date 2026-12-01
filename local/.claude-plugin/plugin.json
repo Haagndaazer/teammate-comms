@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.8.5",
+  "version": "0.9.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -57,6 +57,11 @@
         "hooks": [
           {
             "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" ask",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
             "asyncRewake": true,
             "timeout": 604800
@@ -90,6 +95,12 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" answered",
+            "async": true,
+            "timeout": 15
+          },
           {
             "type": "command",
             "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",

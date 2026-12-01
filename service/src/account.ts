@@ -107,10 +107,15 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.hasLinked(agent);
   }
 
+  private frame(agent: string) {
+    const needs = this.store.needsOf(agent);
+    return { t: "state", agent, ...this.store.unread(agent), user: this.short(), ...(needs === null ? {} : { needs }) };
+  }
+
   // Tells every live socket of the agent how much unread mail it has.
   private tell(agent: string): void {
     const instance = this.store.instanceOf(agent);
-    const frame = JSON.stringify({ t: "state", agent, ...this.store.unread(agent), user: this.short() });
+    const frame = JSON.stringify(this.frame(agent));
     for (const { socket, bound } of this.socketsOf(agent)) {
       if (bound.instance !== instance) continue;
       try {
@@ -440,10 +445,19 @@ export class Account extends DurableObject<Record<string, unknown>> {
     };
   }
 
-  async update(caller: Caller, input: { project?: unknown; status?: unknown }) {
+  async update(caller: Caller, input: { project?: unknown; status?: unknown; needs_user?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return this.store.update(who.agent, input ?? {});
+    const done = this.store.update(who.agent, input ?? {});
+    if (!refused(done) && done.needs_changed) this.tell(who.agent);
+    return done;
+  }
+
+  // Reached only from the Worker, for a verified link ticket: the user typed to that session, so it is no longer waiting on them.
+  async linkAnswered(agent: string, instance: string): Promise<{ cleared: boolean }> {
+    const cleared = this.store.clearNeeds(agent, instance);
+    if (cleared) this.tell(agent);
+    return { cleared };
   }
 
   async send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown; reply_to?: unknown }) {
@@ -557,7 +571,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     pair[1].serializeAttachment({ at, agent, instance } satisfies Bound);
     this.store.markLinked(agent, instance);
     this.store.touch(agent, instance);
-    pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent), user: this.short() }));
+    pair[1].send(JSON.stringify(this.frame(agent)));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
