@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
+import { newsSince } from "./news";
 
 export const LINK = {
   sockets: 50,
@@ -47,10 +48,16 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.check(caller?.agent, hash) ?? { error: BAD_KEY };
   }
 
+  // One alarm serves every timed job: it is set to the earliest thing due.
   private async arm(): Promise<void> {
-    const due = this.store.sweepAt();
-    if (due) await this.ctx.storage.setAlarm(Math.max(due, Date.now()));
+    const due = [this.store.sweepAt(), this.store.userDueAt()].filter((at) => at > 0);
+    if (due.length) await this.ctx.storage.setAlarm(Math.max(Math.min(...due), Date.now()));
     else await this.ctx.storage.deleteAlarm();
+  }
+
+  private short(): { state: string; leave_at: number | null; reason: string | null } {
+    const { state, leave_at, reason } = this.store.user();
+    return { state, leave_at, reason };
   }
 
   private drop(socket: WebSocket, frame: object, code = 1008): void {
@@ -82,7 +89,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   // Tells every live socket of the agent how much unread mail it has.
   private tell(agent: string): void {
     const instance = this.store.instanceOf(agent);
-    const frame = JSON.stringify({ t: "state", agent, ...this.store.unread(agent) });
+    const frame = JSON.stringify({ t: "state", agent, ...this.store.unread(agent), user: this.short() });
     for (const { socket, bound } of this.socketsOf(agent)) {
       if (bound.instance !== instance) continue;
       try {
@@ -93,21 +100,29 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
   }
 
-  async register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown }) {
+  async register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown }, version = "") {
     const key = newKey();
     const instance = crypto.randomUUID();
-    const done = this.store.register(input?.name, await sha256(key), instance, input ?? {});
+    const done = this.store.register(input?.name, await sha256(key), instance, input ?? {}, version);
     if (refused(done)) return done;
     for (const { socket } of this.socketsOf(done.agent)) this.drop(socket, { t: "replaced" }, 1000);
     if (!this.store.sweepAt()) this.store.setSweepAt(Date.now() + LINK.sweepEveryMs);
     await this.arm();
-    return { agent: done.agent, key, instance, replaced: done.replaced, ...this.store.unread(done.agent) };
+    const news = version ? newsSince(done.news_from) : [];
+    return {
+      agent: done.agent, key, instance, replaced: done.replaced, ...this.store.unread(done.agent),
+      user: this.store.user(), ...(news.length ? { whats_new: news } : {}),
+    };
   }
 
   async roster(caller: Caller) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return { you: who.agent, wake_linked: this.linked(who.agent), ...this.store.unread(who.agent), agents: this.store.roster() };
+    return {
+      you: who.agent, wake_linked: this.linked(who.agent), ...this.store.unread(who.agent),
+      quiet_unread: this.store.unreadAll(who.agent) - this.store.unread(who.agent).unread,
+      user: this.store.user(), agents: this.store.roster(),
+    };
   }
 
   async update(caller: Caller, input: { project?: unknown; status?: unknown }) {
@@ -116,13 +131,72 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.update(who.agent, input ?? {});
   }
 
-  async send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown }) {
+  async send(caller: Caller, input: { to?: unknown; message?: unknown; priority?: unknown; reply_to?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    const sent = this.store.send(who.agent, input?.to, input?.message, input?.priority, crypto.randomUUID());
+    const sent = this.store.send(who.agent, input?.to, input?.message, input?.priority, crypto.randomUUID(), input?.reply_to);
     if (refused(sent)) return sent;
-    this.tell(sent.to);
+    for (const name of sent.delivered) this.tell(name);
     return { sent: true, ...sent };
+  }
+
+  async thread(caller: Caller, input: { message?: unknown; next?: unknown; limit?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return this.store.thread(who.agent, input?.message, input?.next, input?.limit);
+  }
+
+  async group(caller: Caller, input: { action?: unknown; name?: unknown; topic?: unknown; members?: unknown; next?: unknown; limit?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const done = this.store.group(who.agent, input ?? {});
+    if (refused(done)) return done;
+    const { affected, ...shown } = done as { affected?: string[] };
+    for (const name of affected ?? []) this.tell(name);
+    return shown;
+  }
+
+  async react(caller: Caller, input: { message?: unknown; emoji?: unknown; remove?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const done = this.store.react(who.agent, input ?? {}, crypto.randomUUID());
+    if (refused(done)) return done;
+    const { notified, ...shown } = done;
+    if (notified) this.tell(notified);
+    return shown;
+  }
+
+  async deleteMessage(caller: Caller, input: { message?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const done = this.store.deleteMessage(who.agent, input?.message);
+    if (refused(done)) return done;
+    for (const name of done.affected) this.tell(name);
+    return { deleted: true, message: done.message };
+  }
+
+  async userAvailability(
+    caller: Caller,
+    input: { status?: unknown; leave_at?: unknown; in_minutes?: unknown; reason?: unknown; away_behaviour?: unknown },
+  ) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const wanted = input ?? {};
+    const changing = (["status", "leave_at", "in_minutes", "reason", "away_behaviour"] as const)
+      .some((k) => wanted[k] !== undefined && wanted[k] !== null);
+    if (!changing) return this.store.user();
+    const done = this.store.setUser(who.agent, wanted);
+    if (refused(done)) return done;
+    const { told, ...state } = done;
+    for (const name of told) this.tell(name);
+    await this.arm();
+    return state;
+  }
+
+  async projects(caller: Caller, input: { action?: unknown; name?: unknown; summary?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return this.store.projects(who.agent, input ?? {});
   }
 
   async inbox(caller: Caller, input: { limit?: unknown }) {
@@ -131,7 +205,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const page = this.store.inbox(who.agent, input?.limit);
     if (refused(page)) return page;
     this.tell(who.agent);
-    return { ...page, wake_linked: this.linked(who.agent) };
+    return { ...page, wake_linked: this.linked(who.agent), user: this.store.user().state };
   }
 
   async remove(caller: Caller, input: { name?: unknown }) {
@@ -164,7 +238,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ at, agent, instance } satisfies Bound);
     this.store.markLinked(agent, instance);
-    pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent) }));
+    pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent), user: this.short() }));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -188,13 +262,24 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
   }
 
+  // Each job runs inside its own error handling, and the alarm is always set again.
   async alarm(): Promise<void> {
     const now = Date.now();
-    const due = this.store.sweepAt();
-    if (due && now >= due) {
-      const more = this.store.sweep();
-      this.store.setSweepAt(this.store.empty() ? 0 : now + (more ? 1_000 : LINK.sweepEveryMs));
+    try {
+      for (const name of this.store.userTick()) this.tell(name);
+    } catch (e) {
+      console.error("status notice failed", e instanceof Error ? e.name : "error");
     }
-    await this.arm();
+    try {
+      const due = this.store.sweepAt();
+      if (due && now >= due) {
+        const more = this.store.sweep();
+        this.store.setSweepAt(this.store.empty() ? 0 : now + (more ? 1_000 : LINK.sweepEveryMs));
+      }
+    } catch (e) {
+      console.error("sweep failed", e instanceof Error ? e.name : "error");
+    } finally {
+      await this.arm();
+    }
   }
 }

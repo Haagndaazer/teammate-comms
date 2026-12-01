@@ -1,32 +1,56 @@
 export const LIMITS = {
   agents: 200,
   messages: 20_000,
+  posts: 20_000,
   unreadPerAgent: 1_000,
   bodyBytes: 32_768,
   sendsPerMinute: 60,
+  groupPostsPerMinute: 10,
+  reactionsPerMinute: 20,
+  reactionNoticesUnread: 20,
   inboxPage: 50,
+  historyPage: 50,
   fieldChars: 200,
+  topicChars: 200,
+  groups: 50,
+  groupMembers: 50,
+  projects: 100,
+  projectNameChars: 64,
+  projectSummaryChars: 500,
+  reasonChars: 60,
+  behaviourChars: 500,
+  statusChangesPerHour: 12,
+  leaveAheadMs: 30 * 86_400_000,
+  headsUpMs: 10 * 60_000,
   readKeepMs: 7 * 86_400_000,
   unreadKeepMs: 90 * 86_400_000,
   sweepBatch: 500,
   wakeSenders: 3,
 } as const;
 
-export const RESERVED = ["comms-status", "comms-email", "compact-broker", "system", "user"];
+export const STATUS_SENDER = "comms-status";
+export const RESERVED = [STATUS_SENDER, "comms-email", "compact-broker", "system", "user"];
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 export const KINDS = ["local", "cloud"] as const;
 export const PRIORITIES = ["normal", "urgent"] as const;
+export const EMOJI = ["thumbsup", "rofl", "smile", "cry", "100", "fire"] as const;
+export const DEFAULT_BEHAVIOUR = "work autonomously";
 export type Kind = (typeof KINDS)[number];
 export type Priority = (typeof PRIORITIES)[number];
 
 export const BAD_KEY =
   "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again";
 export const NO_RECIPIENT = "there is no agent by that name in this account. Call roster to see who is registered";
+export const NO_MESSAGE = "there is no message with that id that you can see. Use an id from inbox, thread or group history";
+export const NO_GROUP = "there is no group by that name. Call group with action list to see the groups";
+export const NOT_MEMBER = "you are not a member of that group. Call group with action join first";
 
 type Row = Record<string, string | number | null>;
+type Bind = string | number | null;
 
 export interface Sql {
-  exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Row[] };
+  exec(query: string, ...bindings: Bind[]): { toArray(): Row[] };
 }
 
 export type Refusal = { error: string };
@@ -40,13 +64,40 @@ export interface Unread {
   from: string[];
 }
 
-export interface Message {
+export interface Item {
   id: string;
-  seq: number;
+  seq?: number;
+  kind: string;
   from: string;
+  group?: string;
+  thread?: string;
+  reply_to?: string;
   priority: Priority;
   message: string;
   at: number;
+  deleted?: true;
+  reactions?: Record<string, string[]>;
+  ref?: { message: string; emoji?: string };
+}
+
+export interface UserState {
+  state: "available" | "away" | "leaving";
+  leave_at: number | null;
+  minutes_until: number | null;
+  reason: string | null;
+  behaviour: string;
+  set_by: string | null;
+  now: number;
+}
+
+interface StoredUser {
+  away: boolean;
+  leave_at: number | null;
+  reason: string | null;
+  behaviour: string;
+  set_by: string | null;
+  heads_up_sent: boolean;
+  left_sent: boolean;
 }
 
 const MIGRATIONS: string[][] = [
@@ -65,6 +116,45 @@ const MIGRATIONS: string[][] = [
       PRIMARY KEY(agent, minute))`,
   ],
   [`ALTER TABLE agents ADD COLUMN linked INTEGER NOT NULL DEFAULT 0`],
+  [
+    `CREATE TABLE posts(
+      n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, sender TEXT NOT NULL,
+      born INTEGER NOT NULL DEFAULT 0, grp TEXT COLLATE NOCASE, thread TEXT, reply_to TEXT, ref TEXT, emoji TEXT,
+      priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE TABLE deliveries(
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, post INTEGER NOT NULL, recipient TEXT NOT NULL COLLATE NOCASE,
+      quiet INTEGER NOT NULL DEFAULT 0, read_at INTEGER)`,
+    `INSERT INTO posts(n, id, kind, sender, priority, body, at) SELECT seq, id, 'message', sender, priority, body, at FROM messages`,
+    `INSERT INTO deliveries(seq, post, recipient, read_at) SELECT seq, seq, recipient, read_at FROM messages`,
+    `INSERT INTO posts(id, kind, sender, priority, body, at) SELECT 'migration-mark', 'mark', 'system', 'normal', '', 0
+      WHERE (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'messages') > 0`,
+    `UPDATE posts SET n = (SELECT seq FROM sqlite_sequence WHERE name = 'messages') + 1 WHERE id = 'migration-mark'`,
+    `INSERT INTO deliveries(seq, post, recipient, read_at)
+      SELECT n, n, 'system', 0 FROM posts WHERE id = 'migration-mark'`,
+    `DELETE FROM deliveries WHERE post IN (SELECT n FROM posts WHERE id = 'migration-mark')`,
+    `DELETE FROM posts WHERE id = 'migration-mark'`,
+    `DROP TABLE messages`,
+    `CREATE INDEX deliveries_wake ON deliveries(recipient, seq) WHERE read_at IS NULL AND quiet = 0`,
+    `CREATE INDEX deliveries_unread ON deliveries(recipient, seq) WHERE read_at IS NULL`,
+    `CREATE INDEX deliveries_read ON deliveries(read_at) WHERE read_at IS NOT NULL`,
+    `CREATE INDEX deliveries_post ON deliveries(post)`,
+    `CREATE INDEX posts_at ON posts(at)`,
+    `CREATE INDEX posts_group ON posts(grp, n) WHERE grp IS NOT NULL`,
+    `CREATE INDEX posts_thread ON posts(thread, n) WHERE thread IS NOT NULL`,
+    `CREATE TABLE groups(
+      name TEXT PRIMARY KEY COLLATE NOCASE, creator TEXT, born INTEGER NOT NULL DEFAULT 0, topic TEXT, created INTEGER NOT NULL)`,
+    `CREATE TABLE members(
+      grp TEXT NOT NULL COLLATE NOCASE, agent TEXT NOT NULL COLLATE NOCASE, muted INTEGER NOT NULL DEFAULT 0,
+      joined INTEGER NOT NULL, PRIMARY KEY(grp, agent))`,
+    `CREATE INDEX members_agent ON members(agent)`,
+    `CREATE TABLE reactions(
+      post INTEGER NOT NULL, agent TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, at INTEGER NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(post, agent, emoji))`,
+    `CREATE TABLE projects(name TEXT PRIMARY KEY COLLATE NOCASE, summary TEXT, updated INTEGER NOT NULL)`,
+    `ALTER TABLE agents ADD COLUMN news TEXT`,
+    `INSERT INTO meta(key, value) SELECT 'messages_total', COUNT(*) FROM deliveries WHERE 1 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    `INSERT INTO meta(key, value) SELECT 'posts_total', COUNT(*) FROM posts WHERE 1 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -73,15 +163,19 @@ function sameText(a: string, b: string): boolean {
   return diff === 0;
 }
 
+const clean = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+
 // undefined keeps what is stored, an empty string clears it.
-function field(value: unknown): string | null | undefined | Refusal {
+function field(value: unknown, max: number = LIMITS.fieldChars, what = "project and status"): string | null | undefined | Refusal {
   if (value === undefined) return undefined;
   if (value === null || value === "") return null;
-  if (typeof value !== "string" || value.length > LIMITS.fieldChars) {
-    return { error: `project and status must be text of at most ${LIMITS.fieldChars} characters` };
+  if (typeof value !== "string" || value.length > max) {
+    return { error: `${what} must be text of at most ${max} characters` };
   }
-  return value.replace(/[\u0000-\u001f\u007f]/g, " ").trim() || null;
+  return clean(value) || null;
 }
+
+const text = (value: Row[string] | undefined): string | null => (value === null || value === undefined ? null : String(value));
 
 export class AccountStore {
   constructor(
@@ -90,11 +184,11 @@ export class AccountStore {
     private now: () => number,
   ) {}
 
-  private rows(query: string, ...bindings: (string | number | null)[]): Row[] {
+  private rows(query: string, ...bindings: Bind[]): Row[] {
     return this.sql.exec(query, ...bindings).toArray();
   }
 
-  private count(query: string, ...bindings: (string | number | null)[]): number {
+  private count(query: string, ...bindings: Bind[]): number {
     return Number(this.rows(query, ...bindings)[0]?.n ?? 0);
   }
 
@@ -102,12 +196,20 @@ export class AccountStore {
     return Number(this.rows("SELECT value FROM meta WHERE key = ?", key)[0]?.value ?? 0);
   }
 
-  private setMeta(key: string, value: number): void {
+  private setMeta(key: string, value: number | string): void {
     this.sql.exec("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, String(value));
+  }
+
+  private bump(key: string, by: number): void {
+    if (by) this.setMeta(key, Math.max(0, this.meta(key) + by));
   }
 
   total(): number {
     return this.meta("messages_total");
+  }
+
+  posts(): number {
+    return this.meta("posts_total");
   }
 
   sweepAt(): number {
@@ -119,7 +221,7 @@ export class AccountStore {
   }
 
   empty(): boolean {
-    return this.total() === 0 && this.count("SELECT COUNT(*) AS n FROM agents") === 0;
+    return this.total() === 0 && this.posts() === 0 && this.count("SELECT COUNT(*) AS n FROM agents") === 0;
   }
 
   version(): number {
@@ -140,12 +242,25 @@ export class AccountStore {
     return at;
   }
 
+  private agent(name: unknown): { name: string; born: number; kind: string } | null {
+    if (typeof name !== "string" || name.length > 32) return null;
+    const row = this.rows("SELECT name, created, kind FROM agents WHERE name = ?", name)[0];
+    return row ? { name: String(row.name), born: Number(row.created), kind: String(row.kind) } : null;
+  }
+
+  private rate(key: string, bucket: number, limit: number): boolean {
+    if (this.count("SELECT count AS n FROM rates WHERE agent = ? AND minute = ?", key, bucket) >= limit) return false;
+    this.sql.exec("INSERT INTO rates(agent, minute, count) VALUES(?, ?, 1) ON CONFLICT(agent, minute) DO UPDATE SET count = count + 1", key, bucket);
+    return true;
+  }
+
   register(
     name: unknown,
     keyHash: string,
     instance: string,
     about: { kind?: unknown; project?: unknown; status?: unknown },
-  ): { agent: string; replaced: boolean } | Refusal {
+    version = "",
+  ): { agent: string; replaced: boolean; news_from: string | null } | Refusal {
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       return { error: "name must be 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
     }
@@ -158,23 +273,23 @@ export class AccountStore {
     if (refused(status)) return status;
     const now = this.now();
     return this.transaction(() => {
-      const existing = this.rows("SELECT name FROM agents WHERE name = ?", name)[0];
+      const existing = this.rows("SELECT name, news FROM agents WHERE name = ?", name)[0];
       if (existing) {
         this.sql.exec(
-          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, kind = COALESCE(?, kind),
+          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, news = ?, kind = COALESCE(?, kind),
             project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ? WHERE name = ?`,
-          keyHash, instance, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
+          keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
         );
-        return { agent: String(existing.name), replaced: true };
+        return { agent: String(existing.name), replaced: true, news_from: text(existing.news) ?? "" };
       }
       if (this.count("SELECT COUNT(*) AS n FROM agents") >= LIMITS.agents) {
         return { error: `this account already has ${LIMITS.agents} agents. Remove one that is no longer used` };
       }
       this.sql.exec(
-        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, now, now,
+        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, now, now, version,
       );
-      return { agent: name, replaced: false };
+      return { agent: name, replaced: false, news_from: null };
     });
   }
 
@@ -188,12 +303,9 @@ export class AccountStore {
       "UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END WHERE name = ?",
       project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, agent,
     );
-    const row = this.rows("SELECT name, project, status FROM agents WHERE name = ?", agent)[0]!;
-    return {
-      agent: String(row.name),
-      project: row.project === null ? null : String(row.project),
-      status: row.status === null ? null : String(row.status),
-    };
+    const row = this.rows("SELECT name, project, status FROM agents WHERE name = ?", agent)[0];
+    if (!row) return { error: BAD_KEY };
+    return { agent: String(row.name), project: text(row.project), status: text(row.status) };
   }
 
   // The agent's stored name and instance when the key matches, else null.
@@ -220,108 +332,632 @@ export class AccountStore {
     return Number(this.rows("SELECT linked FROM agents WHERE name = ?", name)[0]?.linked ?? 0) === 1;
   }
 
+  names(): string[] {
+    return this.rows("SELECT name FROM agents ORDER BY name").map((r) => String(r.name));
+  }
+
   roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number }[] {
     return this.rows("SELECT name, kind, project, status, seen FROM agents ORDER BY name").map((r) => ({
       name: String(r.name),
       kind: String(r.kind),
-      project: r.project === null ? null : String(r.project),
-      status: r.status === null ? null : String(r.status),
+      project: text(r.project),
+      status: text(r.status),
       last_seen: Number(r.seen),
     }));
   }
 
+  // What should wake the agent: unread deliveries that are not quiet.
   unread(agent: string): Unread {
     const row = this.rows(
-      "SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS latest, COALESCE(MAX(priority = 'urgent'), 0) AS urgent FROM messages WHERE recipient = ? AND read_at IS NULL",
+      `SELECT COUNT(*) AS n, COALESCE(MAX(d.seq), 0) AS latest, COALESCE(MAX(p.priority = 'urgent'), 0) AS urgent
+        FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = ? AND d.read_at IS NULL AND d.quiet = 0`,
       agent,
     )[0]!;
     const from = Number(row.n) === 0 ? [] : this.rows(
-      "SELECT sender FROM messages WHERE recipient = ? AND read_at IS NULL GROUP BY sender ORDER BY MAX(seq) DESC LIMIT ?",
+      `SELECT CASE WHEN p.grp IS NULL THEN p.sender ELSE '#' || p.grp END AS who
+        FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = ? AND d.read_at IS NULL AND d.quiet = 0
+        GROUP BY who ORDER BY MAX(d.seq) DESC LIMIT ?`,
       agent, LIMITS.wakeSenders,
-    ).map((r) => String(r.sender));
+    ).map((r) => String(r.who));
     return { unread: Number(row.n), latest: Number(row.latest), urgent: Number(row.urgent) === 1, from };
   }
 
-  send(sender: string, to: unknown, body: unknown, priority: unknown, id: string): { id: string; to: string } | Refusal {
-    const level = priority === undefined ? "normal" : priority;
+  unreadAll(agent: string): number {
+    return this.count("SELECT COUNT(*) AS n FROM deliveries WHERE recipient = ? AND read_at IS NULL", agent);
+  }
+
+  private post(id: unknown): Row | null {
+    if (typeof id !== "string" || id.length > 64) return null;
+    return this.rows("SELECT * FROM posts WHERE id = ?", id)[0] ?? null;
+  }
+
+  private member(group: string, agent: string): Row | null {
+    return this.rows("SELECT grp, muted FROM members WHERE grp = ? AND agent = ?", group, agent)[0] ?? null;
+  }
+
+  private sees(who: { name: string; born: number }, post: Row): boolean {
+    if (post.grp !== null) return this.member(String(post.grp), who.name) !== null;
+    if (String(post.sender).toLowerCase() === who.name.toLowerCase() && Number(post.born) === who.born) return true;
+    return this.count("SELECT COUNT(*) AS n FROM deliveries WHERE post = ? AND recipient = ?", Number(post.n), who.name) > 0;
+  }
+
+  // A message the agent can see and act on, or null. One answer for unknown, hidden and wrong-kind ids.
+  private visible(who: { name: string; born: number }, id: unknown, live = true): Row | null {
+    const post = this.post(id);
+    if (!post || String(post.kind) !== "message" || !this.sees(who, post)) return null;
+    if (live && Number(post.deleted) === 1) return null;
+    return post;
+  }
+
+  private insertPost(p: {
+    id: string; kind: string; sender: string; born: number; group?: string | null; thread?: string | null;
+    replyTo?: string | null; ref?: string | null; emoji?: string | null; priority: string; body: string;
+  }): number {
+    const row = this.rows(
+      `INSERT INTO posts(id, kind, sender, born, grp, thread, reply_to, ref, emoji, priority, body, at)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+      p.id, p.kind, p.sender, p.born, p.group ?? null, p.thread ?? null, p.replyTo ?? null, p.ref ?? null, p.emoji ?? null,
+      p.priority, p.body, this.now(),
+    )[0]!;
+    this.bump("posts_total", 1);
+    return Number(row.n);
+  }
+
+  private deliver(post: number, recipient: string, quiet: boolean): void {
+    this.sql.exec("INSERT INTO deliveries(post, recipient, quiet) VALUES(?, ?, ?)", post, recipient, quiet ? 1 : 0);
+    this.bump("messages_total", 1);
+  }
+
+  send(
+    sender: string, to: unknown, body: unknown, priority: unknown, id: string, replyTo?: unknown,
+  ): { id: string; to: string; thread?: string; delivered: string[]; skipped?: string[] } | Refusal {
+    const level = priority === undefined || priority === null ? "normal" : priority;
     if (!PRIORITIES.includes(level as Priority)) return { error: "priority must be normal or urgent" };
     if (typeof body !== "string" || !body.trim()) return { error: "message is required" };
     if (new TextEncoder().encode(body).length > LIMITS.bodyBytes) {
       return { error: `message is too long: at most ${LIMITS.bodyBytes} bytes. Nothing was sent` };
     }
-    const now = this.now();
-    const minute = Math.floor(now / 60_000);
+    const minute = Math.floor(this.now() / 60_000);
     return this.transaction(() => {
-      const recipient = typeof to === "string" && to.length <= 32
-        ? this.rows("SELECT name FROM agents WHERE name = ?", to)[0]
-        : undefined;
+      const who = this.agent(sender);
+      if (!who) return { error: BAD_KEY };
+      let group: string | null = null;
+      let target: string | null = null;
+      let thread: string | null = null;
+      let parent: string | null = null;
+      if (replyTo !== undefined && replyTo !== null) {
+        const root = this.visible(who, replyTo);
+        if (!root) return { error: NO_MESSAGE };
+        parent = String(root.id);
+        thread = text(root.thread) ?? parent;
+        if (root.grp !== null) group = String(root.grp);
+        else if (String(root.sender).toLowerCase() !== who.name.toLowerCase()) target = String(root.sender);
+        else {
+          const other = this.rows("SELECT recipient FROM deliveries WHERE post = ? LIMIT 1", Number(root.n))[0];
+          target = other ? String(other.recipient) : null;
+          if (!target) return { error: "that message has no one left to reply to. Send a new message instead" };
+        }
+        if (to !== undefined && to !== null) {
+          const given = typeof to === "string" ? to : "";
+          const expected = group ? `#${group}` : target!;
+          if (given.toLowerCase() !== expected.toLowerCase()) {
+            return { error: `a reply goes where the message it answers went (${expected}). Leave "to" out, or send a new message without reply_to` };
+          }
+        }
+      } else if (typeof to === "string" && to.startsWith("#")) {
+        group = to.slice(1);
+      } else {
+        target = typeof to === "string" ? to : null;
+      }
+
+      if (group !== null) {
+        const row = group.length <= 32 ? this.rows("SELECT name FROM groups WHERE name = ?", group)[0] : undefined;
+        if (!row) return { error: NO_GROUP };
+        group = String(row.name);
+        if (!this.member(group, who.name)) return { error: NOT_MEMBER };
+        const others = this.rows(
+          "SELECT m.agent, m.muted FROM members m JOIN agents a ON a.name = m.agent WHERE m.grp = ? AND m.agent != ? ORDER BY m.agent",
+          group, who.name,
+        );
+        if (this.posts() >= LIMITS.posts || this.total() + others.length > LIMITS.messages) {
+          return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
+        }
+        if (!this.rate(`g|${who.name}`, minute, LIMITS.groupPostsPerMinute)) {
+          return { error: `too many group posts: at most ${LIMITS.groupPostsPerMinute} a minute. Nothing was sent; wait a minute` };
+        }
+        const n = this.insertPost({ id, kind: "message", sender: who.name, born: who.born, group, thread, replyTo: parent, priority: level as string, body });
+        const delivered: string[] = [];
+        const skipped: string[] = [];
+        for (const m of others) {
+          const name = String(m.agent);
+          if (this.unreadAll(name) >= LIMITS.unreadPerAgent) skipped.push(name);
+          else {
+            this.deliver(n, name, Number(m.muted) === 1 && level !== "urgent");
+            delivered.push(name);
+          }
+        }
+        return { id, to: `#${group}`, ...(thread ? { thread } : {}), delivered, ...(skipped.length ? { skipped } : {}) };
+      }
+
+      const recipient = this.agent(target);
       if (!recipient) return { error: NO_RECIPIENT };
-      const name = String(recipient.name);
-      if (this.count("SELECT count AS n FROM rates WHERE agent = ? AND minute = ?", sender, minute) >= LIMITS.sendsPerMinute) {
+      if (!this.rate(who.name, minute, LIMITS.sendsPerMinute)) {
         return { error: `too many messages: at most ${LIMITS.sendsPerMinute} a minute. Nothing was sent; wait a minute` };
       }
-      if (this.unread(name).unread >= LIMITS.unreadPerAgent) {
-        return { error: `${name} has ${LIMITS.unreadPerAgent} unread messages and cannot take more until it reads its inbox. Nothing was sent` };
+      if (this.unread(recipient.name).unread >= LIMITS.unreadPerAgent) {
+        return { error: `${recipient.name} has ${LIMITS.unreadPerAgent} unread messages and cannot take more until it reads its inbox. Nothing was sent` };
       }
-      if (this.total() >= LIMITS.messages) {
+      if (this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) {
         return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
       }
-      this.sql.exec("INSERT INTO rates(agent, minute, count) VALUES(?, ?, 1) ON CONFLICT(agent, minute) DO UPDATE SET count = count + 1", sender, minute);
-      this.sql.exec(
-        "INSERT INTO messages(id, sender, recipient, priority, body, at) VALUES(?, ?, ?, ?, ?, ?)",
-        id, sender, name, level as string, body, now,
-      );
-      this.setMeta("messages_total", this.total() + 1);
-      return { id, to: name };
+      const n = this.insertPost({ id, kind: "message", sender: who.name, born: who.born, thread, replyTo: parent, priority: level as string, body });
+      this.deliver(n, recipient.name, false);
+      return { id, to: recipient.name, ...(thread ? { thread } : {}), delivered: [recipient.name] };
     });
   }
 
-  inbox(agent: string, limit: unknown): { messages: Message[]; more: boolean; unread: number } | Refusal {
-    const size = limit === undefined ? LIMITS.inboxPage : limit;
+  private reactionsOf(posts: number[]): Map<number, Record<string, string[]>> {
+    const out = new Map<number, Record<string, string[]>>();
+    if (!posts.length) return out;
+    const marks = posts.map(() => "?").join(",");
+    for (const r of this.rows(`SELECT post, agent, emoji FROM reactions WHERE active = 1 AND post IN (${marks}) ORDER BY at`, ...posts)) {
+      const entry = out.get(Number(r.post)) ?? {};
+      (entry[String(r.emoji)] ??= []).push(String(r.agent));
+      out.set(Number(r.post), entry);
+    }
+    return out;
+  }
+
+  private items(rows: Row[]): Item[] {
+    const reactions = this.reactionsOf(rows.filter((r) => String(r.kind) === "message").map((r) => Number(r.n)));
+    return rows.map((r) => {
+      const gone = Number(r.deleted) === 1;
+      const marks = reactions.get(Number(r.n));
+      const item: Item = {
+        id: String(r.id),
+        ...(r.seq === undefined || r.seq === null ? {} : { seq: Number(r.seq) }),
+        kind: String(r.kind),
+        from: String(r.sender),
+        ...(r.grp === null ? {} : { group: String(r.grp) }),
+        ...(r.thread === null ? {} : { thread: String(r.thread) }),
+        ...(r.reply_to === null ? {} : { reply_to: String(r.reply_to) }),
+        priority: String(r.priority) as Priority,
+        message: gone ? "" : String(r.body),
+        at: Number(r.at),
+        ...(gone ? { deleted: true as const } : {}),
+        ...(marks ? { reactions: marks } : {}),
+        ...(r.ref === null ? {} : { ref: { message: String(r.ref), ...(r.emoji === null ? {} : { emoji: String(r.emoji) }) } }),
+      };
+      return item;
+    });
+  }
+
+  inbox(agent: string, limit: unknown): { messages: Item[]; more: boolean; unread: number; quiet_unread: number } | Refusal {
+    const size = limit === undefined || limit === null ? LIMITS.inboxPage : limit;
     if (!Number.isInteger(size) || (size as number) < 1 || (size as number) > LIMITS.inboxPage) {
       return { error: `limit must be a whole number from 1 to ${LIMITS.inboxPage}` };
     }
     const now = this.now();
     return this.transaction(() => {
       const rows = this.rows(
-        "SELECT seq, id, sender, priority, body, at FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY seq LIMIT ?",
+        `SELECT d.seq, p.* FROM deliveries d JOIN posts p ON p.n = d.post
+          WHERE d.recipient = ? AND d.read_at IS NULL ORDER BY d.quiet, d.seq LIMIT ?`,
         agent, size as number,
       );
-      if (rows.length) {
-        this.sql.exec(
-          "UPDATE messages SET read_at = ? WHERE recipient = ? AND read_at IS NULL AND seq <= ?",
-          now, agent, Number(rows[rows.length - 1]!.seq),
-        );
+      for (const r of rows) this.sql.exec("UPDATE deliveries SET read_at = ? WHERE seq = ?", now, Number(r.seq));
+      const loud = this.unread(agent).unread;
+      const all = this.unreadAll(agent);
+      return { messages: this.items(rows), more: all > 0, unread: loud, quiet_unread: all - loud };
+    });
+  }
+
+  private cursor(before: unknown): number | Refusal {
+    if (before === undefined || before === null) return Number.MAX_SAFE_INTEGER;
+    const n = typeof before === "string" && /^[0-9]{1,15}$/.test(before) ? Number(before) : NaN;
+    return Number.isInteger(n) && n > 0 ? n : { error: "next must be a value returned by an earlier call" };
+  }
+
+  private page(limit: unknown): number | Refusal {
+    const size = limit === undefined || limit === null ? LIMITS.historyPage : limit;
+    return Number.isInteger(size) && (size as number) >= 1 && (size as number) <= LIMITS.historyPage
+      ? (size as number)
+      : { error: `limit must be a whole number from 1 to ${LIMITS.historyPage}` };
+  }
+
+  thread(agent: string, message: unknown, next?: unknown, limit?: unknown): { thread: string; messages: Item[]; next?: string } | Refusal {
+    const before = this.cursor(next);
+    if (refused(before)) return before;
+    const size = this.page(limit);
+    if (refused(size)) return size;
+    const who = this.agent(agent);
+    if (!who) return { error: BAD_KEY };
+    const anchor = this.visible(who, message, false);
+    if (!anchor) return { error: NO_MESSAGE };
+    const root = text(anchor.thread) ?? String(anchor.id);
+    const rows = this.rows(
+      "SELECT * FROM posts WHERE kind = 'message' AND (thread = ? OR id = ?) AND n < ? ORDER BY n DESC LIMIT ?",
+      root, root, before, size + 1,
+    ).filter((r) => this.sees(who, r));
+    const shown = rows.slice(0, size);
+    return {
+      thread: root,
+      messages: this.items(shown).reverse(),
+      ...(rows.length > size ? { next: String(shown[shown.length - 1]!.n) } : {}),
+    };
+  }
+
+  private groupRow(name: unknown): Row | null {
+    if (typeof name !== "string") return null;
+    const bare = name.startsWith("#") ? name.slice(1) : name;
+    if (bare.length > 32) return null;
+    return this.rows("SELECT * FROM groups WHERE name = ?", bare)[0] ?? null;
+  }
+
+  private dropGroup(name: string): string[] {
+    const hit = this.rows(
+      "SELECT DISTINCT d.recipient FROM deliveries d JOIN posts p ON p.n = d.post WHERE p.grp = ? AND d.read_at IS NULL", name,
+    ).map((r) => String(r.recipient));
+    const deliveries = this.rows("DELETE FROM deliveries WHERE post IN (SELECT n FROM posts WHERE grp = ?) RETURNING seq", name).length;
+    this.sql.exec("DELETE FROM reactions WHERE post IN (SELECT n FROM posts WHERE grp = ?)", name);
+    const posts = this.rows("DELETE FROM posts WHERE grp = ? RETURNING n", name).length;
+    this.sql.exec("DELETE FROM members WHERE grp = ?", name);
+    this.sql.exec("DELETE FROM groups WHERE name = ?", name);
+    this.bump("messages_total", -deliveries);
+    this.bump("posts_total", -posts);
+    return hit;
+  }
+
+  group(agent: string, input: { action?: unknown; name?: unknown; topic?: unknown; members?: unknown; next?: unknown; limit?: unknown }) {
+    const action = input?.action;
+    return this.transaction((): Record<string, unknown> | Refusal => {
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      if (action === "list") {
+        const groups = this.rows(
+          `SELECT g.name, g.topic, (SELECT COUNT(*) FROM members m WHERE m.grp = g.name) AS members,
+            (SELECT COUNT(*) FROM members m WHERE m.grp = g.name AND m.agent = ?) AS mine FROM groups g ORDER BY g.name`,
+          who.name,
+        ).map((g) => ({ name: String(g.name), topic: text(g.topic), members: Number(g.members), member: Number(g.mine) === 1 }));
+        return { groups };
       }
-      const left = this.unread(agent).unread;
-      return {
-        messages: rows.map((r) => ({
-          id: String(r.id),
-          seq: Number(r.seq),
-          from: String(r.sender),
-          priority: String(r.priority) as Priority,
-          message: String(r.body),
-          at: Number(r.at),
-        })),
-        more: left > 0,
-        unread: left,
-      };
+      if (action === "create") {
+        const name = typeof input.name === "string" && input.name.startsWith("#") ? input.name.slice(1) : input.name;
+        if (typeof name !== "string" || !NAME_RE.test(name)) {
+          return { error: "a group name is 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
+        }
+        const topic = field(input.topic, LIMITS.topicChars, "topic");
+        if (refused(topic)) return topic;
+        if (this.rows("SELECT name FROM groups WHERE name = ?", name)[0]) return { error: `there is already a group named ${name}. Join it, or choose another name` };
+        if (this.count("SELECT COUNT(*) AS n FROM groups") >= LIMITS.groups) {
+          return { error: `this account already has ${LIMITS.groups} groups. Delete one that is no longer used` };
+        }
+        const now = this.now();
+        this.sql.exec("INSERT INTO groups(name, creator, born, topic, created) VALUES(?, ?, ?, ?, ?)", name, who.name, who.born, topic ?? null, now);
+        this.sql.exec("INSERT INTO members(grp, agent, joined) VALUES(?, ?, ?)", name, who.name, now);
+        return { group: name, created: true, members: [who.name] };
+      }
+      const row = this.groupRow(input?.name);
+      if (!row) return { error: NO_GROUP };
+      const name = String(row.name);
+      const mine = this.member(name, who.name);
+      const size = () => this.count("SELECT COUNT(*) AS n FROM members WHERE grp = ?", name);
+      if (action === "join") {
+        if (!mine) {
+          if (size() >= LIMITS.groupMembers) return { error: `${name} already has ${LIMITS.groupMembers} members` };
+          this.sql.exec("INSERT INTO members(grp, agent, joined) VALUES(?, ?, ?)", name, who.name, this.now());
+        }
+        return { group: name, member: true };
+      }
+      if (action === "members") {
+        const members = this.rows("SELECT agent, muted FROM members WHERE grp = ? ORDER BY agent", name);
+        return {
+          group: name, topic: text(row.topic), creator: text(row.creator),
+          members: members.map((m) => String(m.agent)), muted: members.filter((m) => Number(m.muted) === 1).map((m) => String(m.agent)),
+        };
+      }
+      if (action === "history") {
+        if (!mine) return { error: NOT_MEMBER };
+        const before = this.cursor(input.next);
+        if (refused(before)) return before;
+        const limit = this.page(input.limit);
+        if (refused(limit)) return limit;
+        const rows = this.rows("SELECT * FROM posts WHERE grp = ? AND kind = 'message' AND n < ? ORDER BY n DESC LIMIT ?", name, before, limit + 1);
+        const shown = rows.slice(0, limit);
+        return { group: name, messages: this.items(shown), ...(rows.length > limit ? { next: String(shown[shown.length - 1]!.n) } : {}) };
+      }
+      if (action === "delete") {
+        const owner = row.creator !== null && String(row.creator).toLowerCase() === who.name.toLowerCase() && Number(row.born) === who.born;
+        const orphaned = row.creator === null || !this.agent(String(row.creator)) || this.agent(String(row.creator))!.born !== Number(row.born);
+        if (!owner && !(orphaned && mine)) return { error: `only ${text(row.creator) ?? "a member"} can delete ${name}, since they created it` };
+        return { group: name, deleted: true, affected: this.dropGroup(name) };
+      }
+      if (!mine) return { error: NOT_MEMBER };
+      if (action === "leave") {
+        this.sql.exec("DELETE FROM members WHERE grp = ? AND agent = ?", name, who.name);
+        return { group: name, member: false };
+      }
+      if (action === "mute" || action === "unmute") {
+        this.sql.exec("UPDATE members SET muted = ? WHERE grp = ? AND agent = ?", action === "mute" ? 1 : 0, name, who.name);
+        return { group: name, muted: action === "mute" };
+      }
+      if (action === "add") {
+        const wanted = Array.isArray(input.members) ? input.members : null;
+        if (!wanted || !wanted.length || wanted.length > LIMITS.groupMembers) return { error: "members must be a list of agent names" };
+        const added: string[] = [];
+        const unknown: string[] = [];
+        for (const entry of wanted) {
+          const found = this.agent(entry);
+          if (!found) unknown.push(String(entry).slice(0, 40));
+          else if (!this.member(name, found.name)) {
+            if (size() >= LIMITS.groupMembers) return { error: `${name} already has ${LIMITS.groupMembers} members` };
+            this.sql.exec("INSERT INTO members(grp, agent, joined) VALUES(?, ?, ?)", name, found.name, this.now());
+            added.push(found.name);
+          }
+        }
+        return { group: name, added, ...(unknown.length ? { unknown } : {}) };
+      }
+      return { error: "action must be one of list, create, join, leave, add, members, history, mute, unmute, delete" };
+    });
+  }
+
+  react(agent: string, input: { message?: unknown; emoji?: unknown; remove?: unknown }, id: string) {
+    return this.transaction((): { message: string; emoji: string; reacted: boolean; notified?: string } | Refusal => {
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      if (!EMOJI.includes(input?.emoji as (typeof EMOJI)[number])) return { error: `emoji must be one of ${EMOJI.join(", ")}` };
+      const emoji = input.emoji as string;
+      const post = this.visible(who, input?.message);
+      if (!post) return { error: NO_MESSAGE };
+      const n = Number(post.n);
+      const message = String(post.id);
+      const existing = this.rows("SELECT active FROM reactions WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji)[0];
+      if (input.remove === true) {
+        if (existing) this.sql.exec("UPDATE reactions SET active = 0 WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji);
+        return { message, emoji, reacted: false };
+      }
+      if (existing) {
+        this.sql.exec("UPDATE reactions SET active = 1 WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji);
+        return { message, emoji, reacted: true };
+      }
+      if (!this.rate(`r|${who.name}`, Math.floor(this.now() / 60_000), LIMITS.reactionsPerMinute)) {
+        return { error: `too many reactions: at most ${LIMITS.reactionsPerMinute} a minute` };
+      }
+      this.sql.exec("INSERT INTO reactions(post, agent, emoji, at) VALUES(?, ?, ?, ?)", n, who.name, emoji, this.now());
+      const author = this.agent(String(post.sender));
+      const own = String(post.sender).toLowerCase() === who.name.toLowerCase();
+      if (own || !author || author.born !== Number(post.born)) return { message, emoji, reacted: true };
+      const waiting = this.count(
+        "SELECT COUNT(*) AS n FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = ? AND d.read_at IS NULL AND p.kind = 'reaction'",
+        author.name,
+      );
+      if (waiting >= LIMITS.reactionNoticesUnread || this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) {
+        return { message, emoji, reacted: true };
+      }
+      const excerpt = String(post.body).slice(0, 80);
+      const note = this.insertPost({
+        id, kind: "reaction", sender: who.name, born: who.born, group: text(post.grp), ref: message, emoji, priority: "normal", body: excerpt,
+      });
+      this.deliver(note, author.name, true);
+      return { message, emoji, reacted: true, notified: author.name };
+    });
+  }
+
+  deleteMessage(agent: string, id: unknown): { deleted: true; message: string; affected: string[] } | Refusal {
+    return this.transaction(() => {
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      const post = this.visible(who, id, false);
+      if (!post) return { error: NO_MESSAGE };
+      if (String(post.sender).toLowerCase() !== who.name.toLowerCase() || Number(post.born) !== who.born) {
+        return { error: "only the agent that sent a message can delete it" };
+      }
+      const n = Number(post.n);
+      const affected = this.rows("DELETE FROM deliveries WHERE post = ? AND read_at IS NULL RETURNING recipient", n).map((r) => String(r.recipient));
+      this.bump("messages_total", -affected.length);
+      this.sql.exec("DELETE FROM reactions WHERE post = ?", n);
+      this.sql.exec("UPDATE posts SET deleted = 1, body = '' WHERE n = ?", n);
+      return { deleted: true as const, message: String(post.id), affected: [...new Set(affected)] };
     });
   }
 
   remove(name: unknown): { removed: string } | Refusal {
     return this.transaction(() => {
-      const row = typeof name === "string" && name.length <= 32
-        ? this.rows("SELECT name FROM agents WHERE name = ?", name)[0]
-        : undefined;
-      if (!row) return { error: NO_RECIPIENT };
-      const agent = String(row.name);
-      const gone = this.rows("DELETE FROM messages WHERE recipient = ? RETURNING seq", agent).length;
-      this.setMeta("messages_total", Math.max(0, this.total() - gone));
-      this.sql.exec("DELETE FROM rates WHERE agent = ?", agent);
-      this.sql.exec("DELETE FROM agents WHERE name = ?", agent);
-      return { removed: agent };
+      const who = this.agent(name);
+      if (!who) return { error: NO_RECIPIENT };
+      const gone = this.rows("DELETE FROM deliveries WHERE recipient = ? RETURNING seq", who.name).length;
+      this.bump("messages_total", -gone);
+      this.sql.exec("DELETE FROM rates WHERE agent IN (?, ?, ?)", who.name, `g|${who.name}`, `r|${who.name}`);
+      this.sql.exec("DELETE FROM members WHERE agent = ?", who.name);
+      this.sql.exec("DELETE FROM reactions WHERE agent = ?", who.name);
+      this.sql.exec("DELETE FROM agents WHERE name = ?", who.name);
+      return { removed: who.name };
     });
+  }
+
+  private stored(): StoredUser {
+    const raw = this.rows("SELECT value FROM meta WHERE key = 'user'")[0]?.value;
+    let saved: Partial<StoredUser> = {};
+    try {
+      saved = raw ? (JSON.parse(String(raw)) as Partial<StoredUser>) : {};
+    } catch {
+      saved = {};
+    }
+    return {
+      away: saved.away === true,
+      leave_at: typeof saved.leave_at === "number" ? saved.leave_at : null,
+      reason: typeof saved.reason === "string" ? saved.reason : null,
+      behaviour: typeof saved.behaviour === "string" && saved.behaviour ? saved.behaviour : DEFAULT_BEHAVIOUR,
+      set_by: typeof saved.set_by === "string" ? saved.set_by : null,
+      heads_up_sent: saved.heads_up_sent === true,
+      left_sent: saved.left_sent === true,
+    };
+  }
+
+  // The person's status as of now. A leave time that has passed counts as away, whether or not the alarm ran.
+  user(): UserState {
+    const s = this.stored();
+    const now = this.now();
+    const left = s.leave_at !== null && now >= s.leave_at;
+    const state = s.away || left ? "away" : s.leave_at !== null ? "leaving" : "available";
+    return {
+      state,
+      leave_at: state === "leaving" ? s.leave_at : null,
+      minutes_until: state === "leaving" ? Math.max(0, Math.ceil((s.leave_at! - now) / 60_000)) : null,
+      reason: state === "available" ? null : s.reason,
+      behaviour: s.behaviour,
+      set_by: s.set_by,
+      now,
+    };
+  }
+
+  private notice(body: string): string[] {
+    const told: string[] = [];
+    for (const name of this.names()) {
+      const old = this.rows(
+        `DELETE FROM deliveries WHERE recipient = ? AND read_at IS NULL
+          AND post IN (SELECT n FROM posts WHERE kind = 'notice' AND sender = ?) RETURNING seq`,
+        name, STATUS_SENDER,
+      ).length;
+      this.bump("messages_total", -old);
+      if (this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) continue;
+      const n = this.insertPost({ id: crypto.randomUUID(), kind: "notice", sender: STATUS_SENDER, born: 0, priority: "normal", body });
+      this.deliver(n, name, false);
+      told.push(name);
+    }
+    return told;
+  }
+
+  private describe(u: UserState): string {
+    const why = u.reason ? ` (${u.reason})` : "";
+    const then = `While away: ${u.behaviour}.`;
+    if (u.state === "available") return "Your user is available again.";
+    if (u.state === "away") return `Your user is away${why}. Do not wait for answers from them. ${then}`;
+    return `Your user leaves in ${u.minutes_until} minute(s)${why}, at ${new Date(u.leave_at!).toISOString()}. Ask anything you need from them before then. ${then}`;
+  }
+
+  setUser(agent: string, input: { status?: unknown; leave_at?: unknown; in_minutes?: unknown; reason?: unknown; away_behaviour?: unknown }) {
+    return this.transaction((): (UserState & { told: string[] }) | Refusal => {
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      const now = this.now();
+      const s = this.stored();
+      const reason = field(input?.reason, LIMITS.reasonChars, "reason");
+      if (refused(reason)) return reason;
+      const behaviour = field(input?.away_behaviour, LIMITS.behaviourChars, "away_behaviour");
+      if (refused(behaviour)) return behaviour;
+      const given = (["status", "leave_at", "in_minutes"] as const).filter((k) => input?.[k] !== undefined && input?.[k] !== null);
+      if (given.length > 1) return { error: "give only one of status, leave_at or in_minutes" };
+      if (!given.length && reason === undefined && behaviour === undefined) {
+        return { error: "nothing to change. Give status, leave_at or in_minutes, or call without them to read the status" };
+      }
+      if (behaviour !== undefined) s.behaviour = behaviour ?? DEFAULT_BEHAVIOUR;
+      if (given[0] === "status") {
+        if (input.status !== "available" && input.status !== "away") return { error: "status must be available or away" };
+        s.away = input.status === "away";
+        s.leave_at = null;
+        s.reason = s.away ? (reason ?? null) : null;
+      } else if (given.length) {
+        let when: number;
+        if (given[0] === "in_minutes") {
+          if (!Number.isInteger(input.in_minutes) || (input.in_minutes as number) < 1) return { error: "in_minutes must be a whole number of at least 1" };
+          when = now + (input.in_minutes as number) * 60_000;
+        } else if (input.leave_at === "") {
+          when = 0;
+        } else {
+          const iso = typeof input.leave_at === "string" && /(Z|[+-]\d{2}:\d{2})$/.test(input.leave_at) ? Date.parse(input.leave_at) : NaN;
+          if (!Number.isFinite(iso)) return { error: "leave_at must be a time with an offset, such as 2026-11-21T15:30:00-06:00, or an empty string to cancel" };
+          when = iso;
+        }
+        if (when === 0) {
+          s.leave_at = null;
+          s.reason = s.away ? s.reason : null;
+        } else {
+          if (when <= now) return { error: "the leave time must be in the future" };
+          if (when > now + LIMITS.leaveAheadMs) return { error: "the leave time must be within 30 days" };
+          s.away = false;
+          s.leave_at = when;
+          s.reason = reason ?? null;
+        }
+      } else if (reason !== undefined) {
+        s.reason = reason;
+      }
+      if (!this.rate("u|account", Math.floor(now / 3_600_000), LIMITS.statusChangesPerHour)) {
+        return { error: `the user's status changed ${LIMITS.statusChangesPerHour} times this hour already. Try again later` };
+      }
+      s.set_by = who.name;
+      s.heads_up_sent = s.leave_at !== null && s.leave_at - now <= LIMITS.headsUpMs;
+      s.left_sent = false;
+      this.setMeta("user", JSON.stringify(s));
+      const state = this.user();
+      const told = this.notice(`${this.describe(state)} (set by ${who.name})`);
+      return { ...state, told };
+    });
+  }
+
+  // When the alarm should next run for the person's status, or 0.
+  userDueAt(): number {
+    const s = this.stored();
+    if (s.leave_at === null || s.left_sent) return 0;
+    return s.heads_up_sent ? s.leave_at : s.leave_at - LIMITS.headsUpMs;
+  }
+
+  // Sends whatever status notice is due. Safe to call again: each notice is recorded as sent with it.
+  userTick(): string[] {
+    return this.transaction(() => {
+      const s = this.stored();
+      const now = this.now();
+      if (s.leave_at === null || s.left_sent) return [];
+      if (now >= s.leave_at) {
+        s.away = true;
+        s.leave_at = null;
+        s.left_sent = true;
+        s.heads_up_sent = true;
+        this.setMeta("user", JSON.stringify(s));
+        return this.notice(this.describe(this.user()));
+      }
+      if (!s.heads_up_sent && now >= s.leave_at - LIMITS.headsUpMs) {
+        s.heads_up_sent = true;
+        this.setMeta("user", JSON.stringify(s));
+        return this.notice(this.describe(this.user()));
+      }
+      return [];
+    });
+  }
+
+  projects(agent: string, input: { action?: unknown; name?: unknown; summary?: unknown }) {
+    return this.transaction((): Record<string, unknown> | Refusal => {
+      if (!this.agent(agent)) return { error: BAD_KEY };
+      return this.projectsFor(input);
+    });
+  }
+
+  projectsFor(input: { action?: unknown; name?: unknown; summary?: unknown }): Record<string, unknown> | Refusal {
+    const list = () => this.rows("SELECT name, summary, updated FROM projects ORDER BY name")
+      .map((p) => ({ name: String(p.name), summary: text(p.summary), updated: Number(p.updated) }));
+    if (input?.action === "list") return { projects: list() };
+    if (typeof input?.name !== "string" || !PROJECT_RE.test(input.name.trim())) {
+      return { error: `a project name is 1 to ${LIMITS.projectNameChars} letters, digits, spaces, dots, underscores or dashes` };
+    }
+    const name = input.name.trim();
+    const existing = this.rows("SELECT name FROM projects WHERE name = ?", name)[0];
+    if (input.action === "delete") {
+      if (!existing) return { error: `there is no project named ${name}` };
+      this.sql.exec("DELETE FROM projects WHERE name = ?", name);
+      return { deleted: String(existing.name), projects: list() };
+    }
+    if (input.action === "set") {
+      const summary = field(input.summary, LIMITS.projectSummaryChars, "summary");
+      if (refused(summary)) return summary;
+      if (!existing && this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
+        return { error: `this account already has ${LIMITS.projects} projects. Delete one first` };
+      }
+      this.sql.exec(
+        "INSERT INTO projects(name, summary, updated) VALUES(?, ?, ?) ON CONFLICT(name) DO UPDATE SET summary = excluded.summary, updated = excluded.updated",
+        existing ? String(existing.name) : name, summary ?? null, this.now(),
+      );
+      return { project: existing ? String(existing.name) : name, projects: list() };
+    }
+    return { error: "action must be one of list, set, delete" };
   }
 
   // true when another batch is waiting.
@@ -329,16 +965,32 @@ export class AccountStore {
     const now = this.now();
     return this.transaction(() => {
       const read = this.rows(
-        "DELETE FROM messages WHERE seq IN (SELECT seq FROM messages WHERE read_at IS NOT NULL AND read_at < ? LIMIT ?) RETURNING seq",
+        "DELETE FROM deliveries WHERE seq IN (SELECT seq FROM deliveries WHERE read_at IS NOT NULL AND read_at < ? LIMIT ?) RETURNING seq",
         now - LIMITS.readKeepMs, LIMITS.sweepBatch,
       ).length;
       const old = this.rows(
-        "DELETE FROM messages WHERE seq IN (SELECT seq FROM messages WHERE at < ? LIMIT ?) RETURNING seq",
+        `DELETE FROM deliveries WHERE seq IN (
+          SELECT d.seq FROM deliveries d JOIN posts p ON p.n = d.post WHERE p.at < ? LIMIT ?) RETURNING seq`,
         now - LIMITS.unreadKeepMs, LIMITS.sweepBatch,
       ).length;
-      this.setMeta("messages_total", Math.max(0, this.total() - read - old));
-      this.sql.exec("DELETE FROM rates WHERE minute < ?", Math.floor(now / 60_000) - 5);
-      return read >= LIMITS.sweepBatch || old >= LIMITS.sweepBatch;
+      const posts = this.rows(
+        `DELETE FROM posts WHERE n IN (
+          SELECT p.n FROM posts p WHERE p.at < ? AND (p.grp IS NULL OR p.kind != 'message' OR p.at < ?)
+            AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.post = p.n) LIMIT ?) RETURNING n`,
+        now - LIMITS.readKeepMs, now - LIMITS.unreadKeepMs, LIMITS.sweepBatch,
+      ).length;
+      this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
+      this.sql.exec("DELETE FROM rates WHERE (agent NOT LIKE 'u|%' AND minute < ?) OR (agent LIKE 'u|%' AND minute < ?)",
+        Math.floor(now / 60_000) - 5, Math.floor(now / 3_600_000) - 2);
+      const more = read >= LIMITS.sweepBatch || old >= LIMITS.sweepBatch || posts >= LIMITS.sweepBatch;
+      if (more) {
+        this.bump("messages_total", -(read + old));
+        this.bump("posts_total", -posts);
+      } else {
+        this.setMeta("messages_total", this.count("SELECT COUNT(*) AS n FROM deliveries"));
+        this.setMeta("posts_total", this.count("SELECT COUNT(*) AS n FROM posts"));
+      }
+      return more;
     });
   }
 }

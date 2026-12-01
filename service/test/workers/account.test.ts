@@ -198,7 +198,7 @@ describe("messages", () => {
       expect(store.total()).toBe(20);
       expect(store.sweep()).toBe(false);
       expect(store.total()).toBe(0);
-      expect(Number(state.storage.sql.exec("SELECT COUNT(*) AS n FROM messages").one().n)).toBe(0);
+      expect(Number(state.storage.sql.exec("SELECT COUNT(*) AS n FROM deliveries").one().n)).toBe(0);
     });
   });
 
@@ -226,8 +226,8 @@ describe("messages", () => {
     const account = fresh();
     const store = await storeOf(account, { now: 0 });
     await runInDurableObject(account, async () => {
-      expect(store.version()).toBe(2);
-      expect(store.migrate()).toBe(2);
+      expect(store.version()).toBe(3);
+      expect(store.migrate()).toBe(3);
     });
   });
 });
@@ -287,15 +287,15 @@ describe("link socket", () => {
     const bob = await join(account, "bob");
     await account.send(ada, { to: "bob", message: "before connect" });
     const link = await open(account, "bob");
-    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 1, latest: 1, urgent: false, from: ["ada"] });
+    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 1, latest: 1, urgent: false, from: ["ada"], user: { state: "available", leave_at: null, reason: null } });
     expect(await account.roster(bob)).toMatchObject({ wake_linked: true });
     expect(await account.roster(ada)).toMatchObject({ wake_linked: false });
     await account.send(ada, { to: "bob", message: "secret text", priority: "urgent" });
     const frame = await link.next();
-    expect(JSON.parse(frame)).toEqual({ t: "state", agent: "bob", unread: 2, latest: 2, urgent: true, from: ["ada"] });
+    expect(JSON.parse(frame)).toEqual({ t: "state", agent: "bob", unread: 2, latest: 2, urgent: true, from: ["ada"], user: { state: "available", leave_at: null, reason: null } });
     expect(frame).not.toContain("secret");
     await account.inbox(bob, {});
-    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 0, latest: 0, urgent: false, from: [] });
+    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 0, latest: 0, urgent: false, from: [], user: { state: "available", leave_at: null, reason: null } });
   });
 
   it("tells every socket of the agent about new mail and about the inbox being read", async () => {

@@ -83,17 +83,19 @@ const line = comms?.text(input.session_id) ?? "";
 ```
 
 `input.session_id` is the `session_id` field of the JSON Claude Code passes to a status
-line script. Functions, version 2. Each returns an empty string when it has nothing to
+line script. Functions, version 3. Each returns an empty string when it has nothing to
 show, so the pieces can be joined freely:
 
 - `text(sessionId, options)`: name and unread mail together, such as
   `Sylvie (2 unread from Ada, Bob)`, or just `Sylvie` when nothing is unread.
 - `name(sessionId, options)`: the agent's name alone.
 - `unread(sessionId, options)`: the unread part alone, such as `(2 unread from Ada, Bob)`.
-- `status(sessionId)`: `{ agent, unread, urgent, from }` to format yourself, or `null`.
+- `availability(sessionId, options)`: the person's status as this session last heard it,
+  such as `available`, `away · lunch` or `leave in 20m · dentist`.
+- `status(sessionId)`: `{ agent, unread, urgent, from, user }` to format yourself, or `null`.
 - `version`: the number of this set of functions.
 
-Colours: the name is bold cyan and the unread part white by default. Override either
+Colours: the name is bold cyan, the unread part white, and availability green, orange or red (keys `available`, `leaving`, `away`) by default. Override either
 with `options.colors`, or pass `colors: false` for plain text:
 
 ```js

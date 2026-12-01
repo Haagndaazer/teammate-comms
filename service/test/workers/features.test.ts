@@ -1,0 +1,469 @@
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import type { Account } from "../../src/account";
+import { AccountStore, LIMITS, NO_GROUP, NO_MESSAGE, NOT_MEMBER, STATUS_SENDER, type Item } from "../../src/account-store";
+import { NEWS, newer, newsSince } from "../../src/news";
+
+type Namespace = DurableObjectNamespace<Account>;
+const accounts = (env as unknown as { ACCOUNT: Namespace }).ACCOUNT;
+let serial = 0;
+const fresh = () => accounts.get(accounts.idFromName(`features-${++serial}`));
+
+async function join(account: DurableObjectStub<Account>, name: string, more: object = {}, version = "") {
+  const done = (await account.register({ name, ...more }, version)) as { agent: string; key: string; whats_new?: string[] };
+  return { agent: done.agent, key: done.key };
+}
+
+const storeOf = (account: DurableObjectStub<Account>, clock: { now: number }) =>
+  runInDurableObject(account, async (_instance, state) =>
+    new AccountStore(state.storage.sql, (run) => state.storage.transactionSync(run), () => clock.now));
+
+type Page = { messages: Item[]; more: boolean; unread: number; quiet_unread: number };
+type Sent = { sent: true; id: string; to: string; thread?: string; delivered: string[]; skipped?: string[] };
+const inbox = async (account: DurableObjectStub<Account>, who: object) => (await account.inbox(who, {})) as Page;
+const send = async (account: DurableObjectStub<Account>, who: object, input: object) => (await account.send(who, input)) as Sent;
+
+async function totals(account: DurableObjectStub<Account>) {
+  return runInDurableObject(account, async (_instance, state) => {
+    const one = (q: string) => Number(state.storage.sql.exec(q).one().n);
+    return {
+      stored: [one("SELECT value AS n FROM meta WHERE key = 'messages_total'"), one("SELECT value AS n FROM meta WHERE key = 'posts_total'")],
+      real: [one("SELECT COUNT(*) AS n FROM deliveries"), one("SELECT COUNT(*) AS n FROM posts")],
+    };
+  });
+}
+
+async function expectExact(account: DurableObjectStub<Account>) {
+  const t = await totals(account);
+  expect(t.stored).toEqual(t.real);
+}
+
+describe("storage version 3", () => {
+  it("moves existing mail across without letting delivery numbers go backwards", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const table of ["posts", "deliveries", "groups", "members", "reactions", "projects"]) sql.exec(`DROP TABLE ${table}`);
+      sql.exec("ALTER TABLE agents DROP COLUMN news");
+      sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
+        recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
+      sql.exec("INSERT INTO agents(name, key_hash, instance, kind, created, seen) VALUES('ada', 'h', 'i', 'local', 1, 1), ('bob', 'h', 'i', 'local', 1, 1)");
+      for (let i = 1; i <= 9; i++) sql.exec("INSERT INTO messages(id, sender, recipient, priority, body, at) VALUES(?, 'ada', 'bob', 'normal', ?, ?)", `old-${i}`, `m${i}`, clock.now);
+      sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
+      sql.exec("DELETE FROM messages WHERE seq > 3");
+      sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
+      expect(store.migrate()).toBe(3);
+      expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
+      const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
+      expect(sent).toMatchObject({ delivered: ["bob"] });
+      expect(store.unread("bob").latest).toBe(11);
+      expect(store.total()).toBe(4);
+      expect(store.posts()).toBe(4);
+      expect(store.inbox("bob", 50)).toMatchObject({ messages: [{ id: "old-2", message: "m2" }, { id: "old-3" }, { id: "new-1" }] });
+    });
+    await expectExact(account);
+  });
+});
+
+describe("groups", () => {
+  it("creates, joins, posts to every other member, and keeps history", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const cy = await join(account, "cy");
+    expect(await account.group(ada, { action: "create", name: "#design", topic: "screens" })).toMatchObject({ group: "design", created: true });
+    expect(await account.group(ada, { action: "create", name: "Design" })).toHaveProperty("error");
+    expect(await account.group(ada, { action: "create", name: "bad name" })).toHaveProperty("error");
+    expect(await account.send(bob, { to: "#design", message: "hi" })).toEqual({ error: NOT_MEMBER });
+    expect(await account.send(bob, { to: "#nope", message: "hi" })).toEqual({ error: NO_GROUP });
+    expect(await account.group(bob, { action: "join", name: "design" })).toMatchObject({ member: true });
+    expect(await account.group(ada, { action: "add", name: "design", members: ["CY", "ghost"] })).toMatchObject({ added: ["cy"], unknown: ["ghost"] });
+    expect(await account.group(ada, { action: "add", name: "design", members: "cy" })).toHaveProperty("error");
+    expect(await account.group(cy, { action: "list" })).toEqual({ groups: [{ name: "design", topic: "screens", members: 3, member: true }] });
+
+    const post = await send(account, ada, { to: "#DESIGN", message: "first post" });
+    expect(post).toMatchObject({ to: "#design", delivered: ["bob", "cy"] });
+    expect(await inbox(account, ada)).toMatchObject({ messages: [] });
+    expect(await inbox(account, bob)).toMatchObject({ messages: [{ id: post.id, kind: "message", from: "ada", group: "design", message: "first post" }] });
+    expect(await account.roster(cy)).toMatchObject({ unread: 1, from: ["#design"] });
+
+    expect(await account.group(bob, { action: "leave", name: "design" })).toMatchObject({ member: false });
+    expect(await account.group(bob, { action: "history", name: "design" })).toEqual({ error: NOT_MEMBER });
+    const history = (await account.group(cy, { action: "history", name: "design" })) as unknown as { messages: Item[] };
+    expect(history.messages.map((m) => m.message)).toEqual(["first post"]);
+    expect(await account.roster(cy)).toMatchObject({ unread: 1 });
+    expect(await account.group(cy, { action: "members", name: "design" })).toMatchObject({ members: ["ada", "cy"], muted: [], creator: "ada" });
+    expect(await account.group(cy, { action: "dance", name: "design" })).toHaveProperty("error");
+    await expectExact(account);
+  });
+
+  it("pages history newest first with an opaque cursor", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.group("ada", { action: "create", name: "log" });
+      for (let i = 1; i <= 5; i++) {
+        clock.now += 60_000;
+        store.send("ada", "#log", `p${i}`, undefined, `p-${i}`);
+      }
+      const first = store.group("ada", { action: "history", name: "log", limit: 2 }) as { messages: Item[]; next?: string };
+      expect(first.messages.map((m) => m.message)).toEqual(["p5", "p4"]);
+      const second = store.group("ada", { action: "history", name: "log", limit: 2, next: first.next }) as { messages: Item[]; next?: string };
+      expect(second.messages.map((m) => m.message)).toEqual(["p3", "p2"]);
+      const last = store.group("ada", { action: "history", name: "log", next: second.next }) as { messages: Item[]; next?: string };
+      expect(last.messages.map((m) => m.message)).toEqual(["p1"]);
+      expect(last.next).toBeUndefined();
+      expect(store.group("ada", { action: "history", name: "log", next: "x" })).toHaveProperty("error");
+    });
+  });
+
+  it("a muted group still delivers but does not wake, unless the post is urgent", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    await account.group(ada, { action: "create", name: "chat" });
+    await account.group(bob, { action: "join", name: "chat" });
+    expect(await account.group(bob, { action: "mute", name: "chat" })).toMatchObject({ muted: true });
+    await send(account, ada, { to: "#chat", message: "quiet one" });
+    expect(await account.roster(bob)).toMatchObject({ unread: 0, latest: 0, quiet_unread: 1, from: [] });
+    const direct = await send(account, ada, { to: "bob", message: "direct" });
+    await send(account, ada, { to: "#chat", message: "loud one", priority: "urgent" });
+    expect(await account.roster(bob)).toMatchObject({ unread: 2, urgent: true, quiet_unread: 1 });
+    const page = await inbox(account, bob);
+    expect(page.messages.map((m) => m.message)).toEqual(["direct", "loud one", "quiet one"]);
+    expect(page.messages[0]!.id).toBe(direct.id);
+    expect(page).toMatchObject({ more: false, unread: 0, quiet_unread: 0 });
+    await account.group(bob, { action: "unmute", name: "chat" });
+    await send(account, ada, { to: "#chat", message: "heard again" });
+    expect(await account.roster(bob)).toMatchObject({ unread: 1 });
+  });
+
+  it("only its creator deletes a group, and a re-registered name does not inherit that", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    await account.group(ada, { action: "create", name: "plans" });
+    await account.group(bob, { action: "join", name: "plans" });
+    await send(account, ada, { to: "#plans", message: "secret-ish" });
+    expect(await account.group(bob, { action: "delete", name: "plans" })).toHaveProperty("error");
+    await account.remove(bob, { name: "ada" });
+    const impostor = await join(account, "ada");
+    expect(await account.group(impostor, { action: "delete", name: "plans" })).toHaveProperty("error");
+    expect(await account.group(bob, { action: "delete", name: "plans" })).toMatchObject({ deleted: true });
+    expect(await account.group(bob, { action: "list" })).toEqual({ groups: [] });
+    expect(await account.roster(bob)).toMatchObject({ unread: 0 });
+    await expectExact(account);
+  });
+
+  it("caps groups, members and group posts a minute, and skips a recipient whose inbox is full", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async (_instance, state) => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      store.register("cy", "h", "i", {});
+      for (let i = 0; i < LIMITS.groups; i++) expect(store.group("ada", { action: "create", name: `g${i}` })).not.toHaveProperty("error");
+      expect(store.group("ada", { action: "create", name: "one-more" })).toHaveProperty("error");
+      store.group("bob", { action: "join", name: "g0" });
+      store.group("cy", { action: "join", name: "g0" });
+      for (let i = 0; i < LIMITS.groupPostsPerMinute; i++) expect(store.send("ada", "#g0", "x", undefined, `gp-${i}`)).not.toHaveProperty("error");
+      expect(store.send("ada", "#g0", "x", undefined, "gp-over")).toMatchObject({ error: expect.stringContaining("group posts") });
+      clock.now += 60_000;
+      state.storage.sql.exec(
+        "INSERT INTO deliveries(post, recipient) SELECT 1, 'bob' FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < ?) SELECT x FROM c)",
+        LIMITS.unreadPerAgent,
+      );
+      expect(store.send("ada", "#g0", "x", undefined, "gp-skip")).toMatchObject({ delivered: ["cy"], skipped: ["bob"] });
+      for (let i = 0; i < LIMITS.groupMembers - 3; i++) {
+        store.register(`m${i}`, "h", "i", {});
+        expect(store.group(`m${i}`, { action: "join", name: "g0" })).not.toHaveProperty("error");
+      }
+      store.register("late", "h", "i", {});
+      expect(store.group("late", { action: "join", name: "g0" })).toHaveProperty("error");
+    });
+  });
+});
+
+describe("threads", () => {
+  it("a reply goes where the message went and joins its thread", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const cy = await join(account, "cy");
+    const first = await send(account, ada, { to: "bob", message: "question" });
+    const answer = await send(account, bob, { reply_to: first.id, message: "answer" });
+    expect(answer).toMatchObject({ to: "ada", thread: first.id, delivered: ["ada"] });
+    const follow = await send(account, ada, { reply_to: first.id, message: "follow-up" });
+    expect(follow).toMatchObject({ to: "bob", thread: first.id });
+    const deeper = await send(account, bob, { reply_to: follow.id, to: "ADA", message: "deeper" });
+    expect(deeper).toMatchObject({ to: "ada", thread: first.id });
+    expect(await account.send(bob, { reply_to: follow.id, to: "cy", message: "wrong place" })).toHaveProperty("error");
+    expect(await account.send(cy, { reply_to: first.id, message: "eavesdrop" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.send(cy, { reply_to: "no-such-id", message: "x" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.thread(cy, { message: first.id })).toEqual({ error: NO_MESSAGE });
+
+    const seen = (await account.thread(ada, { message: deeper.id })) as { thread: string; messages: Item[] };
+    expect(seen.thread).toBe(first.id);
+    expect(seen.messages.map((m) => m.message)).toEqual(["question", "answer", "follow-up", "deeper"]);
+    expect(await inbox(account, ada)).toMatchObject({ messages: [{ message: "answer", thread: first.id, reply_to: first.id }, { message: "deeper", reply_to: follow.id }] });
+  });
+
+  it("works in a group and follows current membership", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const cy = await join(account, "cy");
+    await account.group(ada, { action: "create", name: "team" });
+    await account.group(bob, { action: "join", name: "team" });
+    const post = await send(account, ada, { to: "#team", message: "topic" });
+    const reply = await send(account, bob, { reply_to: post.id, message: "in thread" });
+    expect(reply).toMatchObject({ to: "#team", thread: post.id, delivered: ["ada"] });
+    expect(await account.thread(cy, { message: post.id })).toEqual({ error: NO_MESSAGE });
+    await account.group(cy, { action: "join", name: "team" });
+    expect(((await account.thread(cy, { message: reply.id })) as { messages: Item[] }).messages.map((m) => m.message)).toEqual(["topic", "in thread"]);
+    await account.group(bob, { action: "leave", name: "team" });
+    expect(await account.thread(bob, { message: post.id })).toEqual({ error: NO_MESSAGE });
+  });
+});
+
+describe("reactions", () => {
+  it("shows on the message and tells the author quietly, once", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const cy = await join(account, "cy");
+    const note = await send(account, ada, { to: "bob", message: "shipped the fix" });
+    expect(await account.react(bob, { message: note.id, emoji: "party" })).toHaveProperty("error");
+    expect(await account.react(cy, { message: note.id, emoji: "fire" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.react(bob, { message: note.id, emoji: "fire" })).toEqual({ message: note.id, emoji: "fire", reacted: true });
+    expect(await account.roster(ada)).toMatchObject({ unread: 0, quiet_unread: 1 });
+    expect(await account.react(bob, { message: note.id, emoji: "fire", remove: true })).toMatchObject({ reacted: false });
+    expect(await account.react(bob, { message: note.id, emoji: "fire" })).toMatchObject({ reacted: true });
+    expect(await account.react(bob, { message: note.id, emoji: "fire" })).toMatchObject({ reacted: true });
+    expect(await account.react(ada, { message: note.id, emoji: "100" })).toMatchObject({ reacted: true });
+    const mine = await inbox(account, ada);
+    expect(mine.messages).toHaveLength(1);
+    expect(mine.messages[0]).toMatchObject({ kind: "reaction", from: "bob", message: "shipped the fix", ref: { message: note.id, emoji: "fire" } });
+    const thread = (await account.thread(bob, { message: note.id })) as { messages: Item[] };
+    expect(thread.messages[0]!.reactions).toEqual({ fire: ["bob"], "100": ["ada"] });
+    expect(await account.send(ada, { reply_to: mine.messages[0]!.id, message: "replying to a reaction" })).toEqual({ error: NO_MESSAGE });
+    await expectExact(account);
+  });
+
+  it("limits how many reaction notices wait for one author", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      for (let i = 0; i < LIMITS.reactionNoticesUnread + 5; i++) {
+        if (i % 10 === 0) clock.now += 60_000;
+        store.send("ada", "bob", `m${i}`, undefined, `m-${i}`);
+        expect(store.react("bob", { message: `m-${i}`, emoji: "thumbsup" }, `r-${i}`)).toMatchObject({ reacted: true });
+      }
+      expect(store.unreadAll("ada")).toBe(LIMITS.reactionNoticesUnread);
+      expect(store.unread("ada").unread).toBe(0);
+    });
+  });
+});
+
+describe("deleting a message", () => {
+  it("only the author can, unread copies vanish, and a marker stays", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const cy = await join(account, "cy");
+    await account.group(ada, { action: "create", name: "team" });
+    await account.group(bob, { action: "join", name: "team" });
+    await account.group(cy, { action: "join", name: "team" });
+    const post = await send(account, ada, { to: "#team", message: "oops wrong chat" });
+    const reply = await send(account, bob, { reply_to: post.id, message: "?" });
+    await account.react(bob, { message: post.id, emoji: "smile" });
+    expect(await account.deleteMessage(bob, { message: post.id })).toHaveProperty("error");
+    expect(await account.deleteMessage(bob, { message: "nope" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.roster(cy)).toMatchObject({ unread: 2 });
+    expect(await account.deleteMessage(ada, { message: post.id })).toEqual({ deleted: true, message: post.id });
+    expect(await account.deleteMessage(ada, { message: post.id })).toEqual({ deleted: true, message: post.id });
+    expect(await account.roster(cy)).toMatchObject({ unread: 1 });
+    expect((await inbox(account, cy)).messages.map((m) => m.message)).toEqual(["?"]);
+    const thread = (await account.thread(cy, { message: reply.id })) as { messages: Item[] };
+    expect(thread.messages[0]).toMatchObject({ id: post.id, deleted: true, message: "" });
+    expect(thread.messages[0]!.reactions).toBeUndefined();
+    expect(await account.react(cy, { message: post.id, emoji: "cry" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.send(cy, { reply_to: post.id, message: "too late" })).toEqual({ error: NO_MESSAGE });
+    await expectExact(account);
+  });
+
+  it("a name registered again cannot delete the earlier agent's messages", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const note = await send(account, ada, { to: "bob", message: "keep me" });
+    await account.remove(bob, { name: "ada" });
+    const impostor = await join(account, "ada");
+    expect(await account.deleteMessage(impostor, { message: note.id })).toEqual({ error: NO_MESSAGE });
+    expect((await inbox(account, bob)).messages[0]).toMatchObject({ message: "keep me" });
+  });
+});
+
+describe("the person's availability", () => {
+  it("reads, changes, and tells every agent once", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    expect(await account.userAvailability(ada, {})).toMatchObject({ state: "available", leave_at: null, behaviour: "work autonomously" });
+    expect(await account.userAvailability(ada, { status: "gone" })).toHaveProperty("error");
+    expect(await account.userAvailability(ada, { status: "away", in_minutes: 5 })).toHaveProperty("error");
+    expect(await account.userAvailability(ada, { status: "away", reason: "lunch", away_behaviour: "wait for me" }))
+      .toMatchObject({ state: "away", reason: "lunch", behaviour: "wait for me", set_by: "ada" });
+    expect(await account.roster(bob)).toMatchObject({ user: { state: "away", reason: "lunch" }, unread: 1, from: [STATUS_SENDER] });
+    await account.userAvailability(bob, { status: "available" });
+    const page = await inbox(account, bob);
+    expect(page.messages).toHaveLength(1);
+    expect(page.messages[0]).toMatchObject({ kind: "notice", from: STATUS_SENDER });
+    expect(page.messages[0]!.message).toContain("available again");
+    expect(page.messages[0]!.message).toContain("set by bob");
+    expect(await account.send(bob, { reply_to: page.messages[0]!.id, message: "ok" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.send(bob, { to: STATUS_SENDER, message: "ok" })).toHaveProperty("error");
+    expect(await account.userAvailability(ada, {})).toMatchObject({ state: "available", behaviour: "wait for me" });
+  });
+
+  it("warns ten minutes before a leave time, then turns away by itself", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      expect(store.setUser("ada", { leave_at: "2020-01-01T00:00:00Z" })).toHaveProperty("error");
+      expect(store.setUser("ada", { leave_at: "2027-01-15T10:00:00" })).toHaveProperty("error");
+      expect(store.setUser("ada", { in_minutes: 60 * 24 * 40 })).toHaveProperty("error");
+      expect(store.setUser("ada", { in_minutes: 30, reason: "dentist" })).toMatchObject({ state: "leaving", minutes_until: 30, reason: "dentist" });
+      expect(store.userDueAt()).toBe(clock.now + 20 * 60_000);
+      expect(store.userTick()).toEqual([]);
+      store.inbox("bob", 50);
+      clock.now += 20 * 60_000;
+      expect(store.userTick()).toEqual(["ada", "bob"]);
+      expect(store.userTick()).toEqual([]);
+      expect(store.inbox("bob", 50).valueOf()).toMatchObject({ messages: [{ kind: "notice" }] });
+      expect(store.userDueAt()).toBe(clock.now + 10 * 60_000);
+      clock.now += 11 * 60_000;
+      expect(store.user()).toMatchObject({ state: "away", reason: "dentist" });
+      expect(store.userTick()).toEqual(["ada", "bob"]);
+      expect(store.userTick()).toEqual([]);
+      expect(store.userDueAt()).toBe(0);
+      expect(store.unread("bob")).toMatchObject({ unread: 1 });
+      expect(store.setUser("bob", { in_minutes: 5 })).toMatchObject({ state: "leaving", minutes_until: 5 });
+      expect(store.userDueAt()).toBe(clock.now + 5 * 60_000);
+      expect(store.setUser("bob", { leave_at: "" })).toMatchObject({ state: "available" });
+      expect(store.userDueAt()).toBe(0);
+      expect(store.unread("ada")).toMatchObject({ unread: 1 });
+    });
+    await expectExact(account);
+  });
+
+  it("limits how often it changes", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      for (let i = 0; i < LIMITS.statusChangesPerHour; i++) expect(store.setUser("ada", { status: i % 2 ? "available" : "away" })).not.toHaveProperty("error");
+      expect(store.setUser("ada", { status: "away" })).toHaveProperty("error");
+      clock.now += 3_600_000;
+      expect(store.setUser("ada", { status: "away" })).not.toHaveProperty("error");
+    });
+  });
+
+  it("the alarm delivers the notices through the account object", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    await account.userAvailability(ada, { in_minutes: 1 });
+    await inbox(account, ada);
+    await runInDurableObject(account, async (_instance, state) => {
+      const stored = JSON.parse(String(state.storage.sql.exec("SELECT value FROM meta WHERE key = 'user'").one().value)) as { leave_at: number };
+      stored.leave_at = Date.now() - 1;
+      state.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'user'", JSON.stringify(stored));
+    });
+    expect(await account.userAvailability(ada, {})).toMatchObject({ state: "away" });
+    await runDurableObjectAlarm(account);
+    const page = await inbox(account, ada);
+    expect(page.messages).toHaveLength(1);
+    expect(page.messages[0]!.message).toContain("away");
+  });
+});
+
+describe("projects", () => {
+  it("lists, sets, updates and deletes", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    expect(await account.projects(ada, { action: "list" })).toEqual({ projects: [] });
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service" })).toMatchObject({ project: "Vibe Memory" });
+    expect(await account.projects(ada, { action: "set", name: "vibe memory", summary: "Updated" })).toMatchObject({ project: "Vibe Memory" });
+    expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory", summary: "Updated" }] });
+    expect(await account.projects(ada, { action: "set", name: "bad/name", summary: "x" })).toHaveProperty("error");
+    expect(await account.projects(ada, { action: "set", name: "ok", summary: "x".repeat(LIMITS.projectSummaryChars + 1) })).toHaveProperty("error");
+    expect(await account.projects(ada, { action: "delete", name: "nope" })).toHaveProperty("error");
+    expect(await account.projects(ada, { action: "delete", name: "VIBE MEMORY" })).toMatchObject({ deleted: "Vibe Memory", projects: [] });
+    expect(await account.projects(ada, { action: "explode" })).toHaveProperty("error");
+  });
+});
+
+describe("what's new", () => {
+  it("compares versions and lists only newer notes", () => {
+    expect(newer("0.10.0", "0.9.9")).toBe(true);
+    expect(newer("1.0.0", "1.0.0")).toBe(false);
+    expect(newer("0.7", "0.7.1")).toBe(false);
+    const list = [{ version: "0.7.0", note: "a" }, { version: "0.8.0", note: "b" }];
+    expect(newsSince(null, list)).toEqual([]);
+    expect(newsSince("", list)).toEqual(["a", "b"]);
+    expect(newsSince("0.7.0", list)).toEqual(["b"]);
+    expect(newsSince("0.8.0", list)).toEqual([]);
+  });
+
+  it("tells a returning agent once, and a new agent nothing", async () => {
+    const account = fresh();
+    const latest = NEWS[NEWS.length - 1]!.version;
+    expect(await account.register({ name: "ada" }, "0.6.0")).not.toHaveProperty("whats_new");
+    const back = (await account.register({ name: "ada" }, latest)) as { whats_new?: string[] };
+    expect(back.whats_new).toEqual(NEWS.map((n) => n.note));
+    expect(await account.register({ name: "ada" }, latest)).not.toHaveProperty("whats_new");
+    expect(await account.register({ name: "new" }, latest)).not.toHaveProperty("whats_new");
+  });
+});
+
+describe("sweeping", () => {
+  it("keeps group history for ninety days and the totals exact", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      store.group("ada", { action: "create", name: "log" });
+      store.group("bob", { action: "join", name: "log" });
+      store.send("ada", "#log", "kept for history", undefined, "g-1");
+      store.send("ada", "bob", "direct", undefined, "d-1");
+      store.react("bob", { message: "g-1", emoji: "fire" }, "r-1");
+      store.inbox("bob", 50);
+      store.inbox("ada", 50);
+      clock.now += LIMITS.readKeepMs + 1;
+      expect(store.sweep()).toBe(false);
+      expect(store.total()).toBe(0);
+      expect(store.posts()).toBe(1);
+      expect((store.group("bob", { action: "history", name: "log" }) as { messages: Item[] }).messages[0]).toMatchObject({ message: "kept for history", reactions: { fire: ["bob"] } });
+      clock.now += LIMITS.unreadKeepMs;
+      store.sweep();
+      expect(store.posts()).toBe(0);
+      expect((store.group("bob", { action: "history", name: "log" }) as { messages: Item[] }).messages).toEqual([]);
+    });
+    await expectExact(account);
+  });
+});

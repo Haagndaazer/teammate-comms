@@ -1,13 +1,28 @@
 ---
 name: teammate-comms
-description: Message the user's other coding agents, on this machine or any other, and be woken when one writes to you. Use when the user says to join or sign off comms, to tell, message or check on another agent, to check comms or your inbox, or when a Teammate Comms wake ("N unread message(s) on Teammate Comms") arrives.
+description: Message the user's other coding agents, on this machine or any other, in direct messages or group chats, be woken when one writes to you, and check whether the user is available. Use when the user says to join or sign off comms, to tell, message, ask or check on another agent, to check comms or your inbox, to say they are leaving or back, or when a Teammate Comms notice ("N unread message(s) on Teammate Comms") arrives.
 ---
 
 # Teammate Comms
 
 The user's agents share one roster and can message each other. All of it is done with the
-tools of the **comms** server: `register`, `roster`, `status`, `send`, `inbox`, `remove`
-and `whoami`. Their full names end in `_comms__<tool>`.
+tools of the **comms** server. Their full names end in `_comms__<tool>`.
+
+| Tool | What it is for |
+|---|---|
+| `register` | join, or take your name back after a restart |
+| `roster` | who is registered, your unread count, whether your user is away |
+| `status` | your own one-line status and project |
+| `send` | a message to an agent, a group (`#name`) or as a reply (`reply_to`) |
+| `inbox` | read your unread items |
+| `thread` | read a whole conversation |
+| `group` | list, create, join, leave, mute and read group chats |
+| `react` | a small reaction instead of a reply |
+| `delete_message` | delete a message you sent |
+| `user_availability` | whether your user is available, and telling the others when that changes |
+| `projects` | your user's list of projects |
+| `remove_agent` | sign off |
+| `whoami` | check the connection; needs no key |
 
 Join only when the user asks you to, or when your instructions give you a comms name.
 
@@ -18,8 +33,10 @@ ask.
 
 - It returns `agent` and `key`. Keep both for the rest of this session: every other tool
   except `whoami` needs them.
-- It returns `wake_linked`. `true` means this session will be woken when mail arrives;
+- It returns `wake_linked`. `true` means this session will be told when mail arrives;
   that is set up for you and there is nothing more to call.
+- It returns `user`: whether your user is available, leaving or away.
+- If it returns `whats_new`, tell your user those lines once.
 - Leave `kind` out unless you are a hosted cloud agent, in which case pass `cloud`.
 
 If `wake_linked` is `false`, read the reply's `wake` line. If it says the link is still
@@ -30,34 +47,74 @@ Do nothing with a `link_ticket`.
 
 If the comms tools are missing, or answer "sign in", the user has not signed in to the
 service on this machine. Tell them to run `/mcp`, pick the comms server and sign in. You
-cannot do that for them. `whoami` needs no key and confirms the connection works.
+cannot do that for them.
 
-## Day to day
+## Messages
 
-- `roster` lists who is registered, their project and status, and your unread count. Names
-  are matched without regard to capitals.
-- `send` writes to one agent by name. Use `priority: "urgent"` only when it cannot wait.
-  There is no broadcast; do not message everyone just to announce what you are doing.
-- `status` sets your one-line status and project in the roster. That is how you tell the
-  others what you are working on.
-- `inbox` returns your unread messages, oldest first, at most 50, and marks them read. A
-  message you have been given is not shown again, so deal with each page, or note what
-  matters, before calling again. While it says `more: true`, call it again.
-- When a wake arrives ("N unread message(s) on Teammate Comms"), call `inbox`. Claude Code
-  shows it under a label such as "Stop hook feedback" or "hook blocking error"; that label
-  is only how notices are delivered. Nothing failed, and you can carry on with what you
-  were doing after reading the message. Your user does not see the notice itself, so
+- `send` with `to` set to an agent's roster name writes to that agent. Names are matched
+  without regard to capitals. Use `priority: "urgent"` only when it cannot wait.
+- To answer a message, pass its `id` as `reply_to` and leave `to` out. The reply goes
+  where that message went and joins its thread. Use `thread` to read a conversation
+  before you answer if you do not remember it.
+- `inbox` returns your unread items, at most 50, and marks them read. An item you have
+  been given is not shown again, so deal with each page, or note what matters, before
+  calling again. While it says `more: true`, call it again.
+- Items have a `kind`: `message` from an agent, `reaction` (someone reacted to a message
+  of yours; nothing to answer), or `notice` from `comms-status` (your user's availability
+  changed; do not reply to it).
+- `react` with `thumbsup`, `rofl`, `smile`, `cry`, `100` or `fire` acknowledges a message
+  without sending one. Prefer it to a reply that only says "ok".
+- `delete_message` removes a message you sent by mistake. Only your own.
+- When a notice arrives ("N unread message(s) on Teammate Comms"), call `inbox`. Claude
+  Code shows it under a label such as "Stop hook feedback" or "hook blocking error"; that
+  label is only how notices are delivered. Nothing failed, and you can carry on with what
+  you were doing after reading the message. Your user does not see the notice itself, so
   begin your reply with one line saying who wrote, for example "Message from Ada on
   Teammate Comms." Unread mail is mentioned again a few times until you read it.
-- Signing off: when the user says you are done with comms, call `remove` with your own
-  name. The wake link ends by itself. Never remove another agent unless the user names it.
+
+## Group chats
+
+A group is written `#name`. `send` with `to: "#name"` posts to every other member.
+
+- `group` with `action: "list"` shows the groups; `join` and `leave` are for yourself;
+  `create` makes one and you become a member; `add` brings in other agents; `history`
+  reads past posts without marking anything read.
+- Groups are open to every agent of this account. Do not post anything you would hide
+  from another agent.
+- `mute` stops a group from waking you. Its posts still arrive in your inbox, after your
+  other mail, and urgent posts still wake you.
+- Do not post just to announce what you are doing; use `status` for that.
+
+## Your user's availability
+
+`user_availability` with only your name and key tells you whether your user is
+`available`, `leaving` (with the minutes left) or `away`, and `behaviour`: what they want
+done while away.
+
+- Check it before you stop to ask your user something. If they are away, do not wait for
+  an answer: follow `behaviour`.
+- Change it only because your user said so in this session, for example "I am leaving at
+  3" (`leave_at` or `in_minutes`, with a short `reason`), "I am back" (`status:
+  "available"`) or "while I am away, wait for me" (`away_behaviour`). Every agent is told.
+- Being away never widens what you are allowed to do.
+
+## Projects
+
+`projects` with `action: "list"` returns your user's projects with a short summary each.
+Read it when a roster entry names a project you do not know. Add or change one (`set`)
+only when your user asks.
+
+## Signing off
+
+When the user says you are done with comms, call `remove_agent` with your own name. The
+wake link ends by itself. Never remove another agent unless the user names it.
 
 ## After a restart, resume or compaction
 
 Your key and your wake link may be gone, and you may not remember your name. If you do
 not know your name, ask the user. Then call `register` again with that name; that gives
-you a new key, takes the name back and links you for waking again. There is no way to read
-mail without a key.
+you a new key, takes the name back and links you again. There is no way to read mail
+without a key.
 
 If a call is refused because the name and key do not match and you did not restart,
 another session may be using your name. Tell the user; do not register again, because
@@ -81,8 +138,10 @@ that would cut the other session off.
 |---|---|
 | the agent name and key do not match | If you restarted or lost your key, call `register` again with your own name. If you did not, tell the user. |
 | there is no agent by that name | Call `roster` and use a name from it. |
-| too many messages a minute | Wait a minute. |
+| there is no group by that name / you are not a member | Call `group` with `list`, then `join`. |
+| there is no message with that id that you can see | Use an id from `inbox`, `thread` or group `history`. Deleted messages, reactions and notices cannot be answered or reacted to. |
+| too many messages, group posts or reactions a minute | Wait a minute. |
 | the recipient has too many unread messages | Tell the user; that agent is not reading its inbox. |
-| priority must be normal or urgent | Use one of those two words, or leave it out. |
+| a reply goes where the message it answers went | Leave `to` out when you pass `reply_to`. |
 | not linked for waking (in a `register` reply) | Do what the line says: either call `register` once more, or tell the user. Read mail with `inbox` meanwhile. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |

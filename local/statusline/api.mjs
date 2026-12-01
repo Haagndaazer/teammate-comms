@@ -3,10 +3,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const API_VERSION = 2;
+export const API_VERSION = 3;
 
 const SESSION = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const SENDER = /^#?[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const USER_STATES = ["available", "leaving", "away"];
 const RESET = "\x1b[0m";
 const CODES = {
   bold: 1, dim: 2, italic: 3, underline: 4,
@@ -14,7 +16,7 @@ const CODES = {
   orange: "38;5;208",
 };
 
-export const DEFAULT_COLORS = { name: "bold cyan", message: "white" };
+export const DEFAULT_COLORS = { name: "bold cyan", message: "white", available: "green", leaving: "bold orange", away: "red" };
 
 // "bold cyan", "#ff8800", "orange", a raw escape sequence, or "" / "none" for no colour.
 export function paint(color, text) {
@@ -31,7 +33,7 @@ export function paint(color, text) {
 }
 
 function palette(options) {
-  if (options?.colors === false) return { name: "", message: "" };
+  if (options?.colors === false) return { name: "", message: "", available: "", leaving: "", away: "" };
   return { ...DEFAULT_COLORS, ...(options?.colors && typeof options.colors === "object" ? options.colors : {}) };
 }
 
@@ -50,7 +52,14 @@ export function connect(dataFolder) {
       agent: typeof raw.agent === "string" && NAME.test(raw.agent) ? raw.agent : null,
       unread: Number.isInteger(raw.unread) && raw.unread > 0 ? raw.unread : 0,
       urgent: raw.urgent === true,
-      from: Array.isArray(raw.from) ? raw.from.filter((n) => typeof n === "string" && NAME.test(n)).slice(0, 3) : [],
+      from: Array.isArray(raw.from) ? raw.from.filter((n) => typeof n === "string" && SENDER.test(n)).slice(0, 3) : [],
+      user: raw.user && typeof raw.user === "object" && USER_STATES.includes(raw.user.state)
+        ? {
+            state: raw.user.state,
+            leave_at: Number.isFinite(raw.user.leave_at) ? raw.user.leave_at : null,
+            reason: typeof raw.user.reason === "string" ? raw.user.reason.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60) : null,
+          }
+        : null,
     };
   }
 
@@ -73,5 +82,23 @@ export function connect(dataFolder) {
     return [name(sessionId, options), unread(sessionId, options)].filter(Boolean).join(" ");
   }
 
-  return { version: API_VERSION, status, name, unread, text };
+  // The person's status as last heard by this session: "available", "away · lunch" or "leave in 20m · dentist",
+  // or "" when unknown. options.colors: { available, leaving, away } or false. options.now: the time in ms.
+  function availability(sessionId, options) {
+    const user = status(sessionId)?.user;
+    if (!user) return "";
+    const now = Number.isFinite(options?.now) ? options.now : Date.now();
+    const colors = palette(options);
+    const why = user.reason ? ` \u00b7 ${user.reason}` : "";
+    if (user.state === "leaving" && user.leave_at !== null && user.leave_at > now) {
+      const minutes = Math.ceil((user.leave_at - now) / 60000);
+      const span = minutes >= 1440 ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`
+        : minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+      return paint(colors.leaving, `leave in ${span}${why}`);
+    }
+    if (user.state === "available") return paint(colors.available, "available");
+    return paint(colors.away, `away${why}`);
+  }
+
+  return { version: API_VERSION, status, name, unread, text, availability };
 }

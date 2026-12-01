@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -21,7 +21,7 @@
         ]
       },
       {
-        "matcher": "mcp__plugin_teammate-comms-next_comms__remove",
+        "matcher": "mcp__plugin_teammate-comms-next_comms__remove_agent",
         "hooks": [
           {
             "type": "command",

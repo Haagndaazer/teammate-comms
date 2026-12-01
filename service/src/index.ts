@@ -35,7 +35,7 @@ const app = createApp({
     const stub = accountOf(env, identity.accountId);
     const account: AccountApi = {
       async register(input) {
-        const done = await stub.register(input);
+        const done = await stub.register(input, SERVICE_VERSION);
         if (refused(done)) return done;
         const { instance, ...shown } = done;
         const ticket = stage.link
@@ -54,6 +54,12 @@ const app = createApp({
       send: (caller, input) => stub.send(caller, input),
       inbox: (caller, input) => stub.inbox(caller, input),
       remove: (caller, input) => stub.remove(caller, input),
+      thread: (caller, input) => stub.thread(caller, input),
+      group: (caller, input) => stub.group(caller, input),
+      react: (caller, input) => stub.react(caller, input),
+      deleteMessage: (caller, input) => stub.deleteMessage(caller, input),
+      userAvailability: (caller, input) => stub.userAvailability(caller, input),
+      projects: (caller, input) => stub.projects(caller, input),
     };
     const build = () => buildServer({ accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account });
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);

@@ -158,6 +158,78 @@ lifecycle (single use, expiry, other account, payload applied exactly, caps); ad
 rules (IP literal, http, credentials, own host, redirect); signature; rate and retry
 logic with the alarm. Workers tests through `createApp` for the routes.
 
+## 9. Changes after peer review
+
+The review (sonnet, 2026-11-30) changed these. Where this section and the text above
+disagree, this section wins.
+
+Sign-in
+- The account id is derived only from the constant `AUTH_ISSUER` and the user id returned
+  by `authenticate`. The access token in that reply is decoded and its `sub` must equal
+  that user id, or sign-in is refused. Tokens are discarded, never stored. A test feeds
+  one `sub` through the MCP path and the dashboard path and expects one account id.
+- `next` is an allowlist: `/app` or `/approve/<32 hex>`. Anything else becomes `/app`. It
+  travels inside the signed state cookie.
+- Cookies use the `__Host-` prefix (Secure, Path=/, no Domain), because staging and
+  production share a registrable domain. The state cookie is signed, HttpOnly,
+  SameSite=Lax, lives 10 minutes and is deleted on success and failure. State is compared
+  in constant time. The callback handles an `error` parameter, puts a 5 second limit on
+  the WorkOS call, never echoes WorkOS text, and sends `no-store`.
+- The session cookie carries the account id, the stage, when it was issued and when the
+  sign-in happened; no user id. It lives 24 hours and is re-issued when older than an
+  hour, up to 7 days after the sign-in. The account object stores
+  `sessions_valid_after`; a cookie issued before it is refused. Sign-out and "sign out
+  everywhere" raise it. A missing or short `SESSION_KEY` answers 503.
+
+Request protection
+- A state-changing request must be POST with `Origin` present and equal to the stage's
+  origin, `content-type: application/json`, the custom header, and, when the browser
+  sends it, `Sec-Fetch-Site: same-origin`. No CORS is ever added. GET never changes state.
+- Every HTML reply carries `Content-Security-Policy: default-src 'self'; base-uri 'none';
+  form-action 'self'; object-src 'none'; frame-ancestors 'none'` and `X-Frame-Options:
+  DENY`. No inline script or style. The approve page is the same static shell filled from
+  JSON with `textContent`; agent text is never rendered into HTML by the server, never
+  becomes a link, and has control, bidirectional and zero-width characters removed.
+
+Approvals
+- Only the structured payload is stored; the sentence shown is built from it when the
+  page is rendered. A payload names its target agent by registration (name and
+  registration time) and holds the value it expects to replace; approval fails if either
+  changed. Requester and target are shown separately.
+- The page shows: who asked (labelled as a name chosen by the agent), the target agent,
+  the full address with its host picked out, the old and new values, the time left, the
+  consequence in plain words, and which account the person is signed in to.
+- Approving is one conditional update on the object's own clock, so it cannot race with
+  expiry or run twice. Identical pending requests are merged. The dashboard has "deny
+  all". A foreign id and a missing id answer the same way.
+- The wake signing secret is shown once on the dashboard and never returned by a tool.
+
+Webhook wake
+- Address rules run on the parsed host name: at least one dot, an alphabetic last label,
+  not `localhost`, `.local` or `.internal`, not any `teammatecomms.app` name, https,
+  port 443, no credentials, at most 500 characters.
+- Setting an address sends a challenge with a random token that the receiver must echo
+  (at most 1 KB is read), which proves the receiver wants these requests. Otherwise the
+  reply body is cancelled unread. Requests time out after 5 seconds and never follow a
+  redirect.
+- Each request has a unique event id, reused on retry, a time, and a signature over
+  `time.body`. Receivers are told to reject old times, drop repeated ids and compare
+  signatures in constant time. A `User-Agent` names the service and an abuse contact.
+  The body holds agent name, counts, sender names and the event id; no account or user id.
+- At most 5 agents with a webhook per account, one request per agent per minute with a
+  trailing request when mail arrives inside that minute, and a daily cap per account.
+  Five failed events in a row turn the wake off and tell the owner.
+
+Dashboard scope
+- Added: edit a group's topic, remove a member from a group, pending approvals with
+  approve, deny and deny all, the last webhook result and a test button, "sign out
+  everywhere", and polling only while the page is visible.
+- Cut from this step: reading message bodies on the dashboard, and overlapping secret
+  rotation (a new secret replaces the old at once).
+- The single alarm runs every due job inside its own error handling and always re-arms.
+- `/link` already refuses a ticket whose registration is gone; a test pins that removing
+  an agent ends its link.
+
 ## 8. Questions for the reviewer
 
 1. Stateless signed session cookie with a 7-day life and no server-side revocation: is

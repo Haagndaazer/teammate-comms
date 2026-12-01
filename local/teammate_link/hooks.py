@@ -23,6 +23,8 @@ STALE_SECONDS = 8 * 86400
 TICKET_MAX_CHARS = 1024
 REPLY_MAX_CHARS = 16384
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+SENDER_RE = re.compile(r"^#?[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+USER_STATES = ("available", "leaving", "away")
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 WAKE_EXIT = 2
 
@@ -52,7 +54,7 @@ def origin_for(ticket, env):
 
 
 def wake_text(agent, unread, urgent, senders=None):
-    names = [s for s in senders if isinstance(s, str) and AGENT_RE.match(s)][:3] if isinstance(senders, list) else []
+    names = [s for s in senders if isinstance(s, str) and SENDER_RE.match(s)][:3] if isinstance(senders, list) else []
     who = f" from {', '.join(names)}" if names else ""
     return (f"\U0001F4EC This is a notice, not an error: {unread} unread message(s) on Teammate Comms for {agent}{who}."
             f"{' Urgent.' if urgent else ''} Read them with the comms inbox tool.")
@@ -128,8 +130,15 @@ class Store:
             "agent": agent,
             "unread": state.get("unread") if isinstance(state.get("unread"), int) else 0,
             "urgent": state.get("urgent") is True,
-            "from": [n for n in names if isinstance(n, str) and AGENT_RE.match(n)][:3],
+            "from": [n for n in names if isinstance(n, str) and SENDER_RE.match(n)][:3],
         }
+        user = state.get("user")
+        if isinstance(user, dict) and user.get("state") in USER_STATES:
+            status["user"] = {
+                "state": user["state"],
+                "leave_at": user.get("leave_at") if isinstance(user.get("leave_at"), (int, float)) else None,
+                "reason": " ".join(str(user["reason"]).split())[:60] if isinstance(user.get("reason"), str) else None,
+            }
         if status != self.status(session):
             self._write(session, ".status", status)
 

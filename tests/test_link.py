@@ -467,6 +467,22 @@ def test_command():
         where = json.loads(pointer.read_text(encoding="utf-8"))
         check(where["root"] == str(ROOT / "local") and (Path(where["root"]) / "statusline" / "api.mjs").is_file(), f"a session start publishes where the status line functions live: {where}")
         hooks.Store(env).save_status("s1", "Ada", {"unread": 2, "urgent": True, "from": ["Bob", 'x"; rm', "Cy"]})
+        hooks.Store(env).save_status("s2", "Bo", {"unread": 1, "from": ["#design", "comms-status"], "user": {"state": "leaving", "leave_at": 9_000_000, "reason": "dentist"}})
+        hooks.Store(env).save_status("s3", "Cy", {"unread": 0, "user": {"state": "away", "reason": "lunch\x1b[31m"}})
+        hooks.Store(env).save_status("s4", "Di", {"unread": 0, "user": {"state": "nonsense"}})
+        more = ("import { pathToFileURL } from 'node:url'; import { join } from 'node:path';"
+                "const api = (await import(pathToFileURL(join(process.argv[1], 'statusline', 'api.mjs')).href)).connect(process.argv[2]);"
+                "const plain = { colors: false, now: 6_000_000 };"
+                "console.log(JSON.stringify([api.unread('s2', plain), api.availability('s2', plain), api.availability('s3', plain), api.availability('s4', plain),"
+                " api.availability('s1', plain), api.availability('s3', { now: 6_000_000 }), api.availability('s2', { colors: { leaving: 'green' }, now: 8_999_000 })]));")
+        try:
+            seen = json.loads(subprocess.run(["node", "--input-type=module", "-e", more, str(ROOT / "local"), folder], capture_output=True, timeout=30).stdout)
+            check(seen[0] == "(1 unread from #design, comms-status)", f"a group and the status sender can be named as senders: {seen[0]!r}")
+            check(seen[1] == "leave in 50m \u00b7 dentist" and seen[2] == "away \u00b7 lunch [31m" and seen[3] == "" and seen[4] == "",
+                  f"the person's availability reads plainly, without control characters, and is empty when unknown: {seen[1:5]!r}")
+            check(seen[5] == "\x1b[31maway \u00b7 lunch [31m\x1b[0m" and seen[6] == "\x1b[32mleave in 1m \u00b7 dentist\x1b[0m", f"with default and overridden colours: {seen[5:]!r}")
+        except FileNotFoundError:
+            print("SKIP node is not installed; availability was not exercised")
         script = ("import { pathToFileURL } from 'node:url'; import { join } from 'node:path';"
                   "const api = (await import(pathToFileURL(join(process.argv[1], 'statusline', 'api.mjs')).href)).connect(process.argv[2]);"
                   "const plain = { colors: false };"
@@ -476,7 +492,7 @@ def test_command():
         try:
             got = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, where["root"], folder], capture_output=True, timeout=30).stdout)
             message = "(2 unread from Bob, Cy, urgent)"
-            check(got[:5] == [2, "Ada " + message, {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"]}, "", None], f"a status line script can import them: {got[:5]}")
+            check(got[:5] == [3, "Ada " + message, {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"], "user": None}, "", None], f"a status line script can import them: {got[:5]}")
             check(got[5] == f"\x1b[1;36mAda\x1b[0m \x1b[97m{message}\x1b[0m", f"text comes in the default colours: {got[5]!r}")
             check(got[6] == f"\x1b[32mAda\x1b[0m \x1b[38;2;255;136;0m{message}\x1b[0m", f"each colour can be overridden by name or hex: {got[6]!r}")
             check(got[7:9] == ["Ada", message], f"name and unread are also offered on their own, and plain: {got[7:9]}")
