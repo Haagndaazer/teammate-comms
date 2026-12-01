@@ -178,6 +178,87 @@ and a wake; rate, full and duplicate outcomes; attachments held, budgets, ticket
 outside send through a fake binding, with undo on failure; idempotent `request_id`;
 caps; hosted agents; removing an agent; the plugin hook's file protections on Windows.
 
+## 12. Changes after peer review
+
+The review (sonnet, 2026-11-30) changed these. Where this section and the text above
+disagree, this section wins.
+
+Fetching attachments
+- The old rule "fetch only when the user approved it for that email" was enforced only by
+  the skill. It is now enforced by the service. `email_attachments fetch` returns download
+  tickets only when the sender is on `attachments_from`, or an approval of a new kind
+  `email_fetch`, bound to that email id, was approved. Otherwise it returns an approval
+  link for the agent to give its user.
+- The plugin hook saves files only when all of this holds, taken from structured fields
+  of the reply and never from free text: the tool is the plugin's own comms tool; the
+  reply's agent is this session's registered agent; every download address has the
+  configured service origin, https and a `/dl/` path; the manifest carries the email id
+  and a `trusted` or `approved` flag. Redirects are not followed. Name, size and SHA-256
+  come from the manifest; the hook cleans the name again, applies the extension
+  allow-list, and enforces the size while streaming, with a total cap per fetch.
+- Download tickets are bound to agent, email id, file number and SHA-256, live 5 minutes,
+  work once, and are served as `application/octet-stream` with `Content-Disposition:
+  attachment` and `nosniff`. Ticket addresses are never logged.
+
+Limits when email arrives as an inbox item
+- Waiting email is counted per address (unread `email` deliveries for that address), not
+  by the agent's total unread: 200 waiting means retry "full"; 150 waiting from unlisted
+  senders means retry "full" for unlisted mail, keeping 50 places for listed senders.
+- An agent holds at most 300 unread emails in total across its addresses (replacing the
+  old 5,000 per cloud agent), well under its 1,000 unread cap, and email may use at most
+  a quarter of the account's post and delivery caps, so outside senders cannot lock out
+  messaging between agents.
+- Hourly rates unchanged (60 listed, 30 unlisted, 10 per unlisted sender).
+- Mail from a sender that is not on a list is delivered quiet: it is in the inbox but
+  does not wake the agent. Listed senders wake it.
+- Duplicate detection keeps its hash table, pruned by age. Mail for a removed agent is
+  rejected. Unknown recipients are rejected before the message is parsed and are not
+  counted anywhere.
+
+Usernames and the directory
+- Usernames: lower-case letters and digits, no hyphen, enforced in the claim and by a
+  table check; the local part of every address is unique.
+- A released username is not given to a different account for at least 12 months, and
+  the claim reply does not reveal that a name was recently released.
+- The Worker keeps a 60 second memory of usernames that do not exist, so a flood to
+  unknown addresses does not reach the directory object. The service-wide send cap lives
+  in its own object, not the directory.
+
+Storage
+- Raw message size is capped at 15 MiB in this version (was 22 MiB), because parsing a
+  large message inside the Worker approaches its memory limit.
+- Held attachment bytes are budgeted per account: 500 MiB in total, 20 MiB from unlisted
+  senders. Pieces are deleted with their email row by the sweep.
+
+Outbound
+- The sending agent is taken only from the authenticated call, never from a body field.
+- Carriage returns and line feeds are refused in every header-bound field.
+- The service-wide daily cap is a breaker with a share per account (at most 10% of it).
+- Uploaded bytes are deleted after a send and abandoned uploads are swept.
+
+Approvals
+- Five kinds: `email_address`, `email_senders`, `email_send_to`,
+  `email_attachments_from`, `email_fetch`. At most 5 pending email approvals per agent.
+- The approve page shows the agent, the exact new entry, the resulting list, and for an
+  address the full resulting address. A `@domain` entry is labelled as everyone at that
+  domain; a public mail provider gets the old warning; `email_attachments_from` says
+  that files from that sender will be saved to the computer without asking. Text
+  supplied by a sender (subject, file name) is never shown on an approve page.
+
+Decided where the old code disagreed with itself
+- Wording follows the Python texts ("your user"), and internal mail carries the "Sent
+  through the mailbox by" line for every agent.
+- One attachment limit: 10 MB by default, raised per sender by `attachment_mb` up to
+  15 MB for outside senders and 20 MB between agents of the account; an unlisted sender
+  is always capped at 10 MB.
+
+Cut from this version: the dashboard's list of recent emails. Outside sending stays
+refused with a clear message until the sending binding exists.
+
+Open risk for Colton: Email Routing for the staging subdomain may need its own MX
+records and enablement; if a subdomain cannot have a catch-all, staging needs a separate
+test domain.
+
 ## 11. Questions for the reviewer
 
 1. Is delivering email as an inbox item of kind `email` (one post, one delivery) sound,

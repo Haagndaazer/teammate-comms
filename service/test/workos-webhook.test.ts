@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { uuidv5 } from "../src/auth";
 import { hmacHex } from "../src/signed";
-import { challenge, checkAddress, deliver, WEBHOOK } from "../src/webhook";
+import { challenge, checkAddress, deliver, proofOf, WEBHOOK } from "../src/webhook";
 import { authorizeUrl, exchange, type Fetcher } from "../src/workos";
 
 const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("=", "")}.s`;
@@ -55,6 +55,7 @@ describe("wake address rules", () => {
     "http://hooks.example.com/wake", "https://user:pass@hooks.example.com/", "https://hooks.example.com:8443/", "https://127.0.0.1/",
     "https://2130706433/", "https://[::1]/", "https://localhost/", "https://intranet/", "https://printer.local/", "https://svc.internal/",
     "https://teammatecomms.app/mcp", "https://staging.teammatecomms.app/x", "https://example.com./x".replace("example.com.", "host.123"),
+    "https://router.home.arpa/", "https://files.corp/", "https://%6c%6f%63%61%6c%68%6f%73%74/", "https://hooks.example.com.:8080/",
     "ftp://hooks.example.com/", "not an address", "", `https://hooks.example.com/${"x".repeat(WEBHOOK.addressChars)}`, 7,
   ])("refuses %s", (address) => {
     expect(checkAddress(address)).toHaveProperty("error");
@@ -91,12 +92,15 @@ describe("wake requests", () => {
     expect(await deliver(async () => { throw new Error("down"); }, "https://h.example.com/", "s", body, 0)).toBe(false);
   });
 
-  it("verifies a receiver only when it echoes the token", async () => {
-    const echo: Fetcher = async (_url, init) => new Response(JSON.stringify({ token: (JSON.parse(String(init.body)) as { token: string }).token }));
-    expect(await challenge(echo, "https://h.example.com/", "s", "tok-123", 0)).toBe(true);
+  it("verifies a receiver only when it answers with a proof made from the signing secret", async () => {
+    const proof = await proofOf("s", "tok-123");
+    const echo: Fetcher = async (_url, init) => new Response(String(init.body));
+    expect(await challenge(echo, "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
+    expect(await challenge(replying(200, { proof }), "https://h.example.com/", "s", "tok-123", 0)).toBe(true);
+    expect(await challenge(replying(200, { proof: await proofOf("other", "tok-123") }), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
     expect(await challenge(replying(200, "hello"), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
-    expect(await challenge(replying(500, "tok-123"), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
-    expect(await challenge(replying(200, "x".repeat(WEBHOOK.challengeBytes) + "tok-123"), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
+    expect(await challenge(replying(500, proof), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
+    expect(await challenge(replying(200, "x".repeat(WEBHOOK.challengeBytes) + proof), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
     expect(await challenge(async () => { throw new Error("down"); }, "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
   });
 });

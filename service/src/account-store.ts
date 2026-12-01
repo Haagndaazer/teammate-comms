@@ -181,7 +181,8 @@ function sameText(a: string, b: string): boolean {
   return diff === 0;
 }
 
-const clean = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+// Control, format, bidirectional and zero-width characters become spaces, so text cannot mislead when shown.
+const clean = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu, " ").replace(/ {2,}/g, " ").trim();
 
 // undefined keeps what is stored, an empty string clears it.
 function field(value: unknown, max: number = LIMITS.fieldChars, what = "project and status"): string | null | undefined | Refusal {
@@ -1052,7 +1053,7 @@ export class AccountStore {
   }
 
   revokeSessions(): number {
-    const at = Math.floor(this.now() / 1000);
+    const at = Math.floor(this.now() / 1000) + 1;
     this.setMeta("sessions_valid_after", at);
     return at;
   }
@@ -1110,14 +1111,28 @@ export class AccountStore {
     return row ? { agent: who!.name, address: String(row.address), secret: String(row.secret), token: String(row.token), verified: Number(row.verified) === 1 } : null;
   }
 
-  markWakeVerified(agent: string, ok: boolean): void {
-    this.sql.exec("UPDATE wakes SET verified = ?, off = 0, fails = 0, last_at = ?, last_ok = ? WHERE agent = ?", ok ? 1 : 0, this.now(), ok ? 1 : 0, agent);
+  // Records a challenge result, but only on the address that was challenged.
+  markWakeVerified(agent: string, address: string, ok: boolean): void {
+    this.sql.exec(
+      "UPDATE wakes SET verified = ?, off = 0, fails = 0, last_at = ?, last_ok = ? WHERE agent = ? AND address = ?",
+      ok ? 1 : 0, this.now(), ok ? 1 : 0, agent, address,
+    );
+  }
+
+  allowChallenge(): boolean {
+    return this.rate("u|verify", Math.floor(this.now() / 3_600_000), WEBHOOK.challengesPerHour);
+  }
+
+  // A wake row counts only while its agent is the same registration and still a hosted agent.
+  private wakeLive(row: Row): boolean {
+    const who = this.agent(String(row.agent));
+    return who !== null && who.kind === "cloud" && who.born === Number(row.born);
   }
 
   // Called when mail was delivered to an agent. true when a wake request is now waiting to be sent.
   planWake(agent: string): boolean {
     const row = this.wakeRow(agent);
-    if (!row || Number(row.verified) !== 1 || Number(row.off) === 1) return false;
+    if (!row || Number(row.verified) !== 1 || Number(row.off) === 1 || !this.wakeLive(row)) return false;
     if (this.unread(agent).latest <= Number(row.sent_latest)) return false;
     if (Number(row.due_at) > 0) return true;
     const now = this.now();
@@ -1137,11 +1152,15 @@ export class AccountStore {
     const out: { agent: string; address: string; secret: string; body: WakeBody }[] = [];
     for (const row of this.rows("SELECT * FROM wakes WHERE due_at > 0 AND due_at <= ? AND verified = 1 AND off = 0", now)) {
       const agent = String(row.agent);
+      if (!this.wakeLive(row)) {
+        this.sql.exec("DELETE FROM wakes WHERE agent = ?", agent);
+        continue;
+      }
       const unread = this.unread(agent);
       const used = Number(row.day) === day ? Number(row.day_count) : 0;
       const today = this.count("SELECT COALESCE(SUM(day_count), 0) AS n FROM wakes WHERE day = ?", day);
       if (unread.latest <= Number(row.sent_latest) || unread.unread === 0 || today >= WEBHOOK.perDay) {
-        this.sql.exec("UPDATE wakes SET due_at = 0, event = NULL, tries = 0 WHERE agent = ?", agent);
+        this.sql.exec("UPDATE wakes SET due_at = 0, event = NULL, tries = 0, sent_latest = MAX(sent_latest, ?) WHERE agent = ?", unread.latest, agent);
         continue;
       }
       this.sql.exec("UPDATE wakes SET day = ?, day_count = ? WHERE agent = ?", day, used + 1, agent);
@@ -1151,10 +1170,10 @@ export class AccountStore {
   }
 
   // Records how a request went. Returns the agents to tell when the wake was just turned off.
-  wakeResult(agent: string, ok: boolean, latest: number): string[] {
+  wakeResult(agent: string, address: string, ok: boolean, latest: number): string[] {
     return this.transaction(() => {
       const row = this.wakeRow(agent);
-      if (!row) return [];
+      if (!row || String(row.address) !== address) return [];
       const now = this.now();
       if (ok) {
         this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 1, sent_latest = ?, fails = 0, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, latest, agent);
@@ -1192,8 +1211,14 @@ export class AccountStore {
       };
       const text = JSON.stringify(payload);
       const now = this.now();
-      const same = this.rows("SELECT id, expires FROM approvals WHERE state = 'pending' AND kind = ? AND payload = ? AND expires > ?", "cloud_wake", text, now)[0];
+      const same = this.rows(
+        "SELECT id, expires FROM approvals WHERE state = 'pending' AND kind = ? AND payload = ? AND requested_by = ? AND expires > ?",
+        "cloud_wake", text, who.name, now,
+      )[0];
       if (same) return { approval: String(same.id), expires_in_minutes: Math.max(1, Math.ceil((Number(same.expires) - now) / 60_000)), duplicate: true };
+      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND requested_by = ? AND expires > ?", who.name, now) >= APPROVALS.pendingPerAgent) {
+        return { error: `you already have ${APPROVALS.pendingPerAgent} requests waiting for your user. Ask them to decide those first` };
+      }
       if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND expires > ?", now) >= APPROVALS.pending) {
         return { error: `${APPROVALS.pending} requests are already waiting for your user. Ask them to decide those first` };
       }

@@ -5,7 +5,7 @@ import type { Account } from "../../src/account";
 import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER } from "../../src/approvals";
 import { AccountStore, type Item } from "../../src/account-store";
 import { hmacHex } from "../../src/signed";
-import { WEBHOOK } from "../../src/webhook";
+import { proofOf, WEBHOOK } from "../../src/webhook";
 
 type Namespace = DurableObjectNamespace<Account>;
 const accounts = (env as unknown as { ACCOUNT: Namespace }).ACCOUNT;
@@ -23,15 +23,20 @@ const storeOf = (account: DurableObjectStub<Account>, clock: { now: number }) =>
 
 type Seen = { url: string; headers: Record<string, string>; body: Record<string, unknown>; raw: string };
 
-// A receiver that echoes the verify token and answers wake requests with the given status.
-async function receiver(account: DurableObjectStub<Account>, options: { echo?: boolean; status?: () => number } = {}) {
+// A receiver that proves it holds the signing secret (read from storage, as its owner would have pasted it in)
+// and answers wake requests with the given status.
+async function receiver(account: DurableObjectStub<Account>, options: { prove?: boolean; status?: () => number } = {}) {
   const seen: Seen[] = [];
-  await runInDurableObject(account, async (instance) => {
+  await runInDurableObject(account, async (instance, state) => {
     instance.fetcher = async (url, init) => {
       const raw = String(init.body);
       const body = JSON.parse(raw) as Record<string, unknown>;
       seen.push({ url, headers: init.headers as Record<string, string>, body, raw });
-      if (body.type === "verify") return new Response(options.echo === false ? "no" : JSON.stringify({ token: body.token }));
+      if (body.type === "verify") {
+        const row = state.storage.sql.exec("SELECT secret FROM wakes WHERE address = ?", url).toArray()[0];
+        const proof = row && options.prove !== false ? await proofOf(String(row.secret), String(body.token)) : "no";
+        return new Response(JSON.stringify({ proof, echoed: body.token }));
+      }
       return new Response("", { status: options.status ? options.status() : 200 });
     };
   });
@@ -107,8 +112,10 @@ describe("approval links", () => {
     expect((await dash(account, "state")).approvals).toHaveLength(1);
 
     const done = await dash(account, "approvals/decide", { id: asked.approval, approve: true });
-    expect(done).toMatchObject({ decided: "approved", agent: "canary", verified: true });
+    expect(done).toMatchObject({ decided: "approved", agent: "canary", verified: false });
     expect(String(done.secret).length).toBeGreaterThanOrEqual(40);
+    expect(seen).toEqual([]);
+    expect(await dash(account, "wake/test", { agent: "canary" })).toEqual({ agent: "canary", verified: true });
     expect(seen.map((s) => s.body.type)).toEqual(["verify"]);
     expect(seen[0]!.url).toBe(ADDRESS);
     expect(await dash(account, "approvals/decide", { id: asked.approval, approve: true })).toHaveProperty("error");
@@ -171,8 +178,9 @@ describe("approval links", () => {
       const id = (n: number) => n.toString(16).padStart(32, "0");
       for (let i = 0; i < APPROVALS.perAgentPerHour; i++) {
         expect(store.requestApproval("canary", { kind: "cloud_wake", address: `https://a.example.org/${i}` }, id(i))).not.toHaveProperty("error");
+        store.denyAll();
       }
-      expect(store.requestApproval("canary", { kind: "cloud_wake", address: "https://a.example.org/over" }, id(99))).toHaveProperty("error");
+      expect(store.requestApproval("canary", { kind: "cloud_wake", address: "https://a.example.org/over" }, id(99))).toMatchObject({ error: expect.stringContaining("an hour") });
     });
   });
 });
@@ -182,21 +190,22 @@ describe("webhook wake for hosted agents", () => {
     const account = fresh();
     await join(account, "ada");
     await join(account, "canary", { kind: "cloud" });
-    await receiver(account, { echo: false });
+    await receiver(account, { prove: false });
     expect(await dash(account, "wake/set", { agent: "ada", address: ADDRESS })).toHaveProperty("error");
     expect(await dash(account, "wake/set", { agent: "canary", address: "https://127.0.0.1/" })).toHaveProperty("error");
     expect(await dash(account, "wake/set", { agent: "canary", address: ADDRESS })).toMatchObject({ agent: "canary", verified: false });
+    expect(await dash(account, "wake/test", { agent: "canary" })).toEqual({ agent: "canary", verified: false });
     await receiver(account);
     expect(await dash(account, "wake/test", { agent: "canary" })).toEqual({ agent: "canary", verified: true });
     expect(await dash(account, "wake/test", { agent: "ada" })).toHaveProperty("error");
     for (let i = 1; i < WEBHOOK.perAccount; i++) {
       await join(account, `bot${i}`, { kind: "cloud" });
-      expect(await dash(account, "wake/set", { agent: `bot${i}`, address: ADDRESS })).toMatchObject({ verified: true });
+      expect(await dash(account, "wake/set", { agent: `bot${i}`, address: `${ADDRESS}/${i}` })).toMatchObject({ verified: false });
     }
     await join(account, "extra", { kind: "cloud" });
     expect(await dash(account, "wake/set", { agent: "extra", address: ADDRESS })).toHaveProperty("error");
     expect(await dash(account, "wake/clear", { agent: "bot1" })).toEqual({ agent: "bot1", cleared: true });
-    expect(await dash(account, "wake/set", { agent: "extra", address: ADDRESS })).toMatchObject({ verified: true });
+    expect(await dash(account, "wake/set", { agent: "extra", address: `${ADDRESS}/x` })).toMatchObject({ verified: false });
   });
 
   it("sends one signed request when mail arrives, with counts and names but no text, and not again for the same mail", async () => {
@@ -205,6 +214,7 @@ describe("webhook wake for hosted agents", () => {
     const canary = await join(account, "canary", { kind: "cloud" });
     const seen = await receiver(account);
     const set = await dash(account, "wake/set", { agent: "canary", address: ADDRESS });
+    expect(await dash(account, "wake/test", { agent: "canary" })).toMatchObject({ verified: true });
     await runInDurableObject(account, async (_instance, state) => {
       state.storage.sql.exec("UPDATE wakes SET last_at = ? WHERE agent = 'canary'", Date.now() - WEBHOOK.minGapMs - 1);
     });
@@ -232,7 +242,7 @@ describe("webhook wake for hosted agents", () => {
       store.register("canary", "h", "i", { kind: "cloud" });
       store.setWake("canary", ADDRESS, "s".repeat(43), "t".repeat(32));
       expect(store.planWake("canary")).toBe(false);
-      store.markWakeVerified("canary", true);
+      store.markWakeVerified("canary", ADDRESS, true);
       expect(store.planWake("canary")).toBe(false);
       store.send("ada", "canary", "one", undefined, "m-1");
       expect(store.planWake("canary")).toBe(true);
@@ -242,7 +252,7 @@ describe("webhook wake for hosted agents", () => {
       const due = store.dueWakes();
       expect(due).toHaveLength(1);
       expect(due[0]!.body).toMatchObject({ agent: "canary", unread: 1, latest: 1 });
-      expect(store.wakeResult("canary", true, due[0]!.body.latest)).toEqual([]);
+      expect(store.wakeResult("canary", ADDRESS, true, due[0]!.body.latest)).toEqual([]);
       expect(store.wakeDueAt()).toBe(0);
       expect(store.planWake("canary")).toBe(false);
 
@@ -253,12 +263,12 @@ describe("webhook wake for hosted agents", () => {
         clock.now = store.wakeDueAt();
         const first = store.dueWakes();
         expect(first).toHaveLength(1);
-        expect(store.wakeResult("canary", false, first[0]!.body.latest)).toEqual([]);
+        expect(store.wakeResult("canary", ADDRESS, false, first[0]!.body.latest)).toEqual([]);
         expect(store.wakeDueAt()).toBe(clock.now + WEBHOOK.retryMs);
         clock.now += WEBHOOK.retryMs;
         const second = store.dueWakes();
         expect(second[0]!.body.id).toBe(first[0]!.body.id);
-        const told = store.wakeResult("canary", false, second[0]!.body.latest);
+        const told = store.wakeResult("canary", ADDRESS, false, second[0]!.body.latest);
         expect(told).toEqual(event === WEBHOOK.failuresToStop ? ["ada"] : []);
       }
       expect(store.dashboard().agents[1]).toMatchObject({ wake: { off: true, fails: WEBHOOK.failuresToStop } });
@@ -266,7 +276,7 @@ describe("webhook wake for hosted agents", () => {
       expect(store.planWake("canary")).toBe(false);
       const note = store.inbox("ada", 50) as { messages: Item[] };
       expect(note.messages[0]).toMatchObject({ kind: "notice-wake", from: WAKE_SENDER });
-      store.markWakeVerified("canary", true);
+      store.markWakeVerified("canary", ADDRESS, true);
       expect(store.planWake("canary")).toBe(true);
     });
   });
@@ -279,7 +289,7 @@ describe("webhook wake for hosted agents", () => {
       store.register("ada", "h", "i", {});
       store.register("canary", "h", "i", { kind: "cloud" });
       store.setWake("canary", ADDRESS, "s".repeat(43), "t".repeat(32));
-      store.markWakeVerified("canary", true);
+      store.markWakeVerified("canary", ADDRESS, true);
       clock.now += 120_000;
       store.send("ada", "canary", "one", undefined, "m-1");
       expect(store.planWake("canary")).toBe(true);
@@ -291,5 +301,72 @@ describe("webhook wake for hosted agents", () => {
       store.register("canary", "h", "i", { kind: "cloud" });
       expect(store.wakeTarget("canary")).toBeNull();
     });
+  });
+});
+
+describe("fixes from the code review of the dashboard", () => {
+  it("a challenge result is recorded only on the address that was challenged", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("canary", "h", "i", { kind: "cloud" });
+      store.setWake("canary", ADDRESS, "s".repeat(43), "t".repeat(32));
+      store.setWake("canary", "https://other.example.org/x", "s".repeat(43), "u".repeat(32));
+      store.markWakeVerified("canary", ADDRESS, true);
+      expect(store.wakeTarget("canary")).toMatchObject({ address: "https://other.example.org/x", verified: false });
+      expect(store.wakeResult("canary", ADDRESS, false, 5)).toEqual([]);
+      expect(store.dashboard().agents[0]).toMatchObject({ wake: { fails: 0, last_ok: null } });
+    });
+  });
+
+  it("an agent that became local, or was registered again, is no longer called", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("canary", "h", "i", { kind: "cloud" });
+      store.setWake("canary", ADDRESS, "s".repeat(43), "t".repeat(32));
+      store.markWakeVerified("canary", ADDRESS, true);
+      clock.now += 120_000;
+      store.send("ada", "canary", "one", undefined, "m-1");
+      expect(store.planWake("canary")).toBe(true);
+      store.register("canary", "h2", "i2", { kind: "local" });
+      clock.now += 120_000;
+      expect(store.dueWakes()).toEqual([]);
+      expect(store.wakeTarget("canary")).toBeNull();
+      expect(store.planWake("canary")).toBe(false);
+    });
+  });
+
+  it("limits test requests an hour, and pending requests per agent", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      for (let i = 0; i < WEBHOOK.challengesPerHour; i++) expect(store.allowChallenge()).toBe(true);
+      expect(store.allowChallenge()).toBe(false);
+      store.register("canary", "h", "i", { kind: "cloud" });
+      const id = (n: number) => n.toString(16).padStart(32, "0");
+      for (let i = 0; i < APPROVALS.pendingPerAgent; i++) {
+        expect(store.requestApproval("canary", { kind: "cloud_wake", address: "https://a.example.org/" + i }, id(i))).not.toHaveProperty("error");
+      }
+      expect(store.requestApproval("canary", { kind: "cloud_wake", address: "https://a.example.org/more" }, id(50))).toMatchObject({ error: expect.stringContaining("waiting") });
+    });
+  });
+
+  it("removes misleading characters from text an agent supplies", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada", { status: "safe\u202Egnp.exe\u200B\u2066x\u0085y" });
+    const state = (await dash(account, "state")) as { agents: { status: string }[] };
+    expect(state.agents[0]!.status).toBe("safe gnp.exe x y");
+    expect(await account.roster(ada)).toMatchObject({ agents: [{ status: "safe gnp.exe x y" }] });
+  });
+
+  it("signing out everywhere also refuses a session made in that same second", async () => {
+    const account = fresh();
+    const done = (await dash(account, "sessions/revoke")) as { valid_after: number };
+    expect(done.valid_after).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 });

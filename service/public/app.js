@@ -107,7 +107,10 @@ function renderAgents(agents) {
       el("small", { text: ` ${a.wake.off ? "Turned off after repeated failures." : a.wake.verified ? "Verified." : "Not verified yet."} ${a.wake.last_at ? `Last request ${ago(a.wake.last_at)}: ${a.wake.last_ok ? "accepted" : "failed"}.` : "No request sent yet."}` }),
     ]),
     el("div", { class: "row-actions" }, [
-      el("button", { type: "button", text: "Send test", on: { click: () => act("/api/wake/test", { agent: a.name }) } }),
+      el("button", { type: "button", text: "Send test", on: { click: async () => {
+        const done = await act("/api/wake/test", { agent: a.name });
+        if (done && !done.verified) banner(`The receiver for ${a.name} did not answer with the right proof, so no wake requests will be sent yet.`);
+      } } }),
       el("button", { type: "button", class: "danger", text: "Clear", on: { click: () => act("/api/wake/clear", { agent: a.name }, `Stop sending wake requests for ${a.name}?`) } }),
     ]),
   ])) : [el("p", { class: "empty", text: cloud.length ? "No wake address is set." : "No hosted agent is registered. One appears here after it registers with kind cloud." })]);
@@ -209,7 +212,7 @@ $("wake-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const done = await act("/api/wake/set", { agent: $("wake-agent").value, address: $("wake-address").value });
   if (done && done.secret) {
-    $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret}`;
+    $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret} . Not verified yet: put this secret in your receiver, then press "Send test". The setup guide explains what the receiver must answer.`;
     $("wake-secret").hidden = false;
     $("wake-address").value = "";
   }

@@ -57,8 +57,26 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   const length = Number(request.headers.get("content-length") ?? "0");
   if (!Number.isFinite(length) || length > BODY_BYTES) return null;
   try {
-    const text = await request.text();
-    if (text.length > BODY_BYTES) return null;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = request.body?.getReader();
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      size += value.length;
+      if (size > BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    const text = new TextDecoder().decode(bytes);
     const body = text ? (JSON.parse(text) as unknown) : {};
     return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
   } catch {
@@ -122,7 +140,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const approve = /^\/approve\/([0-9a-f]{32})$/.exec(path);
   if (approve && request.method === "GET") {
     if (!found) return redirect(`/auth/login?next=${encodeURIComponent(path)}`);
-    const page = await parts.asset(env, request, "/approve.html");
+    const page = await parts.asset(env, request, "/approve");
     const headers = new Headers(page.headers);
     for (const [key, value] of Object.entries({ ...HTML_HEADERS, ...extra })) headers.set(key, value);
     return new Response(page.body, { status: page.status, headers });

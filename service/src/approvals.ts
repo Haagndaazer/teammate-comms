@@ -1,6 +1,7 @@
 export const APPROVALS = {
   minutes: 15,
   pending: 20,
+  pendingPerAgent: 5,
   perAgentPerHour: 10,
   keepMs: 86_400_000,
 } as const;

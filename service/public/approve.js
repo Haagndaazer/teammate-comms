@@ -49,7 +49,7 @@ async function decide(approve) {
   $("deny").disabled = true;
   try {
     const done = await call("/api/approvals/decide", { id, approve });
-    if (done.secret) finish("Approved", `Signing secret for ${done.agent}, shown once: ${done.secret}`);
+    if (done.secret) finish("Approved, not verified yet", `Signing secret for ${done.agent}, shown once: ${done.secret} . Put this secret in your receiver, then press "Send test" for ${done.agent} on the dashboard. No wake requests are sent until that test passes.`);
     else finish(approve ? "Approved" : "Denied", approve ? "The change has been made, and the agent has been told." : "Nothing was changed, and the agent has been told.");
   } catch (e) {
     if (e.message !== "signed out") finish("Not done", e.message);

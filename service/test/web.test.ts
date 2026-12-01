@@ -167,7 +167,7 @@ describe("dashboard requests", () => {
     const cookie = await sessionCookie("acct-2");
     const page = await call("/approve/" + "a".repeat(32), { headers: { cookie } });
     expect(page.status).toBe(200);
-    expect(await page.text()).toBe("asset /approve.html");
+    expect(await page.text()).toBe("asset /approve");
     expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(await (await call("/api/approval/" + "a".repeat(32), { headers: { cookie } })).json()).toMatchObject({ sentence: "s", account: "acct-2" });

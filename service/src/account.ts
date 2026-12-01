@@ -108,11 +108,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
     if (this.store.planWake(agent)) this.ctx.waitUntil(this.arm());
   }
 
-  private async verifyWake(agent: string): Promise<boolean> {
+  private async verifyWake(agent: string): Promise<boolean | Refusal> {
     const target = this.store.wakeTarget(agent);
     if (!target) return false;
+    if (!this.store.allowChallenge()) return { error: "too many test requests this hour. Try again later" };
     const ok = await challenge(this.fetcher, target.address, target.secret, target.token, Date.now());
-    this.store.markWakeVerified(target.agent, ok);
+    this.store.markWakeVerified(target.agent, target.address, ok);
     if (ok) this.tell(target.agent);
     return ok;
   }
@@ -167,8 +168,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
         if (refused(done)) return done;
         for (const name of done.told) this.tell(name);
         if (!done.wake) return { decided: done.decided };
-        const verified = await this.verifyWake(done.wake.agent);
-        return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified };
+        return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified: false };
       }
       case "approvals/deny-all": {
         const done = this.store.denyAll();
@@ -178,8 +178,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       case "wake/set": {
         const done = this.store.setWake(input.agent, input.address, randomToken(32), randomToken(24));
         if (refused(done)) return done;
-        const verified = await this.verifyWake(done.agent);
-        return { agent: done.agent, address: done.address, secret: done.secret, verified };
+        return { agent: done.agent, address: done.address, secret: done.secret, verified: false };
       }
       case "wake/clear": {
         const done = this.store.clearWake(input.agent);
@@ -189,7 +188,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
       case "wake/test": {
         const target = this.store.wakeTarget(input.agent);
         if (!target) return { error: "that agent has no wake address" };
-        return { agent: target.agent, verified: await this.verifyWake(target.agent) };
+        const verified = await this.verifyWake(target.agent);
+        return refused(verified) ? verified : { agent: target.agent, verified };
       }
       case "sessions/revoke":
         return { valid_after: this.store.revokeSessions() };
@@ -371,10 +371,13 @@ export class Account extends DurableObject<Record<string, unknown>> {
       console.error("status notice failed", e instanceof Error ? e.name : "error");
     }
     try {
-      for (const wake of this.store.dueWakes()) {
-        const ok = await deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now());
-        for (const name of this.store.wakeResult(wake.agent, ok, wake.body.latest)) this.tell(name);
-      }
+      const due = this.store.dueWakes();
+      const results = await Promise.allSettled(due.map((wake) => deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now())));
+      due.forEach((wake, i) => {
+        const result = results[i]!;
+        const ok = result.status === "fulfilled" && result.value;
+        for (const name of this.store.wakeResult(wake.agent, wake.address, ok, wake.body.latest)) this.tell(name);
+      });
     } catch (e) {
       failed = true;
       console.error("wake request failed", e instanceof Error ? e.name : "error");

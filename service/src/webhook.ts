@@ -10,6 +10,7 @@ export const WEBHOOK = {
   retryMs: 60_000,
   failuresToStop: 5,
   perDay: 1_000,
+  challengesPerHour: 20,
   userAgent: "TeammateComms-Wake/1 (+https://teammatecomms.app; abuse: abuse@teammatecomms.app)",
 } as const;
 
@@ -35,7 +36,7 @@ export function checkAddress(value: unknown): { address: string; host: string } 
   if (labels.length < 2 || labels.some((l) => !l) || !/^[a-z][a-z0-9-]*$/.test(last) || host.startsWith("[")) {
     return { error: "the address must use a public host name, not a number or a single word" };
   }
-  if (["localhost", "local", "internal", "lan", "home", "test", "invalid", "example"].includes(last) || host === OWN || host.endsWith(`.${OWN}`)) {
+  if (["localhost", "local", "internal", "lan", "home", "test", "invalid", "example", "arpa", "corp", "intranet", "localdomain", "onion"].includes(last) || host === OWN || host.endsWith(`.${OWN}`)) {
     return { error: "that host cannot be used as a wake address" };
   }
   url.hash = "";
@@ -79,7 +80,10 @@ export async function deliver(fetcher: Fetcher, address: string, secret: string,
   return response.status >= 200 && response.status < 300;
 }
 
-// Proves the receiver expects these requests: it must answer 2xx with the token in the first kilobyte of its reply.
+// What a receiver must send back to a verify request: only someone holding the signing secret can compute it.
+export const proofOf = (secret: string, token: string) => hmacHex(secret, `verify.${token}`);
+
+// Proves the receiver expects these requests: it must answer 2xx with the proof in the first kilobyte of its reply.
 export async function challenge(fetcher: Fetcher, address: string, secret: string, token: string, now: number): Promise<boolean> {
   const response = await post(fetcher, address, secret, JSON.stringify({ type: "verify", token }), now);
   if (!response) return false;
@@ -108,5 +112,5 @@ export async function challenge(fetcher: Fetcher, address: string, secret: strin
     all.set(c, at);
     at += c.length;
   }
-  return new TextDecoder().decode(all).includes(token);
+  return new TextDecoder().decode(all).includes(await proofOf(secret, token));
 }
