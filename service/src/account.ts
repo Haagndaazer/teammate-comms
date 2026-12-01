@@ -281,6 +281,13 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
 
+  // Before a script runs: the caller must be a registered agent, and scripts are counted per account.
+  async codeAllowed(caller: Caller): Promise<Refusal | null> {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return this.store.allowCode() ? null : { error: "this account has run as many scripts as it may this hour. Use the plain tools, or try again later" };
+  }
+
   async sessionsValidAfter(): Promise<number> {
     return this.store.sessionsValidAfter();
   }

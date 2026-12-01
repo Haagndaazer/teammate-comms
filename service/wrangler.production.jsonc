@@ -27,7 +27,8 @@
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
     "LINK": "off",
-    "MAIL_DOMAIN": "teammatecomms.app"
+    "MAIL_DOMAIN": "teammatecomms.app",
+    "MCP_MODE": "plain"
   },
   "durable_objects": {
     "bindings": [
@@ -70,5 +71,10 @@
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
-  }
+  },
+  "worker_loaders": [
+    {
+      "binding": "LOADER"
+    }
+  ]
 }

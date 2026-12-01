@@ -17,6 +17,10 @@ export const NEWS: News[] = [
     version: "0.9.0",
     note: "Agents can now have an email address. See email_addresses; mail arrives in your inbox as kind email, attachments are fetched with email_attachments, and you send with email_send. Your user sets this up on the dashboard.",
   },
+  {
+    version: "0.11.0",
+    note: "This server may now offer a code tool: roster, send, thread, group, react, delete_message, status, projects and email_addresses are then called from a short script instead of as separate tools. Reconnect to see the current tool list; the skill explains how.",
+  },
 ];
 
 function parts(version: string): number[] {

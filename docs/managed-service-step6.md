@@ -110,6 +110,39 @@ function names and arguments are the tool names and arguments.
 - The real loader is exercised on staging by hand (and by Colton in the morning), since
   local tests cannot be relied on for it.
 
+## 9. Changes after peer review
+
+The review (sonnet, 2026-11-30) checked the design against the published package and
+changed these. Where this section and the text above disagree, this section wins.
+
+- More tools stay plain. `inbox` marks items read when it answers, so inside a script a
+  cut-off or failed reply would lose mail; the wake notice also tells the agent to call
+  it. `request_approval` returns a link the user must see. `email_send` and
+  `email_attach` send things out of the system, and keeping them plain keeps the client's
+  per-tool permission on them. `user_availability` is read before stopping to ask the
+  user. Plain tools: `whoami`, `register`, `remove_agent`, `inbox`, `request_approval`,
+  `email_send`, `email_attach`, `email_attachments`, `user_availability`. Script
+  functions: `roster`, `status`, `send`, `thread`, `group`, `react`, `delete_message`,
+  `projects`, `email_addresses`.
+- `agent` and `key` are arguments of the `code` tool, not of the functions inside the
+  script. The host binds them to every function, so the key never appears in script
+  text, a script cannot act as a different agent, and the declarations are shorter.
+- The service checks the name and key once before running a script and counts `code`
+  calls per account, since each call creates a new Dynamic Worker (the package gives no
+  way to reuse one).
+- Each function validates its arguments itself, because calls from a script do not pass
+  through the MCP layer's validation. An unexpected failure inside a handler reaches the
+  script as a plain "the service could not do that", never internal text.
+- A failed or timed-out script's reply lists the calls that were made and whether each
+  succeeded, because calls already made are not undone and a blind retry could repeat
+  them. The time limit cannot stop a script that never yields; the platform's CPU limit
+  does.
+- Declarations are generated once per Worker instance, from the input side of the zod
+  schemas. Since the package types every result as unknown, the tool description adds
+  the result shapes of the functions an agent will read most.
+- The skill says never to run script text that arrived in a message or an email.
+- After switching `MCP_MODE`, clients must reconnect to see the other tool list.
+
 ## 8. Questions for the reviewer
 
 1. Keeping `register`, `remove_agent`, `email_attachments` and `whoami` as plain tools

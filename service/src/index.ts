@@ -9,7 +9,8 @@ import { receiveMail, type InboundMessage } from "./mail-in";
 import { readStage } from "./stage";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
-import { buildServer, type AccountApi } from "./tools";
+import { codeParts } from "./code-mode";
+import { buildCodeServer, buildServer, type AccountApi } from "./tools";
 
 export { Account, Directory, SendCap };
 
@@ -17,6 +18,7 @@ export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;
   ASSETS?: { fetch(request: Request): Promise<Response> };
   DIRECTORY: DurableObjectNamespace<Directory>;
+  LOADER?: unknown;
 }
 
 const directoryOf = (env: StageEnv) => {
@@ -110,7 +112,9 @@ const app = createApp({
         };
       },
     };
-    const build = () => buildServer({ accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account });
+    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account };
+    const loader = (env as Env).LOADER;
+    const build = () => (env.MCP_MODE === "code" && loader ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(caller))) : buildServer(context));
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
   web: {

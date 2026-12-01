@@ -27,7 +27,8 @@
     "MCP_RESOURCE": "https://staging.teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://beautiful-nebula-28-staging.authkit.app",
     "LINK": "on",
-    "MAIL_DOMAIN": "staging.teammatecomms.app"
+    "MAIL_DOMAIN": "staging.teammatecomms.app",
+    "MCP_MODE": "code"
   },
   "durable_objects": {
     "bindings": [
@@ -70,5 +71,10 @@
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
-  }
+  },
+  "worker_loaders": [
+    {
+      "binding": "LOADER"
+    }
+  ]
 }

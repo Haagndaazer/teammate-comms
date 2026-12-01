@@ -14,6 +14,7 @@ export interface StageEnv {
   WORKOS_CLIENT_ID?: string;
   WORKOS_API_KEY?: string;
   MAIL_DOMAIN?: string;
+  MCP_MODE?: string;
 }
 
 export interface Stage {

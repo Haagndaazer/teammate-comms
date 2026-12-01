@@ -5,6 +5,7 @@ import { WEBHOOK, checkAddress, type WakeBody } from "./webhook";
 export const LIMITS = {
   agents: 200,
   tempAgents: 50,
+  scriptsPerHour: 600,
   tempIdleMs: 6 * 3_600_000,
   tempEvictIdleMs: 30 * 60_000,
   messages: 20_000,
@@ -1195,6 +1196,10 @@ export class AccountStore {
       "UPDATE wakes SET verified = ?, off = 0, fails = 0, last_at = ?, last_ok = ? WHERE agent = ? AND address = ?",
       ok ? 1 : 0, this.now(), ok ? 1 : 0, agent, address,
     );
+  }
+
+  allowCode(): boolean {
+    return this.rate("u|code", Math.floor(this.now() / 3_600_000), LIMITS.scriptsPerHour);
   }
 
   allowChallenge(): boolean {
