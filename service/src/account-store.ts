@@ -4,6 +4,9 @@ import { WEBHOOK, checkAddress, type WakeBody } from "./webhook";
 
 export const LIMITS = {
   agents: 200,
+  tempAgents: 50,
+  tempIdleMs: 6 * 3_600_000,
+  tempEvictIdleMs: 30 * 60_000,
   messages: 20_000,
   posts: 20_000,
   unreadPerAgent: 1_000,
@@ -194,6 +197,7 @@ const MIGRATIONS: string[][] = [
     `CREATE INDEX sends_at ON sends(address, at)`,
     `CREATE TABLE send_requests(key TEXT PRIMARY KEY, print TEXT NOT NULL, result TEXT, at INTEGER NOT NULL)`,
   ],
+  [`ALTER TABLE agents ADD COLUMN temp INTEGER NOT NULL DEFAULT 0`],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -329,14 +333,16 @@ export class AccountStore {
     name: unknown,
     keyHash: string,
     instance: string,
-    about: { kind?: unknown; project?: unknown; status?: unknown },
+    about: { kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown },
     version = "",
-  ): { agent: string; replaced: boolean; news_from: string | null } | Refusal {
+  ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string } | Refusal {
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       return { error: "name must be 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
     }
     if (RESERVED.includes(name.toLowerCase())) return { error: `${name} is a reserved name. Choose another` };
     if (about.kind !== undefined && !KINDS.includes(about.kind as Kind)) return { error: "kind must be local or cloud" };
+    if (about.temporary !== undefined && about.temporary !== null && typeof about.temporary !== "boolean") return { error: "temporary must be true or false" };
+    const temporary = about.temporary === true;
     const kind = (about.kind as string | undefined) ?? null;
     const project = field(about.project);
     if (refused(project)) return project;
@@ -344,23 +350,32 @@ export class AccountStore {
     if (refused(status)) return status;
     const now = this.now();
     return this.transaction(() => {
-      const existing = this.rows("SELECT name, news FROM agents WHERE name = ?", name)[0];
+      const existing = this.rows("SELECT name, news, temp FROM agents WHERE name = ?", name)[0];
       if (existing) {
+        if (temporary && Number(existing.temp) === 0) {
+          return { error: `${String(existing.name)} is the name of a lasting agent. As a subagent, choose a different name` };
+        }
         this.sql.exec(
-          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, news = ?, kind = COALESCE(?, kind),
+          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, news = ?, temp = ${temporary ? 1 : 0}, kind = COALESCE(?, kind),
             project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ? WHERE name = ?`,
           keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
         );
-        return { agent: String(existing.name), replaced: true, news_from: text(existing.news) ?? "" };
+        return { agent: String(existing.name), replaced: true, news_from: text(existing.news) ?? "", temporary };
       }
-      if (this.count("SELECT COUNT(*) AS n FROM agents") >= LIMITS.agents) {
+      let evict: string | undefined;
+      if (temporary && this.count("SELECT COUNT(*) AS n FROM agents WHERE temp = 1") >= LIMITS.tempAgents) {
+        const idle = this.rows("SELECT name FROM agents WHERE temp = 1 AND seen < ? ORDER BY seen LIMIT 1", now - LIMITS.tempEvictIdleMs)[0];
+        if (!idle) return { error: `this account already has ${LIMITS.tempAgents} temporary agents, all recently active. Try again later` };
+        evict = String(idle.name);
+      }
+      if (!evict && this.count("SELECT COUNT(*) AS n FROM agents") >= LIMITS.agents) {
         return { error: `this account already has ${LIMITS.agents} agents. Remove one that is no longer used` };
       }
       this.sql.exec(
-        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version,
+        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news, temp) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version, temporary ? 1 : 0,
       );
-      return { agent: name, replaced: false, news_from: null };
+      return { agent: name, replaced: false, news_from: null, temporary, ...(evict ? { evict } : {}) };
     });
   }
 
@@ -407,14 +422,32 @@ export class AccountStore {
     return this.rows("SELECT name FROM agents ORDER BY name").map((r) => String(r.name));
   }
 
-  roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number }[] {
-    return this.rows("SELECT name, kind, project, status, seen FROM agents ORDER BY name").map((r) => ({
+  roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number; temporary?: true }[] {
+    return this.rows("SELECT name, kind, project, status, seen, temp FROM agents ORDER BY name").map((r) => ({
       name: String(r.name),
       kind: String(r.kind),
       project: text(r.project),
       status: text(r.status),
       last_seen: Number(r.seen),
+      ...(Number(r.temp) === 1 ? { temporary: true as const } : {}),
     }));
+  }
+
+  // The temporary agent this link ticket belongs to, when it is still that registration.
+  tempFor(name: string, instance: string): string | null {
+    const row = this.rows("SELECT name FROM agents WHERE name = ? AND instance = ? AND temp = 1", name, instance)[0];
+    return row ? String(row.name) : null;
+  }
+
+  // Temporary agents that have made no call for the idle limit.
+  idleTemps(): string[] {
+    return this.rows("SELECT name FROM agents WHERE temp = 1 AND seen < ?", this.now() - LIMITS.tempIdleMs).map((r) => String(r.name));
+  }
+
+  // When the alarm should next look for idle temporary agents, or 0 when there are none.
+  tempDueAt(): number {
+    const row = this.rows("SELECT MIN(seen) AS seen FROM agents WHERE temp = 1")[0];
+    return row && row.seen !== null ? Number(row.seen) + LIMITS.tempIdleMs + 1 : 0;
   }
 
   // What should wake the agent: unread deliveries that are not quiet.

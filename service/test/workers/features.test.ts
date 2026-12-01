@@ -48,6 +48,7 @@ describe("storage version 3", () => {
       const sql = state.storage.sql;
       for (const table of ["posts", "deliveries", "groups", "members", "reactions", "projects", "approvals", "wakes", "addresses", "emails", "blobs", "email_hits", "email_seen", "uploads", "downloads", "sends", "send_requests"]) sql.exec(`DROP TABLE ${table}`);
       sql.exec("ALTER TABLE agents DROP COLUMN news");
+      sql.exec("ALTER TABLE agents DROP COLUMN temp");
       sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
         recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
       sql.exec("INSERT INTO agents(name, key_hash, instance, kind, created, seen) VALUES('ada', 'h', 'i', 'local', 1, 1), ('bob', 'h', 'i', 'local', 1, 1)");
@@ -55,7 +56,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(5);
+      expect(store.migrate()).toBe(6);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });
@@ -603,5 +604,86 @@ describe("fixes from the code review", () => {
     const next = await runInDurableObject(account, async (_instance, state) => state.storage.getAlarm());
     expect(next).not.toBeNull();
     expect(next!).toBeGreaterThanOrEqual(before + 59_000);
+  });
+});
+
+describe("temporary agents", () => {
+  it("registers a subagent as temporary, refuses a lasting agent's name, and lets a temporary one be made lasting", async () => {
+    const account = fresh();
+    const lead = await join(account, "lead");
+    const temp = (await account.register({ name: "helper", temporary: true })) as { agent: string; key: string; instance: string; temporary?: boolean };
+    expect(temp.temporary).toBe(true);
+    expect(await account.roster(lead)).toMatchObject({ agents: [{ name: "helper", temporary: true }, { name: "lead" }] });
+    expect(((await account.roster(lead)) as { agents: object[] }).agents[1]).not.toHaveProperty("temporary");
+    expect(await account.register({ name: "lead", temporary: true })).toMatchObject({ error: expect.stringContaining("choose a different name") });
+    expect(await account.register({ name: "x", temporary: "yes" })).toHaveProperty("error");
+    await account.send(lead, { to: "helper", message: "hi helper" });
+    expect(await account.inbox({ agent: "helper", key: temp.key }, {})).toMatchObject({ messages: [{ message: "hi helper" }] });
+    const again = (await account.register({ name: "helper", temporary: true })) as { temporary?: boolean };
+    expect(again.temporary).toBe(true);
+    const lasting = (await account.register({ name: "helper" })) as { temporary?: boolean };
+    expect(lasting.temporary).toBeUndefined();
+    expect(((await account.roster(lead)) as { agents: object[] }).agents[0]).not.toHaveProperty("temporary");
+  });
+
+  it("is removed by its own link ticket only while it is that temporary registration", async () => {
+    const account = fresh();
+    const lead = (await account.register({ name: "lead" })) as { agent: string; key: string; instance: string };
+    const temp = (await account.register({ name: "helper", temporary: true })) as { agent: string; key: string; instance: string };
+    await account.group(lead, { action: "create", name: "team" });
+    await account.group({ agent: "helper", key: temp.key }, { action: "join", name: "team" });
+    await account.send({ agent: "helper", key: temp.key }, { to: "#team", message: "from the helper" });
+    expect(await account.linkLeave("lead", lead.instance)).toEqual({ left: false });
+    expect(await account.linkLeave("helper", "wrong-instance")).toEqual({ left: false });
+    expect(await account.linkLeave("helper", temp.instance)).toEqual({ left: true });
+    expect(await account.linkLeave("helper", temp.instance)).toEqual({ left: false });
+    expect(await account.roster(lead)).toMatchObject({ agents: [{ name: "lead" }] });
+    expect(await account.send(lead, { to: "helper", message: "gone?" })).toHaveProperty("error");
+    expect(await account.group(lead, { action: "members", name: "team" })).toMatchObject({ members: ["lead"] });
+    const history = (await account.group(lead, { action: "history", name: "team" })) as unknown as { messages: Item[] };
+    expect(history.messages[0]).toMatchObject({ from: "helper", message: "from the helper" });
+    const second = (await account.register({ name: "helper", temporary: true })) as { instance: string };
+    expect(await account.linkLeave("helper", temp.instance)).toEqual({ left: false });
+    expect(await account.linkLeave("helper", second.instance)).toEqual({ left: true });
+  });
+
+  it("expires after six idle hours, and makes room by removing the longest idle one", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("lead", "h", "i", {});
+      expect(store.tempDueAt()).toBe(0);
+      store.register("t0", "h", "i0", { temporary: true });
+      expect(store.tempDueAt()).toBe(clock.now + LIMITS.tempIdleMs + 1);
+      clock.now += LIMITS.tempIdleMs - 1_000;
+      expect(store.idleTemps()).toEqual([]);
+      store.check("t0", "h");
+      clock.now += 2_000;
+      expect(store.idleTemps()).toEqual([]);
+      clock.now += LIMITS.tempIdleMs;
+      expect(store.idleTemps()).toEqual(["t0"]);
+      store.remove("t0");
+      for (let i = 1; i <= LIMITS.tempAgents; i++) {
+        clock.now += 1_000;
+        expect(store.register(`t${i}`, "h", `i${i}`, { temporary: true })).not.toHaveProperty("error");
+      }
+      expect(store.register("one-more", "h", "ix", { temporary: true })).toMatchObject({ error: expect.stringContaining("temporary agents") });
+      clock.now += LIMITS.tempEvictIdleMs + 1;
+      store.check("t2", "h");
+      expect(store.register("one-more", "h", "ix", { temporary: true })).toMatchObject({ agent: "one-more", evict: "t1" });
+      expect(store.register("lasting", "h", "iy", {})).not.toHaveProperty("error");
+    });
+  });
+
+  it("the alarm removes an idle temporary agent", async () => {
+    const account = fresh();
+    const lead = await join(account, "lead");
+    await account.register({ name: "helper", temporary: true });
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE agents SET seen = ? WHERE name = 'helper'", Date.now() - LIMITS.tempIdleMs - 5_000);
+    });
+    await runDurableObjectAlarm(account);
+    expect(await account.roster(lead)).toMatchObject({ agents: [{ name: "lead" }] });
   });
 });

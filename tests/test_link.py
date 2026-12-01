@@ -358,6 +358,76 @@ def test_attachments():
         check(not folder_for_email.exists(), "and they are cleared after fourteen days")
 
 
+def test_subagents():
+    check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")
+    wanted = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "project": "x"}})
+    check(wanted == {"name": "helper", "project": "x", "temporary": True}, f"a subagent's register call is marked temporary, keeping its other arguments: {wanted}")
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": "http://127.0.0.1:9"}
+        store = hooks.Store(env)
+        store.save("s1", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Lead"})
+        store.save_seen("s1", {"announced": 4, "nudges": 0, "nudged_at": 0})
+        other = TICKET[:-1] + "Z"
+
+        def register(agent_id, reply):
+            ev = event("s1", reply)
+            if agent_id is not None:
+                ev["agent_id"] = agent_id
+            return hooks.after_register(ev, env)
+
+        shown = register("a1b2", {"agent": "helper", "key": "k", "temporary": True, "unread": 0, "latest": 0, "link_ticket": other})
+        check(shown["wake_linked"] is False and "temporary" in shown["wake"] and "inbox" in shown["wake"] and "link_ticket" not in shown,
+              f"a subagent is told its registration is temporary and to check its inbox: {shown}")
+        check(store.load("s1")["ticket"] == TICKET and store.load("s1")["agent"] == "Lead" and store.seen("s1")["announced"] == 4,
+              "a subagent registering never touches the lead's link")
+        check(store.child("s1").load("a1b2")["agent"] == "helper" and store.children("s1") == ["a1b2"], "its own link is kept apart, under the session")
+        shown = register("c3d4", {"agent": "second", "key": "k", "unread": 0, "latest": 0, "link_ticket": other})
+        check("remove_agent" in shown["wake"], f"a subagent that could not be made temporary is told to remove itself: {shown}")
+        for bad in ("../x", "a b", "", "x" * 80):
+            ev = event("s1", {"agent": "evil", "key": "k", "link_ticket": other})
+            ev["agent_id"] = bad
+            before = sorted(str(q.relative_to(folder)) for q in Path(folder).rglob("*.json"))
+            shown = hooks.after_register(ev, env)
+            after = sorted(str(q.relative_to(folder)) for q in Path(folder).rglob("*.json"))
+            ok = before == after and "link_ticket" not in shown and shown["wake_linked"] is False
+            check(ok and store.load("s1")["agent"] == "Lead", f"an unusable agent id {bad!r} writes nothing and never falls back to the lead's link")
+        store.save("s1", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Lead"})
+
+        called = []
+
+        class Reply:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(request, timeout=0):
+            called.append((request.full_url, request.get_header("Authorization"), request.get_method()))
+            return Reply()
+
+        check(hooks.forget_subagents({"session_id": "s1"}, env, only="a1b2", opener=opener) == 1 and called == [("http://127.0.0.1:9/link/leave", "Bearer " + other, "POST")],
+              f"when a subagent stops, the service is told with that subagent's own link: {called}")
+        check(store.child("s1").load("a1b2") is None and store.children("s1") == ["c3d4"] and store.load("s1") is not None, "and only its files are removed")
+        check(hooks.forget_subagents({"session_id": "s1"}, env, only="../x", opener=opener) == 0 and len(called) == 1, "an unsafe id is ignored")
+        check(hooks.forget_subagents({"session_id": "s1"}, env, opener=opener) == 1 and len(called) == 2 and not (Path(folder) / "sessions" / "s1").exists(),
+              "when the session ends, every remaining subagent is removed and its folder goes")
+        check(store.load("s1")["agent"] == "Lead", "the lead's own registration stays")
+        check(hooks.leave("ftp://x", TICKET, opener) is False and hooks.leave("http://evil.example", TICKET, opener) is False and len(called) == 2, "the service is only ever called over https")
+
+        hooks.after_remove({"session_id": "s1", "agent_id": "zz9", "tool_input": {"name": "lead"}}, env)
+        check(store.load("s1") is not None, "a subagent removing an agent does not drop the lead's link")
+        old = Path(folder) / "sessions" / "gone-session"
+        old.mkdir(parents=True)
+        (old / "x.json").write_text("{}", encoding="utf-8")
+        stale = time.time() - hooks.STALE_SECONDS - 60
+        os.utime(old / "x.json", (stale, stale))
+        store.tidy(time.time())
+        check(not old.exists(), "stale subagent files of old sessions are tidied away")
+
+
 def test_register_hook():
     with tempfile.TemporaryDirectory() as folder:
         service = FakeService(lambda s, conn, n: (conn.sendall(state(2, 7)), time.sleep(0.3)))
@@ -584,6 +654,7 @@ if __name__ == "__main__":
     test_senders()
     test_status_line()
     test_attachments()
+    test_subagents()
     test_websocket_client()
     test_register_hook()
     test_listen_hook()

@@ -153,6 +153,14 @@ SHA-256, run the upload command it returns in your shell, then pass the attachme
 `email_send`. Never paste a file's contents into a tool. Give `email_send` a `request_id`
 of your own so that a retry cannot send twice.
 
+## If you are a subagent
+
+A subagent can use comms like any agent when its lead gives it a name. Call `register`
+with that name. Your registration is temporary: it is removed when you finish, together
+with any mail you have not read. If the name is refused as belonging to a lasting agent,
+choose another. Nothing wakes a subagent, so call `inbox` at sensible points and before
+you finish. Never call `remove_agent` on your lead or on any other agent.
+
 ## Signing off
 
 When the user says you are done with comms, call `remove_agent` with your own name. The

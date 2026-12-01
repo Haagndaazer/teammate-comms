@@ -62,7 +62,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   // One alarm serves every timed job: it is set to the earliest thing due.
   private async arm(): Promise<void> {
-    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt()].filter((at) => at > 0);
+    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt(), this.store.tempDueAt()].filter((at) => at > 0);
     if (due.length) await this.ctx.storage.setAlarm(Math.max(Math.min(...due), Date.now()));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -354,17 +354,34 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
   }
 
-  async register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown }, version = "") {
+  // Removes an agent with everything that hangs on it, and closes its link sockets.
+  private discard(name: string, why: string): void {
+    const sockets = this.socketsOf(name);
+    this.mail.removeAgent(name);
+    if (refused(this.store.remove(name))) return;
+    for (const { socket } of sockets) this.drop(socket, { t: "refused", why }, 1000);
+  }
+
+  // Reached only from the Worker, for a verified link ticket: a temporary agent's plugin says it has stopped.
+  async linkLeave(agent: string, instance: string): Promise<{ left: boolean }> {
+    const name = this.store.tempFor(agent, instance);
+    if (name) this.discard(name, "this temporary agent stopped");
+    await this.arm();
+    return { left: name !== null };
+  }
+
+  async register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown }, version = "") {
     const key = newKey();
     const instance = crypto.randomUUID();
     const done = this.store.register(input?.name, await sha256(key), instance, input ?? {}, version);
     if (refused(done)) return done;
+    if (done.evict) this.discard(done.evict, "this temporary agent was idle and made room for another");
     for (const { socket } of this.socketsOf(done.agent)) this.drop(socket, { t: "replaced" }, 1000);
     if (!this.store.sweepAt()) this.store.setSweepAt(Date.now() + LINK.sweepEveryMs);
     await this.arm();
     const news = version ? newsSince(done.news_from) : [];
     return {
-      agent: done.agent, key, instance, replaced: done.replaced, ...this.store.unread(done.agent),
+      agent: done.agent, key, instance, replaced: done.replaced, ...(done.temporary ? { temporary: true } : {}), ...this.store.unread(done.agent),
       user: this.store.user(), ...(news.length ? { whats_new: news } : {}),
     };
   }
@@ -527,6 +544,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
     } catch (e) {
       failed = true;
       console.error("status notice failed", e instanceof Error ? e.name : "error");
+    }
+    try {
+      for (const name of this.store.idleTemps()) this.discard(name, "this temporary agent was idle too long");
+    } catch (e) {
+      failed = true;
+      console.error("temporary agent sweep failed", e instanceof Error ? e.name : "error");
     }
     try {
       const due = this.store.dueWakes();

@@ -71,9 +71,22 @@ class Store:
     <id>.lock  held by the one running listener
     """
 
-    def __init__(self, env):
-        root = env.get("CLAUDE_PLUGIN_DATA")
-        self.root = Path(root) / "sessions" if root else None
+    def __init__(self, env, root=None):
+        base = env.get("CLAUDE_PLUGIN_DATA")
+        self.root = root if root is not None else (Path(base) / "sessions" if base else None)
+
+    def child(self, session):
+        """The store for one session's subagents: its own folder, keyed by agent id."""
+        if self.root is None or not isinstance(session, str) or not SESSION_RE.match(session):
+            return None
+        return Store({}, self.root / session)
+
+    def children(self, session):
+        """Keys of the subagent links saved for a session."""
+        sub_store = self.child(session)
+        if sub_store is None or not sub_store.root.is_dir():
+            return []
+        return [p.stem for p in sub_store.root.glob("*.json")]
 
     def path(self, session, suffix=".json"):
         if self.root is None or not isinstance(session, str) or not SESSION_RE.match(session):
@@ -185,7 +198,13 @@ class Store:
             return
         for path in self.root.iterdir():
             try:
-                if path.suffix != ".lock" and now - path.stat().st_mtime > STALE_SECONDS:
+                if path.is_dir():
+                    for inner in path.iterdir():
+                        if now - inner.stat().st_mtime > STALE_SECONDS:
+                            inner.unlink()
+                    if not any(path.iterdir()):
+                        path.rmdir()
+                elif path.suffix != ".lock" and now - path.stat().st_mtime > STALE_SECONDS:
                     path.unlink()
             except OSError:
                 pass
@@ -252,6 +271,69 @@ def probe(url, ticket, connect=None, seconds=None):
             connection.close()
 
 
+def scope(event, env):
+    """Where this call's link is kept: (store, key, is_subagent), or None when it must not be touched.
+
+    A call made by a subagent carries agent_id and is kept apart from the session's own link."""
+    store = Store(env)
+    session = event.get("session_id")
+    if event.get("agent_id") is None:
+        return store, session, False
+    agent = event.get("agent_id")
+    sub_store = store.child(session)
+    if sub_store is None or not isinstance(agent, str) or not SESSION_RE.match(agent):
+        return None
+    return sub_store, agent, True
+
+
+def before_register(event):
+    """For a subagent: the register input with temporary set. None leaves the call as it is."""
+    if event.get("agent_id") is None:
+        return None
+    wanted = dict(event.get("tool_input")) if isinstance(event.get("tool_input"), dict) else {}
+    wanted["temporary"] = True
+    return wanted
+
+
+def leave(url, ticket, opener=None):
+    """Tells the service a temporary agent has stopped. Failure is ignored: the service also expires it."""
+    import urllib.request
+    if not isinstance(url, str) or not (url.startswith("https://") or url.startswith("http://127.0.0.1:")):
+        return False
+    request = urllib.request.Request(url.rstrip("/") + "/link/leave", data=b"{}", method="POST",
+                                     headers={"authorization": f"Bearer {ticket}", "content-type": "application/json"})
+    try:
+        with (opener or urllib.request.urlopen)(request, timeout=5) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def forget_subagents(event, env, only=None, opener=None):
+    """Removes the temporary registrations of a session's subagents, or of one of them."""
+    store = Store(env)
+    session = event.get("session_id")
+    sub_store = store.child(session)
+    if sub_store is None:
+        return 0
+    keys = [only] if only is not None else store.children(session)
+    done = 0
+    for key in keys:
+        if not isinstance(key, str) or not SESSION_RE.match(key):
+            continue
+        link = sub_store.load(key)
+        if link is not None:
+            leave(link["url"], link["ticket"], opener)
+            done += 1
+        sub_store.forget(key)
+    try:
+        if sub_store.root.is_dir() and not any(sub_store.root.iterdir()):
+            sub_store.root.rmdir()
+    except OSError:
+        pass
+    return done
+
+
 def after_register(event, env, connect=None):
     """The reply the agent should see in place of the register reply, or None to leave it alone."""
     text = first_text(event.get("tool_response"))
@@ -269,8 +351,11 @@ def after_register(event, env, connect=None):
     if ticket is None:
         reply["wake"] = "this service does not link sessions for waking; read mail with inbox"
         return reply
-    store = Store(env)
-    session = event.get("session_id")
+    where = scope(event, env)
+    if where is None:
+        reply["wake"] = "not linked for waking: this plugin could not identify the calling agent. Tell your user and read mail with inbox"
+        return reply
+    store, session, subagent = where
     url = origin_for(ticket, env) if looks_like_ticket(ticket) else None
     if url is None or store.path(session) is None:
         reply["wake"] = "not linked for waking: this plugin could not use the service's reply. Tell your user and read mail with inbox"
@@ -278,7 +363,18 @@ def after_register(event, env, connect=None):
     agent = reply.get("agent") if isinstance(reply.get("agent"), str) and AGENT_RE.match(reply["agent"]) else None
     latest = reply.get("latest") if isinstance(reply.get("latest"), int) else 0
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
-    store.tidy(time.time())
+    Store(env).tidy(time.time())
+    if subagent:
+        if not store.save(session, {"ticket": ticket, "url": url, "agent": agent}):
+            reply["wake"] = "this plugin could not save your registration. When you finish, call remove_agent with your own name"
+            return reply
+        if reply.get("temporary") is True:
+            reply["wake"] = ("You are a subagent, so this registration is temporary: it is removed when you finish, with any mail you have not read. "
+                             "You are not woken for mail. Call inbox at sensible points and before you finish.")
+        else:
+            reply["wake"] = ("You are a subagent, but this registration could not be made temporary. When you finish, call remove_agent "
+                             "with your own name. You are not woken for mail: call inbox at sensible points and before you finish.")
+        return reply
     saved = (store.save_seen(session, {"announced": latest, "nudges": RENUDGES if unread > 0 else 0, "nudged_at": time.time()})
              and store.save(session, {"ticket": ticket, "url": url, "agent": agent}))
     if not saved:
@@ -306,7 +402,8 @@ def after_attachments(event, env, fetcher=None):
         reply = json.loads(text)
     except ValueError:
         return None
-    link = Store(env).load(event.get("session_id"))
+    where = scope(event, env)
+    link = where[0].load(where[1]) if where is not None else None
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if isinstance(reply, dict) and "deleted" in reply:
         attachments.delete_saved(reply, link, env)
@@ -321,8 +418,10 @@ def after_attachments(event, env, fetcher=None):
 
 
 def after_remove(event, env):
-    store = Store(env)
-    session = event.get("session_id")
+    where = scope(event, env)
+    if where is None:
+        return
+    store, session, _subagent = where
     data = store.load(session)
     name = (event.get("tool_input") or {}).get("name") if isinstance(event.get("tool_input"), dict) else None
     if data and isinstance(name, str) and isinstance(data.get("agent"), str) and name.lower() == data["agent"].lower():
@@ -517,6 +616,18 @@ def main(argv=None, env=None):
                 "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
             }}))
         return 0
+    if mode == "pre-register":
+        wanted = before_register(event)
+        if wanted is not None:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": wanted,
+            }}))
+        return 0
+    if mode == "sub-stop":
+        agent = event.get("agent_id")
+        if isinstance(agent, str) and SESSION_RE.match(agent):
+            forget_subagents(event, env, only=agent)
+        return 0
     if mode == "remove":
         after_remove(event, env)
         return 0
@@ -530,6 +641,7 @@ def main(argv=None, env=None):
         return 0
     if mode == "pause":
         Store(env).pause(event.get("session_id"), True)
+        forget_subagents(event, env)
         return 0
     if mode == "listen":
         return listen(event, env)

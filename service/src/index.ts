@@ -130,6 +130,7 @@ const app = createApp({
     upload: (env, account, ticket, bytes) => accountOf(env, account).emailUpload(ticket, bytes),
     download: (env, account, ticket) => accountOf(env, account).emailDownload(ticket),
   },
+  leave: (env, claims) => accountOf(env, claims.account).linkLeave(claims.agent, claims.instance),
   async serveLink(env, claims) {
     return accountOf(env, claims.account).fetch("https://account/link", {
       headers: { upgrade: "websocket", [LINK.agentHeader]: claims.agent, [LINK.instanceHeader]: claims.instance },

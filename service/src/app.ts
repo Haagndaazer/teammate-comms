@@ -5,15 +5,17 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.9.0";
+export const SERVICE_VERSION = "0.10.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
+export const LEAVE_PATH = "/link/leave";
 
 export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
   serveMcp(request: Request, env: StageEnv, ctx: ExecutionContext, who: { identity: Identity; stage: Stage }): Promise<Response>;
   serveLink(env: StageEnv, claims: TicketClaims): Promise<Response>;
+  leave?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
   web?: Omit<WebParts, "version">;
   files?: FileParts;
 }
@@ -42,6 +44,16 @@ export function createApp(parts: AppParts) {
         authorization_servers: [stage.issuer],
         bearer_methods_supported: ["header"],
       });
+    }
+
+    if (path === LEAVE_PATH && stage.link && parts.leave) {
+      if (request.method !== "POST") return json({ error: "use POST" }, 405);
+      if (request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
+      const claims = await readTicket(
+        [env.LINK_KEY, env.LINK_KEY_PREVIOUS], stage.name, bearer(request.headers.get("authorization")), Date.now() / 1000,
+      );
+      if (claims) await parts.leave(env, claims);
+      return json({ ok: true });
     }
 
     if (path === LINK_PATH && stage.link) {
