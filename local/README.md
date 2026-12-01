@@ -24,10 +24,9 @@ way any plugin does.
 1. Install it once, from any Claude Code session:
    `/plugin marketplace add <repo>/local`
    `/plugin install teammate-comms-next@teammate-comms-dev`
-2. In the terminal you start Claude Code from, point the plugin at staging. Without this it
-   talks to production. In PowerShell:
-   `$env:TEAMMATE_COMMS_URL = "https://staging.teammatecomms.app"`
-   Leave the variable unset rather than empty when you want production.
+2. Nothing to set: this development build talks to staging, as written in `.mcp.json`
+   here. `TEAMMATE_COMMS_URL` in the environment overrides it. The default becomes
+   production at launch.
 3. Start an interactive session with the plugin's `wake` server allowed as a channel:
    `claude --dangerously-load-development-channels plugin:teammate-comms-next@teammate-comms-dev`
 4. Run `/mcp`, choose the plugin's `comms` server and sign in.
