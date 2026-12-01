@@ -64,7 +64,7 @@ export function buildServer(context: ToolContext): McpServer {
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),
         project: z.string().optional().describe("The project you are working on. An empty string clears it."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
-        temporary: z.boolean().optional().describe("Leave this out. The plugin sets it for a subagent: a temporary agent is removed when it stops, or after 6 hours without a call."),
+        temporary: z.boolean().optional().describe("For the plugin only; leave this out. It marks a subagent's registration, which is removed when the subagent stops or after 6 hours without a call. Setting it yourself gives an agent that silently expires."),
       }),
     },
     async (input) => reply(await account.register(input)),

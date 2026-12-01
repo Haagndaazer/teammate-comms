@@ -19,7 +19,8 @@ MAX_FILES = 10
 PATH_CHARS = 240
 STEM_CHARS = 60
 RAW_NAME_CHARS = 400
-DOWNLOAD_SECONDS = 60
+DOWNLOAD_SECONDS = 30
+TOTAL_SECONDS = 150
 META = ".teammate-meta.json"
 EMAIL_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -91,8 +92,9 @@ def folder_for(env, agent, email_id):
     base = base_folder(env)
     if base is None or not isinstance(agent, str) or not AGENT_RE.match(agent) or not isinstance(email_id, str) or not EMAIL_ID_RE.match(email_id):
         return None
-    folder = base / agent / email_id
-    for part in (base, base / agent, folder):
+    owner = f"_{agent}" if agent.upper() in DEVICE_NAMES else agent
+    folder = base / owner / email_id
+    for part in (base, base / owner, folder):
         if is_link(part):
             return None
     try:
@@ -165,11 +167,12 @@ def save_all(reply, link, tool_input, env, fetcher=fetch, now=None):
         return {**shown, "saved": [], "refused": "the attachments were not saved: the attachments folder cannot be used. Tell your user"}
     folder.mkdir(parents=True, exist_ok=True)
     saved, failed, taken = [], [], [p.name for p in folder.iterdir() if p.name != META]
+    deadline = time.monotonic() + TOTAL_SECONDS
     for f in files:
         name = safe_file_name(f.get("name"), taken)
         path = folder / name
         partial = folder / (name + ".partial")
-        if len(str(path)) > PATH_CHARS or is_link(folder):
+        if len(str(path)) > PATH_CHARS or is_link(folder) or time.monotonic() > deadline:
             failed.append(name)
             continue
         try:

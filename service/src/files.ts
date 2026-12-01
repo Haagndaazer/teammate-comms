@@ -5,6 +5,7 @@ const ACCOUNT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const TICKET_RE = /^[A-Za-z0-9_-]{40,64}$/;
 
 export interface FileParts {
+  uploadSize(env: StageEnv, account: string, ticket: string): Promise<number | null>;
   upload(env: StageEnv, account: string, ticket: string, bytes: ArrayBuffer): Promise<boolean>;
   download(env: StageEnv, account: string, ticket: string): Promise<{ name: string; size: number; sha256: string; bytes: ArrayBuffer[] } | null>;
 }
@@ -54,7 +55,10 @@ export async function serveFiles(request: Request, env: StageEnv, path: string, 
   if (path.startsWith("/up/")) {
     const target = split(path, "up");
     if (!target || (request.method !== "PUT" && request.method !== "POST")) return gone();
-    const bytes = await readCapped(request, SEND.fileBytes);
+    const expected = await parts.uploadSize(env, target.account, target.ticket);
+    const declared = Number(request.headers.get("content-length") ?? "NaN");
+    if (expected === null || expected > SEND.fileBytes || declared !== expected) return gone();
+    const bytes = await readCapped(request, expected);
     if (!bytes) return gone();
     const ok = await parts.upload(env, target.account, target.ticket, bytes);
     return new Response(JSON.stringify(ok ? { uploaded: true } : { error: "upload_refused" }), {

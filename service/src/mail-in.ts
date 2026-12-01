@@ -22,6 +22,7 @@ export interface Parsed {
 export interface MailParts {
   domain: string;
   lookup(username: string): Promise<string | null>;
+  knows?(account: string, to: string): Promise<boolean>;
   receive(account: string, mail: Parsed): Promise<Outcome>;
   parse?: (raw: ReadableStream<Uint8Array> | ArrayBuffer) => Promise<Omit<Parsed, "to" | "rawSize">>;
   now?: () => number;
@@ -73,6 +74,7 @@ export async function receiveMail(message: InboundMessage, parts: MailParts): Pr
     misses.set(username, now + MISS_MS);
     return message.setReject("no such address");
   }
+  if (parts.knows && !(await parts.knows(account, message.to))) return message.setReject("no such address");
   const empty = { headers: [], parsedFrom: "", subject: "", text: "", html: "", attachments: [] };
   const small = message.rawSize <= MAIL.rawBytes;
   const body = small ? await (parts.parse ?? parseMime)(message.raw) : empty;

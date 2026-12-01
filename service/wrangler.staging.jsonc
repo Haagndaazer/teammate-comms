@@ -15,7 +15,11 @@
     }
   ],
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
   },
   "vars": {
     "STAGE": "staging",
@@ -34,6 +38,10 @@
       {
         "name": "DIRECTORY",
         "class_name": "Directory"
+      },
+      {
+        "name": "SENDCAP",
+        "class_name": "SendCap"
       }
     ]
   },
@@ -48,6 +56,12 @@
       "tag": "v2",
       "new_sqlite_classes": [
         "Directory"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "SendCap"
       ]
     }
   ],

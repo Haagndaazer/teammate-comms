@@ -92,6 +92,9 @@ describe("one-time file addresses", () => {
     serveMcp: async () => new Response("mcp"),
     serveLink: async () => new Response("link"),
     files: {
+      async uploadSize(_env, _account, ticket) {
+        return ticket === TICKET ? 4 : null;
+      },
       async upload(_env, account, ticket, bytes) {
         calls.push({ kind: "up", account, ticket, size: bytes.byteLength });
         return bytes.byteLength === 4;
@@ -109,12 +112,14 @@ describe("one-time file addresses", () => {
   });
 
   it("accepts an upload once the bytes arrive, and refuses a wrong file", async () => {
-    const good = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]) });
+    const good = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]), headers: { "content-length": "4" } });
+    expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]) })).status).toBe(404);
     expect(good.status).toBe(200);
     expect(await good.json()).toEqual({ uploaded: true });
-    const bad = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "POST", body: new Uint8Array([1]) });
-    expect(bad.status).toBe(400);
-    expect(calls.filter((c) => c.kind === "up")).toHaveLength(2);
+    const bad = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "POST", body: new Uint8Array([1]), headers: { "content-length": "1" } });
+    expect(bad.status).toBe(404);
+    expect((await call(`/up/${ACCOUNT}.${"u".repeat(43)}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]) })).status).toBe(404);
+    expect(calls.filter((c) => c.kind === "up")).toHaveLength(1);
     expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "GET" })).status).toBe(404);
     expect((await call(`/up/not-an-account.${TICKET}`, { method: "PUT", body: "x" })).status).toBe(404);
     expect((await call(`/up/${ACCOUNT}.short`, { method: "PUT", body: "x" })).status).toBe(404);

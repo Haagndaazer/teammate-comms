@@ -1277,7 +1277,9 @@ export class AccountStore {
     return this.transaction((): { approval: string; expires_in_minutes: number; duplicate?: true } | Refusal => {
       const who = this.agent(agent);
       if (!who) return { error: BAD_KEY };
-      if (input?.kind !== "cloud_wake") return { error: "kind must be cloud_wake" };
+      if (input?.kind !== "cloud_wake") {
+        return { error: "kind must be one of cloud_wake, email_address, email_senders, email_send_to, email_attachments_from" };
+      }
       const target = this.agent(input.target === undefined || input.target === null ? who.name : input.target);
       if (!target) return { error: NO_RECIPIENT };
       if (target.kind !== "cloud") return { error: `${target.name} is not a hosted agent. Only an agent registered with kind cloud can have a wake address` };

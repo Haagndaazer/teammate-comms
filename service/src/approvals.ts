@@ -35,6 +35,7 @@ export interface EmailListPayload {
   entry: string;
   agent: string;
   born: number;
+  resulting?: string[];
 }
 
 function entryNote(entry: string): string {
@@ -86,7 +87,10 @@ function describeEmail(kind: string, p: Record<string, unknown>, requestedBy: st
   if (!list || !s("address") || !s("entry")) return null;
   return {
     sentence: list.sentence,
-    details: [asked, { label: "Address", value: s("address") }, { label: `Add to "${list.name}"`, value: s("entry"), strong: true }],
+    details: [
+      asked, { label: "Address", value: s("address") }, { label: `Add to "${list.name}"`, value: s("entry"), strong: true },
+      { label: `"${list.name}" would then be`, value: Array.isArray(p.resulting) ? p.resulting.filter((x) => typeof x === "string").join(", ") : s("entry") },
+    ],
     consequence: list.consequence + entryNote(s("entry")),
   };
 }

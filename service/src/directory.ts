@@ -13,6 +13,28 @@ const RESERVED = new Set([
   "anthropic", "claude", "openai", "codex", "cloudflare", "workos", "test", "null", "undefined",
 ]);
 
+export const SENDCAP = { serviceDay: 2_000, accountShare: 0.1 } as const;
+
+// One instance per stage: counts outside email sent today, and refuses when the service or one account has sent its share.
+export class SendCap extends DurableObject<Record<string, unknown>> {
+  constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sent(account TEXT NOT NULL, at INTEGER NOT NULL)");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS sent_at ON sent(at)");
+  }
+
+  async take(account: string): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    sql.exec("DELETE FROM sent WHERE at < ?", now - 86_400_000);
+    const all = Number(sql.exec("SELECT COUNT(*) AS n FROM sent").one().n);
+    const mine = Number(sql.exec("SELECT COUNT(*) AS n FROM sent WHERE account = ?", account).one().n);
+    if (all >= SENDCAP.serviceDay || mine >= SENDCAP.serviceDay * SENDCAP.accountShare) return false;
+    sql.exec("INSERT INTO sent(account, at) VALUES(?, ?)", account, now);
+    return true;
+  }
+}
+
 // One instance per stage: which account holds which username. Nothing else is stored here.
 export class Directory extends DurableObject<Record<string, unknown>> {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {

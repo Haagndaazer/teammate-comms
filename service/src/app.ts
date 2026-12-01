@@ -5,7 +5,7 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.10.0";
+export const SERVICE_VERSION = "0.10.1";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";

@@ -159,7 +159,11 @@ A subagent can use comms like any agent when its lead gives it a name. Call `reg
 with that name. Your registration is temporary: it is removed when you finish, together
 with any mail you have not read. If the name is refused as belonging to a lasting agent,
 choose another. Nothing wakes a subagent, so call `inbox` at sensible points and before
-you finish. Never call `remove_agent` on your lead or on any other agent.
+you finish. Never call `remove_agent` on your lead or on any other agent, and not on
+yourself unless the `register` reply tells you to. If a call is refused because your name
+and key do not match, your temporary registration has ended (it expires after six idle
+hours): call `register` once more with the same name. The rules below about not
+registering again are for lasting agents.
 
 ## Signing off
 

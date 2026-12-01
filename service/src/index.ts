@@ -1,7 +1,7 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import { Account, LINK } from "./account";
-import { Directory } from "./directory";
+import { Directory, SendCap } from "./directory";
 import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import { fileAddress } from "./files";
@@ -11,7 +11,7 @@ import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
 import { buildServer, type AccountApi } from "./tools";
 
-export { Account, Directory };
+export { Account, Directory, SendCap };
 
 export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;
@@ -132,6 +132,7 @@ const app = createApp({
     },
   },
   files: {
+    uploadSize: (env, account, ticket) => accountOf(env, account).emailUploadSize(ticket),
     upload: (env, account, ticket, bytes) => accountOf(env, account).emailUpload(ticket, bytes),
     download: (env, account, ticket) => accountOf(env, account).emailDownload(ticket),
   },
@@ -151,6 +152,7 @@ export default {
     await receiveMail(message, {
       domain: env.MAIL_DOMAIN,
       lookup: (username) => directoryOf(env).lookup(username),
+      knows: (account, to) => accountOf(env, account).emailKnows(to),
       receive: (account, mail) => accountOf(env, account).emailReceive(mail),
     });
   },

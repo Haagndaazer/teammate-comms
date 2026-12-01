@@ -15,6 +15,8 @@ SILENCE_SECONDS = 90
 POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
+LEAVE_SECONDS = 5
+LEAVE_TOTAL_SECONDS = 10
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
@@ -288,22 +290,29 @@ def scope(event, env):
 
 def before_register(event):
     """For a subagent: the register input with temporary set. None leaves the call as it is."""
-    if event.get("agent_id") is None:
+    if event.get("agent_id") is None or not isinstance(event.get("tool_input"), dict):
         return None
-    wanted = dict(event.get("tool_input")) if isinstance(event.get("tool_input"), dict) else {}
+    wanted = dict(event["tool_input"])
     wanted["temporary"] = True
     return wanted
 
 
 def leave(url, ticket, opener=None):
     """Tells the service a temporary agent has stopped. Failure is ignored: the service also expires it."""
+    import urllib.parse
     import urllib.request
-    if not isinstance(url, str) or not (url.startswith("https://") or url.startswith("http://127.0.0.1:")):
+    from .attachments import NoRedirect
+    try:
+        parsed = urllib.parse.urlsplit(url if isinstance(url, str) else "")
+        local = parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
+    except ValueError:
+        return False
+    if not (parsed.scheme == "https" or local) or not parsed.hostname or parsed.username or parsed.password:
         return False
     request = urllib.request.Request(url.rstrip("/") + "/link/leave", data=b"{}", method="POST",
                                      headers={"authorization": f"Bearer {ticket}", "content-type": "application/json"})
     try:
-        with (opener or urllib.request.urlopen)(request, timeout=5) as response:
+        with (opener or urllib.request.build_opener(NoRedirect).open)(request, timeout=LEAVE_SECONDS) as response:
             return response.status == 200
     except Exception:
         return False
@@ -316,15 +325,18 @@ def forget_subagents(event, env, only=None, opener=None):
     sub_store = store.child(session)
     if sub_store is None:
         return 0
-    keys = [only] if only is not None else store.children(session)
-    done = 0
+    keys = [k for k in ([only] if only is not None else store.children(session)) if isinstance(k, str) and SESSION_RE.match(k)]
+    links = [link for link in (sub_store.load(key) for key in keys) if link is not None]
+    if links:
+        import threading
+        threads = [threading.Thread(target=leave, args=(link["url"], link["ticket"], opener), daemon=True) for link in links]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + LEAVE_TOTAL_SECONDS
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+    done = len(links)
     for key in keys:
-        if not isinstance(key, str) or not SESSION_RE.match(key):
-            continue
-        link = sub_store.load(key)
-        if link is not None:
-            leave(link["url"], link["ticket"], opener)
-            done += 1
         sub_store.forget(key)
     try:
         if sub_store.root.is_dir() and not any(sub_store.root.iterdir()):
@@ -353,7 +365,8 @@ def after_register(event, env, connect=None):
         return reply
     where = scope(event, env)
     if where is None:
-        reply["wake"] = "not linked for waking: this plugin could not identify the calling agent. Tell your user and read mail with inbox"
+        reply["wake"] = ("this plugin could not identify the calling agent, so it cannot remove this registration for you. "
+                         "When you finish, call remove_agent with your own name. You are not woken for mail: call inbox yourself")
         return reply
     store, session, subagent = where
     url = origin_for(ticket, env) if looks_like_ticket(ticket) else None
@@ -365,7 +378,14 @@ def after_register(event, env, connect=None):
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
     Store(env).tidy(time.time())
     if subagent:
-        if not store.save(session, {"ticket": ticket, "url": url, "agent": agent}):
+        earlier = store.load(session)
+        if earlier is not None and earlier["ticket"] != ticket and earlier.get("agent") != agent:
+            leave(earlier["url"], earlier["ticket"])
+        try:
+            kept = store.save(session, {"ticket": ticket, "url": url, "agent": agent})
+        except OSError:
+            kept = False
+        if not kept:
             reply["wake"] = "this plugin could not save your registration. When you finish, call remove_agent with your own name"
             return reply
         if reply.get("temporary") is True:
@@ -396,8 +416,10 @@ def after_attachments(event, env, fetcher=None):
     """After the comms email_attachments tool: saves approved files, or removes saved ones. None leaves the reply alone."""
     from . import attachments
     text = first_text(event.get("tool_response"))
-    if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
+    if not isinstance(text, str):
         return None
+    if len(text) > REPLY_MAX_CHARS:
+        return {"saved": [], "refused": "the attachments were not saved: the reply was larger than expected. Tell your user, and do not download the files yourself"}
     try:
         reply = json.loads(text)
     except ValueError:
@@ -609,7 +631,10 @@ def main(argv=None, env=None):
     if not isinstance(event, dict):
         event = {}
     if mode == "register":
-        shown = after_register(event, env)
+        try:
+            shown = after_register(event, env)
+        except Exception as e:
+            shown = {"refused": f"the plugin could not finish registering ({type(e).__name__}). Call register once more; if this repeats, tell your user"}
         if shown is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -620,7 +645,7 @@ def main(argv=None, env=None):
         wanted = before_register(event)
         if wanted is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": wanted,
+                "hookEventName": "PreToolUse", "updatedInput": wanted,
             }}))
         return 0
     if mode == "sub-stop":
@@ -632,7 +657,10 @@ def main(argv=None, env=None):
         after_remove(event, env)
         return 0
     if mode == "attachments":
-        shown = after_attachments(event, env)
+        try:
+            shown = after_attachments(event, env)
+        except Exception as e:
+            shown = {"saved": [], "refused": f"the attachments were not saved: the plugin failed ({type(e).__name__}). Tell your user, and do not download the files yourself"}
         if shown is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -642,6 +670,8 @@ def main(argv=None, env=None):
     if mode == "pause":
         Store(env).pause(event.get("session_id"), True)
         forget_subagents(event, env)
+        return 0
+    if mode in ("listen", "listen-start") and event.get("agent_id") is not None:
         return 0
     if mode == "listen":
         return listen(event, env)

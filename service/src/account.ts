@@ -3,6 +3,7 @@ import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
 import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
 import { senderIdentity } from "./email-rules.js";
 import { EmailStore, type Outcome, type RawSettings } from "./email-store";
+import type { SendCap } from "./directory";
 import { newsSince } from "./news";
 import { randomToken } from "./signed";
 import { challenge, deliver } from "./webhook";
@@ -44,6 +45,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
   private store: AccountStore;
   private mail: EmailStore;
   fetcher: Fetcher = (url, init) => fetch(url, init);
+  // Set by tests; in the Worker the breaker is asked through the SENDCAP binding.
+  sendAllowed: (() => Promise<boolean>) | null = null;
 
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, env);
@@ -140,7 +143,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const list = kind === "email_senders" ? "senders" : kind === "email_send_to" ? "send_to" : "attachments_from";
     const checked = this.mail.addToList(mine.address, list, input.entry, true);
     if (refused(checked)) return checked;
-    const payload: EmailListPayload = { address: mine.address, entry: input.entry.trim().toLowerCase(), agent: who.agent, born: mine.born };
+    const payload: EmailListPayload = {
+      address: mine.address, entry: input.entry.trim().toLowerCase(), agent: who.agent, born: mine.born,
+      resulting: (checked.settings[list] ?? []).slice(0, 100),
+    };
     return this.store.addApproval(who.agent, kind as string, payload, hexId());
   }
 
@@ -203,6 +209,15 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return refused(done) ? done : { ...done, ticket };
   }
 
+  // The size an upload ticket expects, so the Worker can refuse anything else before reading it.
+  async emailUploadSize(ticket: string): Promise<number | null> {
+    return this.mail.uploadSize(await sha256(ticket));
+  }
+
+  async emailKnows(to: string): Promise<boolean> {
+    return this.mail.knows(to);
+  }
+
   // The body of PUT /up/<ticket>. true when the file was exactly what was declared.
   async emailUpload(ticket: string, bytes: ArrayBuffer): Promise<boolean> {
     const open = this.mail.openUpload(await sha256(ticket));
@@ -248,6 +263,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
     const mail = done.outside as { from: string; to: string; subject: string; text: string; reserved_at: number; attachments: { id: string; filename: string; content: ArrayBuffer }[] };
     let error: string | null = null;
+    const cap = (this.env as { SENDCAP?: DurableObjectNamespace<SendCap> }).SENDCAP;
+    const allowed = this.sendAllowed
+      ? await this.sendAllowed()
+      : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
+    if (!allowed) return this.mail.finishSend(mail, request, "this service has sent as much outside email as it may today. Try again tomorrow");
     try {
       await sender!.send({
         from: mail.from, to: mail.to, subject: mail.subject, text: mail.text,

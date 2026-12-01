@@ -34,6 +34,7 @@ export const SEND = {
   outsideBytes: 15 * MIB,
   tickets: 10,
   flightBytes: 50 * MIB,
+  accountFlightBytes: 100 * MIB,
   ticketMs: 900_000,
   busyMs: 3_600_000,
   accountPerDay: 200,
@@ -203,11 +204,23 @@ export class EmailStore {
     return parseEmailConfig({ addresses: config }, {}, bots) as { addresses: Record<string, Entry>; warnings: string[] };
   }
 
+  // Every address by the old rules. If the set as a whole is not valid, each address is kept on its own with the
+  // settings that refer to other addresses dropped, so one bad reference cannot switch off the whole account's mail.
   private entries(): Record<string, Entry> {
+    const raw = this.rawSettings();
     try {
-      return this.parse(this.rawSettings()).addresses;
+      return this.parse(raw).addresses;
     } catch {
-      return {};
+      const out: Record<string, Entry> = {};
+      for (const [address, value] of raw) {
+        try {
+          const alone = new Map([[address, { agent: value.agent, settings: { ...value.settings, agents_from: [], attachment_mb: {} } }]]);
+          out[address] = this.parse(alone).addresses[address]!;
+        } catch {
+          continue;
+        }
+      }
+      return out;
     }
   }
 
@@ -346,6 +359,16 @@ export class EmailStore {
     this.sql.exec("DELETE FROM email_hits WHERE address = ?", address);
     this.sql.exec("DELETE FROM sends WHERE address = ?", address);
     this.sql.exec("DELETE FROM addresses WHERE address = ?", address);
+    for (const [other, value] of this.rawSettings()) {
+      const listed = value.settings.agents_from ?? [];
+      const sizes = value.settings.attachment_mb ?? {};
+      if (!listed.includes(address) && !Object.hasOwn(sizes, address)) continue;
+      const { [address]: _gone, ...kept } = sizes;
+      this.sql.exec(
+        "UPDATE addresses SET settings = ? WHERE address = ?",
+        JSON.stringify({ ...value.settings, agents_from: listed.filter((a) => a !== address), attachment_mb: kept }), other,
+      );
+    }
     this.account.dropSystemPosts(posts);
     return [];
   }
@@ -438,7 +461,7 @@ export class EmailStore {
       this.tally(target.address, "refused", "rate");
       return { retry: "rate" };
     }
-    const emailShare = this.count("SELECT COUNT(*) AS n FROM emails");
+    const emailShare = this.count("SELECT COUNT(*) AS n FROM emails e JOIN deliveries d ON d.post = e.post WHERE d.read_at IS NULL");
     const full = this.waiting(target.address) >= MAIL.waiting
       || (!mail.listed && this.waiting(target.address, true) >= MAIL.waitingUnlisted)
       || this.agentWaiting(target.owner.name) >= MAIL.agentWaiting
@@ -556,8 +579,8 @@ export class EmailStore {
     return this.transaction(() => {
       const row = this.rows("DELETE FROM downloads WHERE ticket = ? AND expires > ? RETURNING email, n", hash, this.now())[0];
       if (!row) return null;
-      const mail = this.rows("SELECT meta FROM emails WHERE id = ?", String(row.email))[0];
-      if (!mail) return null;
+      const mail = this.rows("SELECT meta, address FROM emails WHERE id = ?", String(row.email))[0];
+      if (!mail || !this.owner(String(mail.address))) return null;
       const file = (JSON.parse(String(mail.meta)) as Meta).files.find((f) => f.n === Number(row.n));
       if (!file) return null;
       const bytes = this.rows("SELECT bytes FROM blobs WHERE owner = ? AND n = ? ORDER BY piece", String(row.email), file.n).map((r) => r.bytes as ArrayBuffer);
@@ -614,12 +637,26 @@ export class EmailStore {
       const open = this.rows("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM uploads WHERE address = ?", sender.address)[0]!;
       if (Number(open.n) >= SEND.tickets) return { error: `this address already has ${SEND.tickets} attachments waiting. Send or wait 15 minutes` };
       if (Number(open.bytes) + (input.size as number) > SEND.flightBytes) return { error: "too many attachment bytes are waiting for this address. Send or wait 15 minutes" };
+      if (this.count("SELECT COALESCE(SUM(size), 0) AS n FROM uploads") + (input.size as number) > SEND.accountFlightBytes) {
+        return { error: "too many attachment bytes are waiting in this account. Send or wait 15 minutes" };
+      }
       this.sql.exec(
         "INSERT INTO uploads(id, ticket, address, name, size, sha256, state, at) VALUES(?, ?, ?, ?, ?, ?, 'open', ?)",
         id, ticketHash, sender.address, name, input.size as number, input.sha256, this.now(),
       );
       return { attachment: id, expires_in_seconds: SEND.ticketMs / 1000 };
     });
+  }
+
+  // How large the upload for a ticket must be, without using the ticket up. null for a ticket that cannot be used.
+  uploadSize(ticketHash: string): number | null {
+    const row = this.rows("SELECT size FROM uploads WHERE ticket = ? AND state = 'open' AND at > ?", ticketHash, this.now() - SEND.ticketMs)[0];
+    return row ? Number(row.size) : null;
+  }
+
+  // Whether a recipient is an address of this account whose agent still exists.
+  knows(to: string): boolean {
+    return this.resolve(to) !== null;
   }
 
   // Claims an upload ticket for one use and says what must arrive.
@@ -783,7 +820,11 @@ export class EmailStore {
 
   sweep(): void {
     const now = this.now();
-    for (const row of this.rows("SELECT id FROM emails WHERE at < ? OR post NOT IN (SELECT n FROM posts) LIMIT 200", now - MAIL.keepMs)) this.dropEmail(String(row.id));
+    for (let round = 0; round < 10; round++) {
+      const old = this.rows("SELECT id FROM emails WHERE at < ? OR post NOT IN (SELECT n FROM posts) LIMIT 200", now - MAIL.keepMs);
+      for (const row of old) this.dropEmail(String(row.id));
+      if (old.length < 200) break;
+    }
     this.sql.exec("DELETE FROM email_seen WHERE at < ?", now - MAIL.seenKeepMs);
     this.sql.exec("DELETE FROM email_hits WHERE at < ?", now - 3_600_000);
     this.sql.exec("DELETE FROM sends WHERE at < ?", now - 86_400_000);

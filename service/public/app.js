@@ -82,7 +82,7 @@ function renderAgents(agents) {
   $("agents").hidden = agents.length === 0;
   replace($("agents").tBodies[0], agents.map((a) => el("tr", {}, [
     el("td", { class: "name", text: a.name }),
-    el("td", { text: a.kind }),
+    el("td", { text: a.temporary ? `${a.kind}, temporary` : a.kind }),
     el("td", { text: a.project || "" }),
     el("td", { text: a.status || "" }),
     el("td", { text: String(a.unread) }),
