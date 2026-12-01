@@ -66,3 +66,5 @@ ul { margin: 0 0 0.75rem; padding-left: 1.2rem; }
 .doc main { max-width: 42rem; display: block; }
 .doc h2 { margin-top: 1.4rem; }
 .doc a, .hint a { color: var(--accent); }
+
+.saved { position: fixed; right: 16px; bottom: 16px; margin: 0; padding: 6px 12px; border-radius: 6px; background: #1f7a3d; color: #fff; font-size: 14px; }

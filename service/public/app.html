@@ -20,6 +20,8 @@
       <p class="row-actions"><button id="deny-all" type="button" class="danger">Deny all</button></p>
     </section>
 
+    <p id="saved" class="saved" role="status" hidden>Saved</p>
+
     <section class="card">
       <h2>You</h2>
       <p id="user-line" class="big"></p>
@@ -27,13 +29,12 @@
         <button type="button" data-status="available">I am available</button>
         <button type="button" data-status="away">I am away</button>
         <label>Leaving in <input id="leave-minutes" type="number" min="1" max="43200" inputmode="numeric"> min</label>
-        <button type="button" id="leave-set">Set</button>
         <button type="button" id="leave-cancel">Cancel leave time</button>
       </form>
       <form id="user-details" class="stack">
         <label>Reason shown to agents <input id="user-reason" maxlength="60"></label>
         <label>What agents should do while you are away <input id="user-behaviour" maxlength="500"></label>
-        <p><button type="submit">Save</button></p>
+        <p class="hint">Changes are saved when you leave a field or press Enter.</p>
       </form>
     </section>
 

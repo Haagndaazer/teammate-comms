@@ -54,6 +54,18 @@ async function act(path, body, confirmText) {
   }
 }
 
+let savedTimer = null;
+
+// Saves a field the person just changed, and says so briefly.
+async function save(path, body) {
+  const done = await act(path, body);
+  if (!done) return null;
+  $("saved").hidden = false;
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => { $("saved").hidden = true; }, 2000);
+  return done;
+}
+
 function ago(ms) {
   const minutes = Math.max(0, Math.round((Date.now() - ms) / 60000));
   if (minutes < 1) return "just now";
@@ -180,6 +192,16 @@ function renderEmail(email, agents) {
     const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
     const counts = a.counts || {};
     const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
+    const saveLists = async () => {
+      const done = await save("/api/email/settings", { address: a.address, settings: {
+        senders: lines(senders.box.value), attachments_from: lines(trusted.box.value), send_to: lines(sendTo.box.value),
+        agents_from: lines(agentsFrom.box.value), send_per_day: Number(perDay.value) || a.sends_per_day,
+        attachment_mb: Object.fromEntries(Object.entries(a.attachment_mb || {}).filter(([who]) =>
+          [...lines(senders.box.value), ...lines(trusted.box.value), ...lines(agentsFrom.box.value)].includes(who))),
+      } });
+      if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
+    };
+    for (const field of [senders.box, trusted.box, sendTo.box, agentsFrom.box, perDay]) field.addEventListener("change", saveLists);
     return el("div", { class: "item" }, [
       el("div", {}, [
         el("strong", { text: a.address }),
@@ -187,15 +209,6 @@ function renderEmail(email, agents) {
         el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node, agentsFrom.node, el("label", {}, [document.createTextNode("Emails it may send a day"), perDay])]),
       ]),
       el("div", { class: "row-actions" }, [
-        el("button", { type: "button", text: "Save lists", on: { click: async () => {
-          const done = await act("/api/email/settings", { address: a.address, settings: {
-            senders: lines(senders.box.value), attachments_from: lines(trusted.box.value), send_to: lines(sendTo.box.value),
-            agents_from: lines(agentsFrom.box.value), send_per_day: Number(perDay.value) || a.sends_per_day,
-            attachment_mb: Object.fromEntries(Object.entries(a.attachment_mb || {}).filter(([who]) =>
-              [...lines(senders.box.value), ...lines(trusted.box.value), ...lines(agentsFrom.box.value)].includes(who))),
-          } });
-          if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
-        } } }),
         el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: a.address }, `Delete ${a.address}, its waiting mail and held files? This cannot be undone.`) } }),
       ]),
     ]);
@@ -264,16 +277,16 @@ $("user-form").addEventListener("click", (event) => {
   const status = event.target.dataset && event.target.dataset.status;
   if (status) act("/api/user", { status, reason: status === "away" ? $("user-reason").value : undefined });
 });
-$("leave-set").addEventListener("click", () => {
+$("leave-minutes").addEventListener("change", () => {
+  if ($("leave-minutes").value === "") return;
   const minutes = Number($("leave-minutes").value);
-  if (Number.isInteger(minutes) && minutes > 0) act("/api/user", { in_minutes: minutes, reason: $("user-reason").value || undefined });
+  if (Number.isInteger(minutes) && minutes > 0) save("/api/user", { in_minutes: minutes, reason: $("user-reason").value || undefined });
   else banner("Enter a whole number of minutes.");
 });
+$("user-form").addEventListener("submit", (event) => event.preventDefault());
 $("leave-cancel").addEventListener("click", () => act("/api/user", { leave_at: "" }));
-$("user-details").addEventListener("submit", (event) => {
-  event.preventDefault();
-  act("/api/user", { reason: $("user-reason").value, away_behaviour: $("user-behaviour").value });
-});
+$("user-details").addEventListener("submit", (event) => event.preventDefault());
+$("user-details").addEventListener("change", () => save("/api/user", { reason: $("user-reason").value, away_behaviour: $("user-behaviour").value }));
 $("project-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const done = await act("/api/projects/set", { name: $("project-name").value, summary: $("project-summary").value });
