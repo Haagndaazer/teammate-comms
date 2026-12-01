@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Approve · Teammate Comms</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/approve.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <p class="mark">Teammate Comms</p>
+    <p class="who"><span id="account"></span> <button id="sign-out" type="button">Sign out</button></p>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+  <main>
+    <section id="approval" class="card attention" hidden>
+      <h2>An agent is asking for your approval</h2>
+      <p id="sentence" class="big"></p>
+      <dl id="details"></dl>
+      <p id="consequence" class="hint"></p>
+      <p id="expires" class="hint"></p>
+      <p class="row-actions">
+        <button id="approve" type="button" class="primary">Approve</button>
+        <button id="deny" type="button" class="danger">Deny</button>
+      </p>
+    </section>
+    <section id="done" class="card" hidden>
+      <h2 id="done-title"></h2>
+      <p id="done-text"></p>
+      <p><a class="button" href="/app">Open the dashboard</a></p>
+    </section>
+  </main>
+</body>
+</html>

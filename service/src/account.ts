@@ -6,6 +6,7 @@ export const LINK = {
   sockets: 50,
   socketsPerAgent: 3,
   sweepEveryMs: 86_400_000,
+  retryMs: 60_000,
   agentHeader: "x-link-agent",
   instanceHeader: "x-link-instance",
 } as const;
@@ -265,9 +266,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
   // Each job runs inside its own error handling, and the alarm is always set again.
   async alarm(): Promise<void> {
     const now = Date.now();
+    let failed = false;
     try {
       for (const name of this.store.userTick()) this.tell(name);
     } catch (e) {
+      failed = true;
       console.error("status notice failed", e instanceof Error ? e.name : "error");
     }
     try {
@@ -277,9 +280,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
         this.store.setSweepAt(this.store.empty() ? 0 : now + (more ? 1_000 : LINK.sweepEveryMs));
       }
     } catch (e) {
+      failed = true;
       console.error("sweep failed", e instanceof Error ? e.name : "error");
     } finally {
-      await this.arm();
+      if (failed) await this.ctx.storage.setAlarm(Date.now() + LINK.retryMs);
+      else await this.arm();
     }
   }
 }

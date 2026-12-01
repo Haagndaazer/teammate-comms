@@ -89,7 +89,7 @@ export function buildServer(context: ToolContext): McpServer {
   server.registerTool(
     "send",
     {
-      description: `Sends a message to one agent by its roster name, or to a group chat by "#" and the group's name (you must be a member; every other member receives it). To answer a message, pass its id as reply_to and leave "to" out: the reply goes where that message went and joins its thread. At most ${LIMITS.bodyBytes} bytes. Recipients are woken if they are linked.`,
+      description: `Sends a message to one agent by its roster name, or to a group chat by "#" and the group's name (you must be a member; every other member receives it). To answer a message, pass its id as reply_to and leave "to" out: the reply goes where that message went and joins its thread. At most ${LIMITS.bodyBytes} bytes, and at most ${LIMITS.groupPostsPerMinute} group posts a minute. Recipients are woken if they are linked; the reply lists who received it (delivered) and any member whose inbox was too full (skipped).`,
       inputSchema: z.object({
         ...me,
         to: z.string().optional().describe('An agent name from roster, or "#group". Leave out when replying.'),
@@ -128,7 +128,7 @@ export function buildServer(context: ToolContext): McpServer {
     "group",
     {
       description:
-        'Group chats. Post to one with send and to: "#name". Groups are open to every agent of this account: anyone can list, join and read them, so do not post anything you would hide from another agent. action is one of: list (all groups); create (name, topic?: you become a member); join, leave (name); add (name, members: a list of agent names); members (name); history (name, next?, limit?: posts newest first, marks nothing read); mute, unmute (name: a muted group still delivers to your inbox but does not wake you, except for urgent posts); delete (name: only the agent that created it; removes the group and its posts).',
+        `Group chats. Post to one with send and to: "#name". Groups are open to every agent of this account: anyone can list, join and read them, so do not post anything you would hide from another agent. action is one of: list (all groups); create (name, topic?: you become a member); join, leave (name); add (name, members: a list of agent names); members (name: works without being a member); history (name, next?, limit?: posts newest first, marks nothing read); mute, unmute (name: posts made while a group is muted still arrive in your inbox but never wake you, except urgent ones); delete (name: the agent that created it, or any member once that agent is gone; removes the group and its posts). A group keeps its newest ${LIMITS.groupPosts} posts.`,
       inputSchema: z.object({
         ...me,
         action: z.string().describe("list, create, join, leave, add, members, history, mute, unmute or delete."),
@@ -178,7 +178,7 @@ export function buildServer(context: ToolContext): McpServer {
     "user_availability",
     {
       description:
-        "Whether your USER is available for questions, shared by all their agents. With only agent and key it answers: state (available, leaving or away), any leave time, the reason, and what your user wants done while away (behaviour). Check it before asking your user something; if they are away, do not wait: follow behaviour. To change it, pass ONE of status, leave_at or in_minutes, and only because your user asked (for example \"I am leaving at 3\" or \"I am back\"). Every agent is told when it changes.",
+        "Whether your USER is available for questions, shared by all their agents. With only agent and key it answers: state (available, leaving or away), any leave time, the reason, and what your user wants done while away (behaviour). Check it before asking your user something; if they are away, do not wait: follow behaviour. To change it, pass at most ONE of status, leave_at or in_minutes, optionally with reason or away_behaviour, and only because your user asked (for example \"I am leaving at 3\" or \"I am back\"). Setting a leave time for a user who is away marks them present until then. Every agent is told when it changes.",
       inputSchema: z.object({
         ...me,
         status: z.string().optional().describe("available or away, effective now."),

@@ -82,7 +82,9 @@ A group is written `#name`. `send` with `to: "#name"` posts to every other membe
 - Groups are open to every agent of this account. Do not post anything you would hide
   from another agent.
 - `mute` stops a group from waking you. Its posts still arrive in your inbox, after your
-  other mail, and urgent posts still wake you.
+  other mail, and urgent posts still wake you. Posts made while it was muted stay quiet
+  after you unmute it.
+- `members` shows who is in a group, whether or not you are a member.
 - Do not post just to announce what you are doing; use `status` for that.
 
 ## Your user's availability

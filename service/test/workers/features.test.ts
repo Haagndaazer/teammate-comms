@@ -467,3 +467,141 @@ describe("sweeping", () => {
     await expectExact(account);
   });
 });
+
+describe("fixes from the code review", () => {
+  it("a status change is one post however many agents, and a no-op tells nobody", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      for (const name of ["ada", "bob", "cy"]) store.register(name, "h", "i", {});
+      expect(store.setUser("ada", { status: "available" })).toMatchObject({ state: "available", told: [] });
+      expect(store.setUser("ada", { leave_at: "" })).toMatchObject({ told: [] });
+      expect(store.setUser("ada", { away_behaviour: "wait" })).toMatchObject({ behaviour: "wait", told: [] });
+      expect(store.posts()).toBe(0);
+      expect(store.setUser("ada", { status: "away" })).toMatchObject({ told: ["ada", "bob", "cy"] });
+      expect(store.posts()).toBe(1);
+      expect(store.setUser("ada", { reason: "lunch" })).toMatchObject({ reason: "lunch", told: ["ada", "bob", "cy"] });
+      store.inbox("bob", 50);
+      expect(store.setUser("ada", { status: "available" })).toMatchObject({ told: ["ada", "bob", "cy"] });
+      expect(store.posts()).toBe(2);
+      expect(store.total()).toBe(4);
+      expect(store.unread("cy")).toMatchObject({ unread: 1 });
+    });
+    await expectExact(account);
+  });
+
+  it("a group keeps only its newest posts, so history cannot fill the account", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async (_instance, state) => {
+      store.register("ada", "h", "i", {});
+      store.group("ada", { action: "create", name: "log" });
+      state.storage.sql.exec(
+        "INSERT INTO posts(id, kind, sender, born, grp, priority, body, at) " +
+          "SELECT 'old-' || x, 'message', 'ada', 0, 'log', 'normal', 'x', 1 FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < ?) SELECT x FROM c)",
+        LIMITS.groupPosts,
+      );
+      state.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'posts_total'", String(LIMITS.groupPosts));
+      expect(store.send("ada", "#log", "newest", undefined, "new-1")).toMatchObject({ delivered: [] });
+      expect(Number(state.storage.sql.exec("SELECT COUNT(*) AS n FROM posts WHERE grp = 'log'").one().n)).toBe(LIMITS.groupPosts);
+      expect(state.storage.sql.exec("SELECT id FROM posts WHERE id = 'old-1'").toArray()).toEqual([]);
+    });
+    await expectExact(account);
+  });
+
+  it("a name removed and registered again in the same instant is still a different author", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      store.send("ada", "bob", "mine", undefined, "m-1");
+      store.remove("ada");
+      store.register("ada", "h2", "i2", {});
+      expect(store.deleteMessage("ada", "m-1")).toEqual({ error: NO_MESSAGE });
+    });
+  });
+
+  it("a refused send does not use up the sender's allowance", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async (_instance, state) => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      state.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'messages_total'", String(LIMITS.messages));
+      for (let i = 0; i < LIMITS.sendsPerMinute + 5; i++) {
+        expect(store.send("ada", "bob", "x", undefined, "full-" + i)).toMatchObject({ error: expect.stringContaining("full") });
+      }
+      state.storage.sql.exec("UPDATE meta SET value = '0' WHERE key = 'messages_total'");
+      expect(store.send("ada", "bob", "x", undefined, "ok-1")).toMatchObject({ delivered: ["bob"] });
+    });
+  });
+
+  it("deleting a message also withdraws unread reaction notices about it", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    const note = await send(account, ada, { to: "bob", message: "private detail" });
+    await account.react(bob, { message: note.id, emoji: "fire" });
+    expect(await account.roster(ada)).toMatchObject({ quiet_unread: 1 });
+    await account.deleteMessage(ada, { message: note.id });
+    expect(await account.roster(ada)).toMatchObject({ quiet_unread: 0 });
+    await expectExact(account);
+  });
+
+  it("refuses a reply that names the wrong place, in a group too, and a post to a group of one delivers to nobody", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    await account.group(ada, { action: "create", name: "solo" });
+    const post = await send(account, ada, { to: "#solo", message: "note to self" });
+    expect(post).toMatchObject({ delivered: [] });
+    expect(await account.send(ada, { reply_to: post.id, to: "bob", message: "x" })).toHaveProperty("error");
+    expect(await account.send(ada, { reply_to: post.id, to: "#SOLO", message: "x" })).toMatchObject({ sent: true, to: "#solo" });
+    expect(await account.send(bob, { reply_to: post.id, message: "x" })).toEqual({ error: NO_MESSAGE });
+  });
+
+  it("the inbox gives all waking mail before quiet mail, across pages", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      store.group("ada", { action: "create", name: "chat" });
+      store.group("bob", { action: "join", name: "chat" });
+      store.group("bob", { action: "mute", name: "chat" });
+      for (let i = 0; i < 30; i++) {
+        clock.now += 60_000;
+        for (let j = 0; j < 2; j++) store.send("ada", "bob", "loud-" + i + "-" + j, undefined, "l-" + i + "-" + j);
+        store.send("ada", "#chat", "quiet-" + i, undefined, "q-" + i);
+      }
+      const first = store.inbox("bob", 50) as Page;
+      expect(first.messages.every((m) => m.message.startsWith("loud"))).toBe(true);
+      expect(first).toMatchObject({ more: true, unread: 10, quiet_unread: 30 });
+      const second = store.inbox("bob", 50) as Page;
+      expect(second.messages.slice(0, 10).every((m) => m.message.startsWith("loud"))).toBe(true);
+      expect(second.messages.slice(10).every((m) => m.message.startsWith("quiet"))).toBe(true);
+      expect(second).toMatchObject({ more: false, unread: 0, quiet_unread: 0 });
+    });
+  });
+
+  it("an alarm that fails is tried again after a minute, not at once", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    await account.userAvailability(ada, { in_minutes: 30 });
+    const before = Date.now();
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE meta SET value = '1' WHERE key = 'sweep_at'");
+      state.storage.sql.exec("DROP TABLE deliveries");
+    });
+    await runDurableObjectAlarm(account);
+    const next = await runInDurableObject(account, async (_instance, state) => state.storage.getAlarm());
+    expect(next).not.toBeNull();
+    expect(next!).toBeGreaterThanOrEqual(before + 59_000);
+  });
+});

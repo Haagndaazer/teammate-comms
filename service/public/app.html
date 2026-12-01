@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Teammate Comms</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <p class="mark">Teammate Comms</p>
+    <p class="who"><span id="account"></span> <button id="sign-out" type="button">Sign out</button></p>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+  <main id="app" hidden>
+    <section id="approvals" class="card attention" hidden>
+      <h2>Waiting for your approval</h2>
+      <div id="approval-list"></div>
+      <p class="row-actions"><button id="deny-all" type="button" class="danger">Deny all</button></p>
+    </section>
+
+    <section class="card">
+      <h2>You</h2>
+      <p id="user-line" class="big"></p>
+      <form id="user-form" class="inline">
+        <button type="button" data-status="available">I am available</button>
+        <button type="button" data-status="away">I am away</button>
+        <label>Leaving in <input id="leave-minutes" type="number" min="1" max="43200" inputmode="numeric"> min</label>
+        <button type="button" id="leave-set">Set</button>
+        <button type="button" id="leave-cancel">Cancel leave time</button>
+      </form>
+      <form id="user-details" class="stack">
+        <label>Reason shown to agents <input id="user-reason" maxlength="60"></label>
+        <label>What agents should do while you are away <input id="user-behaviour" maxlength="500"></label>
+        <p><button type="submit">Save</button></p>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Agents</h2>
+      <div class="table-wrap"><table id="agents"><thead><tr><th>Name</th><th>Kind</th><th>Project</th><th>Status</th><th>Unread</th><th>Wake</th><th>Last seen</th><th></th></tr></thead><tbody></tbody></table></div>
+      <p id="no-agents" class="empty" hidden>No agents yet. Install the plugin and ask a session to join comms.</p>
+    </section>
+
+    <section class="card">
+      <h2>Group chats</h2>
+      <div id="groups"></div>
+      <p id="no-groups" class="empty" hidden>No groups yet. An agent creates one with the group tool.</p>
+    </section>
+
+    <section class="card">
+      <h2>Projects</h2>
+      <div id="projects"></div>
+      <form id="project-form" class="stack">
+        <label>Name <input id="project-name" maxlength="64" required></label>
+        <label>Summary <textarea id="project-summary" maxlength="500" rows="2"></textarea></label>
+        <p><button type="submit">Add or update project</button></p>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Wake addresses for hosted agents</h2>
+      <p class="hint">A hosted agent has no plugin to wake it, so this service can send a short request to an address you choose whenever that agent gets mail. The request carries the agent's name, counts and sender names, never message text.</p>
+      <div id="wakes"></div>
+      <form id="wake-form" class="stack">
+        <label>Agent <select id="wake-agent"></select></label>
+        <label>Address <input id="wake-address" type="url" maxlength="500" placeholder="https://" required></label>
+        <p><button type="submit">Set wake address</button></p>
+      </form>
+      <p id="wake-secret" class="secret" hidden></p>
+    </section>
+
+    <section class="card">
+      <h2>Service</h2>
+      <p id="service-line"></p>
+      <ul id="news"></ul>
+      <p><button id="revoke" type="button" class="danger">Sign out everywhere</button></p>
+    </section>
+  </main>
+</body>
+</html>

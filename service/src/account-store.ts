@@ -14,6 +14,7 @@ export const LIMITS = {
   topicChars: 200,
   groups: 50,
   groupMembers: 50,
+  groupPosts: 2_000,
   projects: 100,
   projectNameChars: 64,
   projectSummaryChars: 500,
@@ -123,9 +124,9 @@ const MIGRATIONS: string[][] = [
       priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)`,
     `CREATE TABLE deliveries(
       seq INTEGER PRIMARY KEY AUTOINCREMENT, post INTEGER NOT NULL, recipient TEXT NOT NULL COLLATE NOCASE,
-      quiet INTEGER NOT NULL DEFAULT 0, read_at INTEGER)`,
+      quiet INTEGER NOT NULL DEFAULT 0, urgent INTEGER NOT NULL DEFAULT 0, read_at INTEGER)`,
     `INSERT INTO posts(n, id, kind, sender, priority, body, at) SELECT seq, id, 'message', sender, priority, body, at FROM messages`,
-    `INSERT INTO deliveries(seq, post, recipient, read_at) SELECT seq, seq, recipient, read_at FROM messages`,
+    `INSERT INTO deliveries(seq, post, recipient, urgent, read_at) SELECT seq, seq, recipient, priority = 'urgent', read_at FROM messages`,
     `INSERT INTO posts(id, kind, sender, priority, body, at) SELECT 'migration-mark', 'mark', 'system', 'normal', '', 0
       WHERE (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'messages') > 0`,
     `UPDATE posts SET n = (SELECT seq FROM sqlite_sequence WHERE name = 'messages') + 1 WHERE id = 'migration-mark'`,
@@ -141,6 +142,8 @@ const MIGRATIONS: string[][] = [
     `CREATE INDEX posts_at ON posts(at)`,
     `CREATE INDEX posts_group ON posts(grp, n) WHERE grp IS NOT NULL`,
     `CREATE INDEX posts_thread ON posts(thread, n) WHERE thread IS NOT NULL`,
+    `CREATE INDEX posts_other ON posts(kind, n) WHERE kind != 'message'`,
+    `CREATE INDEX posts_ref ON posts(ref) WHERE ref IS NOT NULL`,
     `CREATE TABLE groups(
       name TEXT PRIMARY KEY COLLATE NOCASE, creator TEXT, born INTEGER NOT NULL DEFAULT 0, topic TEXT, created INTEGER NOT NULL)`,
     `CREATE TABLE members(
@@ -242,6 +245,13 @@ export class AccountStore {
     return at;
   }
 
+  // A number no other registration in this account has had, so a name registered again is a different author.
+  private nextBorn(): number {
+    const born = Math.max(this.now(), this.meta("last_born") + 1);
+    this.setMeta("last_born", born);
+    return born;
+  }
+
   private agent(name: unknown): { name: string; born: number; kind: string } | null {
     if (typeof name !== "string" || name.length > 32) return null;
     const row = this.rows("SELECT name, created, kind FROM agents WHERE name = ?", name)[0];
@@ -287,7 +297,7 @@ export class AccountStore {
       }
       this.sql.exec(
         "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, now, now, version,
+        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version,
       );
       return { agent: name, replaced: false, news_from: null };
     });
@@ -349,8 +359,8 @@ export class AccountStore {
   // What should wake the agent: unread deliveries that are not quiet.
   unread(agent: string): Unread {
     const row = this.rows(
-      `SELECT COUNT(*) AS n, COALESCE(MAX(d.seq), 0) AS latest, COALESCE(MAX(p.priority = 'urgent'), 0) AS urgent
-        FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = ? AND d.read_at IS NULL AND d.quiet = 0`,
+      `SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS latest, COALESCE(MAX(urgent), 0) AS urgent
+        FROM deliveries WHERE recipient = ? AND read_at IS NULL AND quiet = 0`,
       agent,
     )[0]!;
     const from = Number(row.n) === 0 ? [] : this.rows(
@@ -403,9 +413,27 @@ export class AccountStore {
     return Number(row.n);
   }
 
-  private deliver(post: number, recipient: string, quiet: boolean): void {
-    this.sql.exec("INSERT INTO deliveries(post, recipient, quiet) VALUES(?, ?, ?)", post, recipient, quiet ? 1 : 0);
+  private deliver(post: number, recipient: string, quiet: boolean, urgent = false): void {
+    this.sql.exec("INSERT INTO deliveries(post, recipient, quiet, urgent) VALUES(?, ?, ?, ?)", post, recipient, quiet ? 1 : 0, urgent ? 1 : 0);
     this.bump("messages_total", 1);
+  }
+
+  // Removes posts with everything that hangs on them. At most 50 at a time.
+  private dropPosts(ns: number[]): void {
+    if (!ns.length) return;
+    const marks = ns.map(() => "?").join(",");
+    const deliveries = this.rows(`DELETE FROM deliveries WHERE post IN (${marks}) RETURNING seq`, ...ns).length;
+    this.sql.exec(`DELETE FROM reactions WHERE post IN (${marks})`, ...ns);
+    const posts = this.rows(`DELETE FROM posts WHERE n IN (${marks}) RETURNING n`, ...ns).length;
+    this.bump("messages_total", -deliveries);
+    this.bump("posts_total", -posts);
+  }
+
+  // A group keeps its newest posts; the oldest make room.
+  private trimGroup(group: string): void {
+    const over = this.count("SELECT COUNT(*) AS n FROM posts WHERE grp = ?", group) - LIMITS.groupPosts + 1;
+    if (over <= 0) return;
+    this.dropPosts(this.rows("SELECT n FROM posts WHERE grp = ? ORDER BY n LIMIT ?", group, Math.min(over, 50)).map((r) => Number(r.n)));
   }
 
   send(
@@ -459,6 +487,7 @@ export class AccountStore {
           "SELECT m.agent, m.muted FROM members m JOIN agents a ON a.name = m.agent WHERE m.grp = ? AND m.agent != ? ORDER BY m.agent",
           group, who.name,
         );
+        this.trimGroup(group);
         if (this.posts() >= LIMITS.posts || this.total() + others.length > LIMITS.messages) {
           return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
         }
@@ -472,7 +501,7 @@ export class AccountStore {
           const name = String(m.agent);
           if (this.unreadAll(name) >= LIMITS.unreadPerAgent) skipped.push(name);
           else {
-            this.deliver(n, name, Number(m.muted) === 1 && level !== "urgent");
+            this.deliver(n, name, Number(m.muted) === 1 && level !== "urgent", level === "urgent");
             delivered.push(name);
           }
         }
@@ -481,17 +510,17 @@ export class AccountStore {
 
       const recipient = this.agent(target);
       if (!recipient) return { error: NO_RECIPIENT };
-      if (!this.rate(who.name, minute, LIMITS.sendsPerMinute)) {
-        return { error: `too many messages: at most ${LIMITS.sendsPerMinute} a minute. Nothing was sent; wait a minute` };
-      }
       if (this.unread(recipient.name).unread >= LIMITS.unreadPerAgent) {
         return { error: `${recipient.name} has ${LIMITS.unreadPerAgent} unread messages and cannot take more until it reads its inbox. Nothing was sent` };
       }
       if (this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) {
         return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
       }
+      if (!this.rate(who.name, minute, LIMITS.sendsPerMinute)) {
+        return { error: `too many messages: at most ${LIMITS.sendsPerMinute} a minute. Nothing was sent; wait a minute` };
+      }
       const n = this.insertPost({ id, kind: "message", sender: who.name, born: who.born, thread, replyTo: parent, priority: level as string, body });
-      this.deliver(n, recipient.name, false);
+      this.deliver(n, recipient.name, false, level === "urgent");
       return { id, to: recipient.name, ...(thread ? { thread } : {}), delivered: [recipient.name] };
     });
   }
@@ -574,10 +603,17 @@ export class AccountStore {
     const anchor = this.visible(who, message, false);
     if (!anchor) return { error: NO_MESSAGE };
     const root = text(anchor.thread) ?? String(anchor.id);
-    const rows = this.rows(
-      "SELECT * FROM posts WHERE kind = 'message' AND (thread = ? OR id = ?) AND n < ? ORDER BY n DESC LIMIT ?",
-      root, root, before, size + 1,
-    ).filter((r) => this.sees(who, r));
+    const rows: Row[] = [];
+    let from = before;
+    for (;;) {
+      const batch = this.rows(
+        "SELECT * FROM posts WHERE kind = 'message' AND (thread = ? OR id = ?) AND n < ? ORDER BY n DESC LIMIT ?",
+        root, root, from, size + 1,
+      );
+      for (const r of batch) if (rows.length <= size && this.sees(who, r)) rows.push(r);
+      if (batch.length <= size || rows.length > size) break;
+      from = Number(batch[batch.length - 1]!.n);
+    }
     const shown = rows.slice(0, size);
     return {
       thread: root,
@@ -756,6 +792,14 @@ export class AccountStore {
       this.bump("messages_total", -affected.length);
       this.sql.exec("DELETE FROM reactions WHERE post = ?", n);
       this.sql.exec("UPDATE posts SET deleted = 1, body = '' WHERE n = ?", n);
+      const notes = this.rows("SELECT n FROM posts WHERE ref = ? AND kind = 'reaction'", String(post.id)).map((r) => Number(r.n));
+      for (let i = 0; i < notes.length; i += 50) {
+        const part = notes.slice(i, i + 50);
+        const marks = part.map(() => "?").join(",");
+        const gone = this.rows(`DELETE FROM deliveries WHERE read_at IS NULL AND post IN (${marks}) RETURNING seq`, ...part).length;
+        this.bump("messages_total", -gone);
+        this.sql.exec(`UPDATE posts SET body = '' WHERE n IN (${marks})`, ...part);
+      }
       return { deleted: true as const, message: String(post.id), affected: [...new Set(affected)] };
     });
   }
@@ -810,17 +854,22 @@ export class AccountStore {
     };
   }
 
+  // One post, one delivery per agent. An agent's earlier unread status notice is replaced, and notices nobody holds are dropped.
   private notice(body: string): string[] {
+    const old = this.rows(
+      `DELETE FROM deliveries WHERE read_at IS NULL AND post IN (SELECT n FROM posts WHERE kind = 'notice') RETURNING seq`,
+    ).length;
+    this.bump("messages_total", -old);
+    const stale = this.rows(
+      "DELETE FROM posts WHERE kind = 'notice' AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.post = posts.n) RETURNING n",
+    ).length;
+    this.bump("posts_total", -stale);
+    const names = this.names();
+    if (!names.length || this.posts() >= LIMITS.posts) return [];
+    const n = this.insertPost({ id: crypto.randomUUID(), kind: "notice", sender: STATUS_SENDER, born: 0, priority: "normal", body });
     const told: string[] = [];
-    for (const name of this.names()) {
-      const old = this.rows(
-        `DELETE FROM deliveries WHERE recipient = ? AND read_at IS NULL
-          AND post IN (SELECT n FROM posts WHERE kind = 'notice' AND sender = ?) RETURNING seq`,
-        name, STATUS_SENDER,
-      ).length;
-      this.bump("messages_total", -old);
-      if (this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) continue;
-      const n = this.insertPost({ id: crypto.randomUUID(), kind: "notice", sender: STATUS_SENDER, born: 0, priority: "normal", body });
+    for (const name of names) {
+      if (this.total() >= LIMITS.messages) break;
       this.deliver(n, name, false);
       told.push(name);
     }
@@ -881,15 +930,22 @@ export class AccountStore {
       } else if (reason !== undefined) {
         s.reason = reason;
       }
-      if (!this.rate("u|account", Math.floor(now / 3_600_000), LIMITS.statusChangesPerHour)) {
+      const before = this.user();
+      const previous = this.stored();
+      const quietChange = s.away === previous.away && s.leave_at === previous.leave_at;
+      const visible = !quietChange || (before.state !== "available" && (s.reason !== previous.reason || s.behaviour !== previous.behaviour));
+      if (quietChange && s.reason === previous.reason && s.behaviour === previous.behaviour) return { ...before, told: [] };
+      if (visible && !this.rate("u|account", Math.floor(now / 3_600_000), LIMITS.statusChangesPerHour)) {
         return { error: `the user's status changed ${LIMITS.statusChangesPerHour} times this hour already. Try again later` };
       }
       s.set_by = who.name;
-      s.heads_up_sent = s.leave_at !== null && s.leave_at - now <= LIMITS.headsUpMs;
-      s.left_sent = false;
+      if (!quietChange) {
+        s.heads_up_sent = s.leave_at !== null && s.leave_at - now <= LIMITS.headsUpMs;
+        s.left_sent = false;
+      }
       this.setMeta("user", JSON.stringify(s));
       const state = this.user();
-      const told = this.notice(`${this.describe(state)} (set by ${who.name})`);
+      const told = visible ? this.notice(`${this.describe(state)} (set by ${who.name})`) : [];
       return { ...state, told };
     });
   }
@@ -979,7 +1035,6 @@ export class AccountStore {
             AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.post = p.n) LIMIT ?) RETURNING n`,
         now - LIMITS.readKeepMs, now - LIMITS.unreadKeepMs, LIMITS.sweepBatch,
       ).length;
-      this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
       this.sql.exec("DELETE FROM rates WHERE (agent NOT LIKE 'u|%' AND minute < ?) OR (agent LIKE 'u|%' AND minute < ?)",
         Math.floor(now / 60_000) - 5, Math.floor(now / 3_600_000) - 2);
       const more = read >= LIMITS.sweepBatch || old >= LIMITS.sweepBatch || posts >= LIMITS.sweepBatch;
@@ -987,6 +1042,7 @@ export class AccountStore {
         this.bump("messages_total", -(read + old));
         this.bump("posts_total", -posts);
       } else {
+        this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
         this.setMeta("messages_total", this.count("SELECT COUNT(*) AS n FROM deliveries"));
         this.setMeta("posts_total", this.count("SELECT COUNT(*) AS n FROM posts"));
       }
