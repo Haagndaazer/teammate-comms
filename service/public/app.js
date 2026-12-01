@@ -192,16 +192,14 @@ function renderEmail(email, agents) {
     const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
     const counts = a.counts || {};
     const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
-    const saveLists = async () => {
-      const done = await save("/api/email/settings", { address: a.address, settings: {
-        senders: lines(senders.box.value), attachments_from: lines(trusted.box.value), send_to: lines(sendTo.box.value),
-        agents_from: lines(agentsFrom.box.value), send_per_day: Number(perDay.value) || a.sends_per_day,
-        attachment_mb: Object.fromEntries(Object.entries(a.attachment_mb || {}).filter(([who]) =>
-          [...lines(senders.box.value), ...lines(trusted.box.value), ...lines(agentsFrom.box.value)].includes(who))),
-      } });
-      if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
-    };
-    for (const field of [senders.box, trusted.box, sendTo.box, agentsFrom.box, perDay]) field.addEventListener("change", saveLists);
+    const fields = [["senders", senders.box], ["attachments_from", trusted.box], ["send_to", sendTo.box], ["agents_from", agentsFrom.box]];
+    for (const [name, box] of fields) {
+      box.addEventListener("change", async () => {
+        const done = await save("/api/email/settings", { address: a.address, settings: { [name]: lines(box.value) } });
+        if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
+      });
+    }
+    perDay.addEventListener("change", () => save("/api/email/settings", { address: a.address, settings: { send_per_day: Number(perDay.value) || a.sends_per_day } }));
     return el("div", { class: "item" }, [
       el("div", {}, [
         el("strong", { text: a.address }),
@@ -234,24 +232,39 @@ function renderSignIns(signins) {
   ])));
 }
 
+let approvalsShown = "";
+
 function renderApprovals(approvals) {
   $("approvals").hidden = approvals.length === 0;
+  const expiry = (a) => `Asked by ${a.requested_by}. Expires in ${Math.max(0, Math.ceil((a.expires - Date.now()) / 60000))} min.`;
+  const shown = approvals.map((a) => a.id).join(",");
+  if (shown === approvalsShown) {
+    for (const a of approvals) {
+      const line = document.getElementById(`expires-${a.id}`);
+      if (line) line.textContent = expiry(a);
+    }
+    return;
+  }
+  approvalsShown = shown;
+  setTimeout(() => {
+    for (const button of $("approval-list").querySelectorAll("button")) button.disabled = false;
+  }, 700);
   replace($("approval-list"), approvals.map((a) => el("div", { class: "item" }, [
     el("div", {}, [
       el("strong", { text: a.sentence }),
-      el("small", { text: `Asked by ${a.requested_by}. Expires in ${Math.max(0, Math.ceil((a.expires - Date.now()) / 60000))} min.` }),
+      el("small", { id: `expires-${a.id}`, text: expiry(a) }),
       ...(a.details || []).map((d) => el("small", { class: d.strong ? "strong" : "", text: ` ${d.label}: ${d.value}.` })),
       el("small", { text: ` ${a.consequence || ""}` }),
     ]),
     el("div", { class: "row-actions" }, [
-      el("button", { type: "button", class: "primary", text: "Approve", on: { click: async () => {
+      el("button", { type: "button", class: "primary", text: "Approve", disabled: "", on: { click: async () => {
         const done = await act("/api/approvals/decide", { id: a.id, approve: true });
         if (done && done.secret) {
           $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret} . Not verified yet: put this secret in your receiver, then press "Send test".`;
           $("wake-secret").hidden = false;
         }
       } } }),
-      el("button", { type: "button", class: "danger", text: "Deny", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
+      el("button", { type: "button", class: "danger", text: "Deny", disabled: "", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
     ]),
   ])));
 }

@@ -454,3 +454,24 @@ describe("fixes from the code review of email", () => {
     expect(JSON.stringify(view.details)).toContain("old@example.com, new@example.com");
   });
 });
+
+describe("settings saved one field at a time", () => {
+  it("keeps the other lists, and mail between agents does not use up the outside allowance", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: ["pat@example.com"] } });
+    await dash(account, "email/settings", { address: addresses.ada, settings: { senders: ["pat@example.com"], attachment_mb: { "pat@example.com": 5 } } });
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_per_day: 3 } });
+    const mine = ((await account.emailAddresses(keys.ada!)) as unknown as { addresses: Record<string, unknown>[] }).addresses[0]!;
+    expect(mine).toMatchObject({ senders: ["pat@example.com"], can_send_to: ["pat@example.com"], sends_per_day: 3, attachment_mb: { "pat@example.com": 5 } });
+    await dash(account, "email/settings", { address: addresses.ada, settings: { senders: [] } });
+    const after = ((await account.emailAddresses(keys.ada!)) as unknown as { addresses: Record<string, unknown>[] }).addresses[0]!;
+    expect(after).toMatchObject({ senders: [], can_send_to: ["pat@example.com"], attachment_mb: {} });
+
+    await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Hi", body: "x" });
+    await runInDurableObject(account, async (_instance, state) => {
+      const one = (q: string) => Number(state.storage.sql.exec(q).one().n);
+      expect(one("SELECT COUNT(*) AS n FROM sends")).toBe(1);
+      expect(one("SELECT COUNT(*) AS n FROM sends WHERE inside = 0")).toBe(0);
+    });
+  });
+});

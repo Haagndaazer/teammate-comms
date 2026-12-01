@@ -231,6 +231,7 @@ const MIGRATIONS: string[][] = [
       first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)`,
     `ALTER TABLE agents ADD COLUMN signin TEXT`,
   ],
+  [`ALTER TABLE sends ADD COLUMN inside INTEGER NOT NULL DEFAULT 0`],
 ];
 
 function sameText(a: string, b: string): boolean {

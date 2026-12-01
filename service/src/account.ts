@@ -374,7 +374,16 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return done;
       }
       case "email/settings":
-        return this.mail.setSettings(input.address, (input.settings && typeof input.settings === "object" ? input.settings : {}) as RawSettings);
+      {
+        const key = typeof input.address === "string" ? input.address.trim().toLowerCase() : "";
+        const given = (input.settings && typeof input.settings === "object" ? input.settings : {}) as RawSettings;
+        const merged: RawSettings = { ...(this.mail.settingsOf(key) ?? {}), ...given };
+        if (given.attachment_mb === undefined && merged.attachment_mb) {
+          const kept = new Set([...(merged.senders ?? []), ...(merged.attachments_from ?? []), ...(merged.agents_from ?? [])]);
+          merged.attachment_mb = Object.fromEntries(Object.entries(merged.attachment_mb).filter(([who]) => kept.has(who)));
+        }
+        return this.mail.setSettings(input.address, merged);
+      }
       case "approval":
         return this.store.approval(input.id) ?? { error: "there is nothing to approve here: the request was already decided, or it expired" };
       case "user": {
