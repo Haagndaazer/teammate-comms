@@ -1,6 +1,5 @@
 """Plugin hooks for Teammate Comms: link after register, wake on mail. No server runs locally."""
 import base64
-import io
 import json
 import os
 import random
@@ -250,9 +249,17 @@ def due(data, state, now):
     return False, False
 
 
+def tell(text, out):
+    if out is not None:
+        print(text, file=out)
+        return
+    sys.stderr.buffer.write((text + "
+").encode("utf-8"))
+    sys.stderr.buffer.flush()
+
+
 def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, out=None):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
-    out = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", write_through=True) if out is None else out
     store = Store(env)
     session = event.get("session_id")
     lock_path = store.path(session, ".lock")
@@ -304,7 +311,7 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                             store.save(session, data)
                         if wake:
                             named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
-                            print(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True), file=out)
+                            tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True), out)
                             return WAKE_EXIT
                     if now - last_heard > SILENCE_SECONDS:
                         break
@@ -323,9 +330,9 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                 if current is None or current["ticket"] != ticket:
                     continue
                 store.forget(session)
-                print(f"Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
-                      "If you should still be on comms, call the comms register tool again with your own name; "
-                      "if you did not expect this, tell your user.", file=out)
+                tell(f"Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
+                     "If you should still be on comms, call the comms register tool again with your own name; "
+                     "if you did not expect this, tell your user.", out)
                 return WAKE_EXIT
             delay = random.uniform(0, 5) if delay == 0.0 else min(BACKOFF_MAX_SECONDS, delay * 2)
             sleep(delay + random.uniform(0, 1))
