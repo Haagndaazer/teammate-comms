@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { plan, refusal } from "./lib/deploy-plan.mjs";
-import { deployCredsFor } from "./lib/secrets-manifest.mjs";
+import { resolveCreds } from "./lib/resolve-creds.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8" }).trim();
@@ -42,4 +42,11 @@ const step = plan(args[0]);
 run("npm", ["run", "typecheck"]);
 run("npm", ["test"]);
 console.log(`Deploying ${step.worker} (${step.stage})`);
-run("op", ["run", "--", "npx", "wrangler", ...step.wrangler], deployCredsFor(step.stage));
+let creds;
+try {
+  creds = resolveCreds(step.stage);
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
+run("npx", ["wrangler", ...step.wrangler], creds);

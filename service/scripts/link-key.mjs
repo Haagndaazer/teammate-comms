@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { STAGE_RULES } from "./lib/deploy-plan.mjs";
-import { deployCredsFor } from "./lib/secrets-manifest.mjs";
+import { resolveCreds } from "./lib/resolve-creds.mjs";
 
 // Sets a fresh random LINK_KEY on one stage. The value is never printed or stored anywhere else.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,11 +14,18 @@ if (!rule || flags.join(" ") !== rule.flags.join(" ")) {
   process.exit(1);
 }
 
-const done = spawnSync("op", ["run", "--", "npx", "wrangler", "secret", "put", "LINK_KEY", "--config", rule.config], {
+let creds;
+try {
+  creds = resolveCreds(stage);
+} catch (e) {
+  console.error(e.message.replace("deployed", "changed"));
+  process.exit(1);
+}
+const done = spawnSync("npx", ["wrangler", "secret", "put", "LINK_KEY", "--config", rule.config], {
   cwd: root,
   input: randomBytes(48).toString("base64url"),
   stdio: ["pipe", "inherit", "inherit"],
   shell: process.platform === "win32",
-  env: { ...process.env, ...deployCredsFor(stage) },
+  env: { ...process.env, ...creds },
 });
 process.exit(done.status === 0 ? 0 : 1);
