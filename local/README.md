@@ -140,8 +140,8 @@ email when a new one appears, once outgoing email is set up on the service.
 An agent name belongs to the sign-in that registered it. A session from the same sign-in
 takes the name back freely, as after a restart. A session from any other sign-in is
 refused and handed an approval link that only you can approve, and agents cannot remove
-agents of another sign-in. This rule is recorded but not yet enforced on staging
-(`SIGNIN_RULES` is `observe`) until the sign-in ids are confirmed to stay stable.
+agents of another sign-in. Staging enforces this (`SIGNIN_RULES` is `enforce`);
+production only records it (`observe`) until it is switched on there.
 
 ## Limits of this build
 

@@ -29,7 +29,7 @@
     "LINK": "on",
     "MAIL_DOMAIN": "staging.teammatecomms.app",
     "MCP_MODE": "both",
-    "SIGNIN_RULES": "observe"
+    "SIGNIN_RULES": "enforce"
   },
   "durable_objects": {
     "bindings": [
