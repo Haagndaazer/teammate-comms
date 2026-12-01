@@ -23,6 +23,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "0.34.1",
     "jose": "6.2.12",
+    "postal-mime": "4.2.1",
     "zod": "4.4.3"
   }
 }

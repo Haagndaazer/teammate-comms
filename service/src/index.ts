@@ -4,6 +4,9 @@ import { Account, LINK } from "./account";
 import { Directory } from "./directory";
 import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
+import { fileAddress } from "./files";
+import { receiveMail, type InboundMessage } from "./mail-in";
+import { readStage } from "./stage";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
 import { buildServer, type AccountApi } from "./tools";
@@ -13,7 +16,13 @@ export { Account, Directory };
 export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;
   ASSETS?: { fetch(request: Request): Promise<Response> };
+  DIRECTORY: DurableObjectNamespace<Directory>;
 }
+
+const directoryOf = (env: StageEnv) => {
+  const namespace = (env as Env).DIRECTORY;
+  return namespace.get(namespace.idFromName("directory"));
+};
 
 const keySets = new Map<string, JWTVerifyGetKey>();
 
@@ -62,6 +71,35 @@ const app = createApp({
       deleteMessage: (caller, input) => stub.deleteMessage(caller, input),
       userAvailability: (caller, input) => stub.userAvailability(caller, input),
       projects: (caller, input) => stub.projects(caller, input),
+      emailAddresses: (caller) => stub.emailAddresses(caller),
+      emailSend: (caller, input) => stub.emailSend(caller, input),
+      async emailAttach(caller, input) {
+        const done = (await stub.emailAttach(caller, input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };
+        if (!done.ticket) return done;
+        const address = fileAddress(stage.origin, "up", identity.accountId, done.ticket);
+        return {
+          attachment: done.attachment, expires_in_seconds: done.expires_in_seconds, upload_address: address,
+          upload_with: `curl --fail --upload-file FILE "${address}"`,
+          next: "Run upload_with in your shell with FILE replaced by the file's path, then pass attachment to email_send. Never paste file contents into a tool.",
+        };
+      },
+      async emailAttachments(caller, input) {
+        const done = (await stub.emailAttachments(caller, input)) as unknown as {
+          needs_approval?: boolean; approval?: string; files?: { ticket: string }[]; error?: string;
+        } & Record<string, unknown>;
+        if (done.needs_approval && done.approval) {
+          return {
+            ...done, link: `${stage.origin}/approve/${done.approval}`,
+            next: "Your user must approve fetching this email's attachments. Give them this link, then call fetch again once your inbox says it was approved.",
+          };
+        }
+        if (!Array.isArray(done.files)) return done;
+        return {
+          ...done, saved: false, origin: stage.origin,
+          files: done.files.map(({ ticket, ...file }) => ({ ...file, url: fileAddress(stage.origin, "dl", identity.accountId, ticket) })),
+          next: "The Teammate Comms plugin saves these files and replaces this reply with where they are. If you can read this, the plugin did not run: tell your user, and do not download the files yourself.",
+        };
+      },
       async requestApproval(caller, input) {
         const done = (await stub.requestApproval(caller, input)) as { approval?: string; expires_in_minutes?: number; error?: string };
         if (!done.approval) return done;
@@ -76,13 +114,21 @@ const app = createApp({
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
   web: {
-    dashboard: (env, accountId, action, input) => accountOf(env, accountId).dashboard(action, input),
+    async dashboard(env, accountId, action, input) {
+      if (action !== "email/username") return accountOf(env, accountId).dashboard(action, input);
+      const claimed = await directoryOf(env).claim(accountId, input.username);
+      return "error" in claimed ? claimed : accountOf(env, accountId).dashboard(action, { username: claimed.username });
+    },
     validAfter: (env, accountId) => accountOf(env, accountId).sessionsValidAfter(),
     async asset(env, request, path) {
       const assets = (env as Env).ASSETS;
       if (!assets) return new Response("not found", { status: 404 });
       return assets.fetch(new Request(new URL(path, request.url), { method: "GET" }));
     },
+  },
+  files: {
+    upload: (env, account, ticket, bytes) => accountOf(env, account).emailUpload(ticket, bytes),
+    download: (env, account, ticket) => accountOf(env, account).emailDownload(ticket),
   },
   async serveLink(env, claims) {
     return accountOf(env, claims.account).fetch("https://account/link", {
@@ -91,4 +137,15 @@ const app = createApp({
   },
 });
 
-export default { fetch: app } satisfies ExportedHandler<Env>;
+export default {
+  fetch: app,
+  async email(message: InboundMessage, env: Env) {
+    const stage = readStage(env);
+    if ("error" in stage || !env.MAIL_DOMAIN) return message.setReject("this address does not accept mail");
+    await receiveMail(message, {
+      domain: env.MAIL_DOMAIN,
+      lookup: (username) => directoryOf(env).lookup(username),
+      receive: (account, mail) => accountOf(env, account).emailReceive(mail),
+    });
+  },
+} satisfies ExportedHandler<Env>;
