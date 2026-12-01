@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-service",
-  "version": "0.15.2",
+  "version": "0.15.3",
   "private": true,
   "description": "Hosted Teammate Comms service (Cloudflare Worker). Plan: docs/managed-service-plan.md",
   "type": "module",

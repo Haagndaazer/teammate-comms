@@ -1587,7 +1587,10 @@ export class AccountStore {
       const what = describeApproval(kind, payload, requester)?.sentence ?? "your request";
       const about = kind === "takeover" ? (payload as { agent?: unknown })?.agent : requester;
       const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, typeof about === "string" ? [about] : []);
-      if (!approve) return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
+      if (!approve) {
+        this.forgetKeys();
+        return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
+      }
       let wake: { agent: string; address: string; secret: string; token: string; bearer: boolean } | undefined;
       let failure: Refusal | null = null;
       if (kind === "cloud_wake") {
@@ -1604,6 +1607,11 @@ export class AccountStore {
       } else {
         failure = other(kind, payload);
       }
+      if (failure && kind === "cloud_wake" && (payload as CloudWakePayload).supply) {
+        this.sql.exec("UPDATE approvals SET state = 'pending', decided = NULL WHERE id = ?", id);
+        return failure;
+      }
+      this.forgetKeys();
       if (failure) {
         this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
         tell(`Your user approved this request, but it could not be applied: ${what}. Reason: ${failure.error}.`);
@@ -1614,10 +1622,19 @@ export class AccountStore {
     });
   }
 
+  // A receiver's key is kept in a request only while that request can still be approved.
+  private forgetKeys(): void {
+    this.sql.exec(
+      "UPDATE approvals SET payload = json_remove(payload, '$.key') WHERE kind = 'cloud_wake' AND (state != 'pending' OR expires <= ?) AND json_extract(payload, '$.key') IS NOT NULL",
+      this.now(),
+    );
+  }
+
   denyAll(): { denied: number; told: string[] } {
     return this.transaction(() => {
       const now = this.now();
       const rows = this.rows("UPDATE approvals SET state = 'denied', decided = ? WHERE state = 'pending' AND expires > ? RETURNING requested_by", now, now);
+      this.forgetKeys();
       const who = [...new Set(rows.map((r) => String(r.requested_by)))];
       const told = rows.length ? this.tellAgents("notice-approval", APPROVAL_SENDER, "Your user denied your pending approval request(s). Nothing was changed.", who) : [];
       return { denied: rows.length, told };
@@ -1668,7 +1685,7 @@ export class AccountStore {
   // Everything the dashboard shows.
   dashboard() {
     const wakes = new Map(this.rows("SELECT * FROM wakes").map((row) => [String(row.agent).toLowerCase(), this.wakeView(row)]));
-    const linked = new Map(this.rows("SELECT name, linked FROM agents").map((r) => [String(r.name), Number(r.linked) === 1]));
+    const linked = new Map(this.rows("SELECT name, linked FROM agents").map((r) => [String(r.name), Number(r.linked) === 1 || this.wakeReady(String(r.name))]));
     const members = this.rows("SELECT grp, agent, muted FROM members ORDER BY agent");
     return {
       user: this.user(),

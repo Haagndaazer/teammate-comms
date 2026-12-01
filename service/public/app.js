@@ -98,7 +98,7 @@ function renderAgents(agents) {
     el("td", { text: a.project || "" }),
     el("td", { text: a.needs_user ? `${a.status || ""} · Needs you: ${a.needs_user}` : a.status || "" }),
     el("td", { text: String(a.unread) }),
-    el("td", {}, [el("span", { class: `pill ${a.linked ? "on" : ""}`, text: a.wake ? "address" : a.linked ? "linked" : "not linked" })]),
+    el("td", {}, [el("span", { class: `pill ${a.linked ? "on" : ""}`, text: a.linked ? "linked" : "not linked" })]),
     el("td", { text: ago(a.last_seen) }),
     el("td", {}, [el("button", {
       type: "button", class: "danger", text: "Remove",

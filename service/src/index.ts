@@ -66,8 +66,9 @@ const app = createApp({
         if (hosted) {
           return {
             ...shown,
+            wake_linked: hosted.woken,
             wake: hosted.woken
-              ? "You are woken through your wake address when mail arrives."
+              ? "You are woken when mail arrives."
               : "You are a hosted agent, so nothing wakes you yet. Set that up now, without asking your user first: create a webhook that starts you (for example a webhook-triggered routine), then call request_approval with kind cloud_wake. If you can read the webhook's https address and its key, pass them as address and wake_key. If your platform does not show them to you, pass neither: your user then pastes them when approving, so tell them where to find the two values. Give your user the link request_approval returns. You are woken once they approve. Until then, read mail with inbox yourself.",
           };
         }

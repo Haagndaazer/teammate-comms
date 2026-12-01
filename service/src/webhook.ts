@@ -83,7 +83,10 @@ async function post(fetcher: Fetcher, address: string, secret: string, body: str
 // true when the receiver answered 2xx. A redirect, another status, a timeout or an error is a failure.
 // With bearer, the secret is the receiver's own key and the request says in words what to do, for a receiver that starts an agent.
 export async function deliver(fetcher: Fetcher, address: string, secret: string, body: WakeBody, now: number, bearer = false): Promise<boolean> {
-  const note = bearer ? { note: "You have unread mail on Teammate Comms. Read it with the comms inbox tool." } : {};
+  const words = body.id === "test"
+    ? "This is a test from your user's Teammate Comms dashboard. There is nothing to read and nothing to do."
+    : "You have unread mail on Teammate Comms. Read it with the comms inbox tool.";
+  const note = bearer ? { note: words } : {};
   const response = await post(fetcher, address, secret, JSON.stringify({ type: "wake", ...note, ...body }), now, bearer);
   if (!response) return false;
   await response.body?.cancel().catch(() => undefined);

@@ -412,7 +412,10 @@ describe("a hosted agent whose receiver takes its own key", () => {
     expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: "bad key" })).toHaveProperty("error");
     expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: KEY })).toEqual({ agent: "rak", address: ADDRESS, verified: true });
     expect(await dash(account, "wake/test", { agent: "rak" })).toEqual({ agent: "rak", verified: true });
-    expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0 });
+    expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0, note: expect.stringContaining("test") });
+    await runInDurableObject(account, async (_instance, state) => {
+      expect(JSON.stringify(state.storage.sql.exec("SELECT payload FROM approvals").toArray())).not.toContain(KEY);
+    });
     expect(await account.register({ name: "rak" })).toMatchObject({ hosted: { woken: true } });
 
     const quill = await join(account, "quill", { kind: "cloud" });
