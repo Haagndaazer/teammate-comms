@@ -269,7 +269,7 @@ describe("sending", () => {
     expect(await account.emailSend(keys.bob!, { from: addresses.bob, to: addresses.ada, subject: "First", body: "No setup needed" })).toMatchObject({ sent: true, delivered_to: "an agent of this account" });
     const first = await inbox(account, keys.ada!);
     expect(first).toHaveLength(1);
-    expect(first[0]!.message).toContain(`From: ${addresses.bob} (on your sender list)`);
+    expect(first[0]!.message).toContain(`From: ${addresses.bob} (an agent of this account)`);
     expect(await account.emailSend(keys.bob!, { from: addresses.bob, to: "stranger@example.com", subject: "Hi", body: "x" })).toMatchObject({ error: expect.stringContaining("own agents") });
     await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: [addresses.bob] } });
     await dash(account, "email/settings", { address: addresses.bob, settings: { agents_from: [addresses.ada] } });
@@ -284,7 +284,7 @@ describe("sending", () => {
     expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Different", body: "Hello Bob", request_id: "r-1" })).toMatchObject({ error: expect.stringContaining("different email") });
     const items = await inbox(account, keys.bob!);
     expect(items).toHaveLength(1);
-    expect(items[0]!.message).toContain(`From: ${addresses.ada} (on your sender list)`);
+    expect(items[0]!.message).toContain(`From: ${addresses.ada} (an agent of this account)`);
     expect(items[0]!.message).toContain("another agent of your user's account");
     expect(items[0]!.message).toContain("Sent through the mailbox by: ada");
     expect(await account.roster(keys.bob!)).toMatchObject({ unread: 0 });

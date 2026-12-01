@@ -128,7 +128,7 @@ export function validUsername(value: unknown): value is string {
 export function emailText(id: string, meta: Meta, body: string, hosted: boolean): string {
   const lines = [
     `EMAIL for ${meta.to}, id ${id}`,
-    `From: ${meta.from} (${meta.listed ? "on your sender list" : "NOT on your sender list"}) | Subject: ${meta.subject || "(none)"}`,
+    `From: ${meta.from} (${meta.internal ? "an agent of this account" : meta.listed ? "on your sender list" : "NOT on your sender list"}) | Subject: ${meta.subject || "(none)"}`,
     meta.internal ? AGENT_NOTE : NOTE,
   ];
   if (!meta.listed) lines.push(UNLISTED_NOTE);
