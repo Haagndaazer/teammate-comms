@@ -116,7 +116,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
   private linked(agent: string): boolean {
-    return this.store.hasLinked(agent);
+    return this.store.hasLinked(agent) || this.store.wakeReady(agent);
   }
 
   private frame(agent: string) {

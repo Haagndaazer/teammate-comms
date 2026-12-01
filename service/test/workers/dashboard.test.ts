@@ -428,5 +428,7 @@ describe("a hosted agent whose receiver takes its own key", () => {
     await account.send(ada, { to: "quill", message: "hello" });
     await runDurableObjectAlarm(account);
     expect(seen.at(-1)).toMatchObject({ url: "https://app.example.com/hook", headers: { authorization: `Bearer ${KEY}` }, body: { agent: "quill" } });
+    expect(await account.inbox(quill, {})).toMatchObject({ wake_linked: true });
+    expect(await account.roster(ada)).toMatchObject({ wake_linked: false });
   });
 });
