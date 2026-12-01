@@ -237,8 +237,22 @@ function renderSignIns(signins) {
 function renderApprovals(approvals) {
   $("approvals").hidden = approvals.length === 0;
   replace($("approval-list"), approvals.map((a) => el("div", { class: "item" }, [
-    el("div", {}, [el("strong", { text: a.sentence }), el("small", { text: `Asked by ${a.requested_by}. Expires in ${Math.max(0, Math.ceil((a.expires - Date.now()) / 60000))} min.` })]),
-    el("div", { class: "row-actions" }, [el("a", { class: "button primary", href: `/approve/${a.id}`, text: "Review" })]),
+    el("div", {}, [
+      el("strong", { text: a.sentence }),
+      el("small", { text: `Asked by ${a.requested_by}. Expires in ${Math.max(0, Math.ceil((a.expires - Date.now()) / 60000))} min.` }),
+      el("small", { text: ` ${a.consequence || ""}` }),
+    ]),
+    el("div", { class: "row-actions" }, [
+      el("button", { type: "button", class: "primary", text: "Approve", on: { click: async () => {
+        const done = await act("/api/approvals/decide", { id: a.id, approve: true });
+        if (done && done.secret) {
+          $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret} . Not verified yet: put this secret in your receiver, then press "Send test".`;
+          $("wake-secret").hidden = false;
+        }
+      } } }),
+      el("button", { type: "button", class: "danger", text: "Deny", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
+      el("a", { class: "button", href: `/approve/${a.id}`, text: "Details" }),
+    ]),
   ])));
 }
 
