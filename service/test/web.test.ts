@@ -85,10 +85,10 @@ describe("signing in to the dashboard", () => {
     const login = await call("/auth/login");
     const state = new URL(login.headers.get("location")!).searchParams.get("state")!;
     const done = await call(`/auth/callback?code=abc123&state=${state}`, {
-      headers: { cookie: `${STATE_COOKIE}=${valueOf(login, STATE_COOKIE)}`, "user-agent": "Mozilla/5.0 Test" },
+      headers: { cookie: `${STATE_COOKIE}=${valueOf(login, STATE_COOKIE)}`, "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" },
     });
     const cookie = `${SESSION_COOKIE}=${valueOf(done, SESSION_COOKIE)}`;
-    expect(seen).toEqual([{ account: await uuidv5(`${ISSUER}|user_01ABC`), id: expect.stringMatching(/^[0-9a-f]{32}$/), subject: "user_01ABC", label: "Mozilla/5.0 Test", place: null }]);
+    expect(seen).toEqual([{ account: await uuidv5(`${ISSUER}|user_01ABC`), id: expect.stringMatching(/^[0-9a-f]{32}$/), subject: "user_01ABC", label: "Chrome on Windows", place: null }]);
     const id = String(seen[0]!.id);
     expect((await call("/api/state", { headers: { cookie } })).status).toBe(200);
     expect(calls.at(-1)).toMatchObject({ action: "state", input: { signin: id } });

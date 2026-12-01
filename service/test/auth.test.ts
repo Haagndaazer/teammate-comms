@@ -2,7 +2,7 @@ import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, type JWTVerifyG
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp, METADATA_PATH } from "../src/app";
 import { bearer, identify, uuidv5 } from "../src/auth";
-import { signInId } from "../src/signin";
+import { appName, signInId } from "../src/signin";
 import { mintTicket } from "../src/ticket";
 
 const ISSUER = "https://auth.staging.example.app";
@@ -151,5 +151,16 @@ describe("app", () => {
   it("keeps health and unknown paths as before", async () => {
     expect(await (await call("/health")).json()).toMatchObject({ ok: true, stage: "staging", sign_in: true });
     expect((await call("/other")).status).toBe(404);
+  });
+});
+
+describe("the name shown for a signed-in app", () => {
+  it("shortens a browser and keeps any other client as sent", () => {
+    expect(appName("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0")).toBe("Edge on Windows");
+    expect(appName("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")).toBe("Safari on macOS");
+    expect(appName("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe("Firefox on Linux");
+    expect(appName("Mozilla/5.0 something")).toBe("A browser");
+    expect(appName("claude-code/2.1.333 (cli)")).toBe("claude-code/2.1.333 (cli)");
+    expect(appName(null)).toBeNull();
   });
 });

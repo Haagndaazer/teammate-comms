@@ -7,7 +7,18 @@ export interface Seen {
 export function describeRequest(request: Request): Seen {
   const cf = ((request as { cf?: unknown }).cf ?? {}) as Record<string, unknown>;
   const place = ["city", "region", "country"].map((key) => cf[key]).filter((v): v is string => typeof v === "string" && v !== "").join(", ");
-  return { label: request.headers.get("user-agent"), place: place || null };
+  return { label: appName(request.headers.get("user-agent")), place: place || null };
+}
+
+const BROWSERS: [RegExp, string][] = [[/Edg\//, "Edge"], [/OPR\//, "Opera"], [/Firefox\//, "Firefox"], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]];
+const SYSTEMS: [RegExp, string][] = [[/Windows/, "Windows"], [/Android/, "Android"], [/iPhone|iPad/, "iOS"], [/Mac OS X/, "macOS"], [/Linux/, "Linux"]];
+
+// A browser's long identification line as "Chrome on Windows"; any other client's is kept as sent.
+export function appName(agent: string | null): string | null {
+  if (!agent || !agent.startsWith("Mozilla/")) return agent;
+  const browser = BROWSERS.find(([mark]) => mark.test(agent))?.[1] ?? "A browser";
+  const system = SYSTEMS.find(([mark]) => mark.test(agent))?.[1];
+  return system ? `${browser} on ${system}` : browser;
 }
 
 export async function signInId(client: string, grant: string): Promise<string> {
