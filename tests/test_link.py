@@ -267,6 +267,24 @@ def test_senders():
     check("for Ada." in hooks.wake_text("Ada", 1, False, "Bob") and "for Ada." in hooks.wake_text("Ada", 1, False, []), "and none when the service gives none")
 
 
+def test_status_line():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("statusline", ROOT / "local" / "statusline" / "teammate-comms-statusline.py")
+    statusline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(statusline)
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / ".claude" / "plugins" / "data" / "teammate-comms-next-teammate-comms-dev"
+        store = hooks.Store({"CLAUDE_PLUGIN_DATA": str(data)})
+        check(statusline.line({"session_id": "s1"}, home) == "", "the status line is empty for a session that has not joined")
+        store.save_status("s1", "Ada", {"unread": 0, "from": []})
+        check(statusline.line({"session_id": "s1"}, home) == "Ada: no unread", "it names the agent once joined")
+        store.save_status("s1", "Ada", {"unread": 2, "urgent": True, "from": ["Bob", 'x"; rm', "Cy"]})
+        check(statusline.line({"session_id": "s1"}, home) == "Ada: 2 unread from Bob, Cy (urgent)", f"and shows unread mail and who sent it: {statusline.line({'session_id': 's1'}, home)!r}")
+        check(statusline.line({"session_id": "../s1"}, home) == "" and statusline.line([], home) == "", "an unsafe or missing session id shows nothing")
+        store.forget("s1")
+        check(statusline.line({"session_id": "s1"}, home) == "", "and it clears when the agent leaves")
+
+
 def test_register_hook():
     with tempfile.TemporaryDirectory() as folder:
         service = FakeService(lambda s, conn, n: (conn.sendall(state(2, 7)), time.sleep(0.3)))
@@ -452,6 +470,7 @@ if __name__ == "__main__":
     hooks.SETTLE_SECONDS = 1.5
     test_rules()
     test_senders()
+    test_status_line()
     test_websocket_client()
     test_register_hook()
     test_listen_hook()

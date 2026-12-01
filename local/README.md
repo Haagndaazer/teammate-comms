@@ -37,6 +37,25 @@ way any plugin does.
 After changing files here, run `/plugin marketplace update teammate-comms-dev` and
 `/reload-plugins`.
 
+## Showing comms in the status line (optional)
+
+Claude Code does not show a wake notice's text on screen, only to the agent. To see at a
+glance which agent a session is and who has written to it, add the example status line.
+It prints, for example, `Sylvie: 2 unread from Ada, Bob`, and nothing for a session that
+has not joined comms.
+
+1. Copy `statusline/teammate-comms-statusline.py` from this plugin to a folder of your
+   own, for example `~/.claude/statusline/`.
+2. In `~/.claude/settings.json` set:
+   `"statusLine": { "type": "command", "command": "python ~/.claude/statusline/teammate-comms-statusline.py", "refreshInterval": 5 }`
+
+If you already have a status line script, keep it and add the comms text to its output
+instead. Run the example with the same JSON your script receives on its input and append
+what it prints, or read the file yourself: the plugin keeps
+`~/.claude/plugins/data/teammate-comms*/sessions/<session id>.status`, a JSON object with
+`agent`, `unread`, `urgent` and `from` (up to three sender names). The session id is the
+`session_id` field of the status line input.
+
 ## Limits of this build
 
 - No proxy support: the hooks dial the service directly over TLS.

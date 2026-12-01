@@ -63,6 +63,7 @@ class Store:
 
     <id>.json  the link, written only by the register hook
     <id>.seen  what the listener has already announced
+    <id>.status agent name and unread mail, for a status line
     <id>.stop  the session ended; a running listener stops
     <id>.owner a newer session start asked to take the listening over
     <id>.lock  held by the one running listener
@@ -118,13 +119,27 @@ class Store:
     def save_seen(self, session, seen):
         return self._write(session, ".seen", seen)
 
+    def status(self, session):
+        return self._read(session, ".status")
+
+    def save_status(self, session, agent, state):
+        names = state.get("from") if isinstance(state.get("from"), list) else []
+        status = {
+            "agent": agent,
+            "unread": state.get("unread") if isinstance(state.get("unread"), int) else 0,
+            "urgent": state.get("urgent") is True,
+            "from": [n for n in names if isinstance(n, str) and AGENT_RE.match(n)][:3],
+        }
+        if status != self.status(session):
+            self._write(session, ".status", status)
+
     def forget(self, session, ticket=None):
         """Drops the link, unless a ticket is named and the one on disk is no longer that one."""
         if ticket is not None:
             current = self.load(session)
             if current is not None and current["ticket"] != ticket:
                 return False
-        for suffix in (".json", ".seen", ".stop"):
+        for suffix in (".json", ".seen", ".stop", ".status"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -260,6 +275,7 @@ def after_register(event, env, connect=None):
     if not saved:
         reply["wake"] = "not linked for waking: this plugin could not save the link. Tell your user and read mail with inbox"
         return reply
+    store.save_status(session, agent, reply)
     outcome = probe(url, ticket, connect)
     if outcome == "refused":
         store.forget(session, ticket)
@@ -384,12 +400,13 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                         elif kind in ENDINGS:
                             ended = kind
                     if state is not None and ended is None:
+                        named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
+                        store.save_status(session, named or data.get("agent"), state)
                         seen = store.seen(session)
                         wake, changed = due(seen, state, clock())
                         if changed:
                             store.save_seen(session, seen)
                         if wake:
-                            named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
                             tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
                             return WAKE_EXIT
                     if now - last_heard > SILENCE_SECONDS:
