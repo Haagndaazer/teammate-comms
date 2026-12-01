@@ -146,6 +146,7 @@ describe("removing a sign-in", () => {
     expect(await account.seeSignIn({ id: A, kind: "app" })).toEqual({ revoked: true });
     expect(await account.sessionsValidAfter(A)).toBe(Number.MAX_SAFE_INTEGER);
     expect(await account.sessionsValidAfter(B)).toBe(0);
+    await account.seeSignIn({ id: B, kind: "dashboard" });
     expect(await dash(account, "signins/revoke", { id: B })).toEqual({ removed: B, agents: [], ended_at_provider: true });
     expect(asked).toHaveLength(1);
     expect(await account.sessionsValidAfter(B)).toBe(Number.MAX_SAFE_INTEGER);
