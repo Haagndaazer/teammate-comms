@@ -366,6 +366,18 @@ def resumed(event, env):
         Store(env).save_idle(event.get("session_id"), None)
 
 
+def working(event, env, now=None):
+    """A tool just ran in this session, so it is not idle: its wait is dropped, unless it is answering the ask."""
+    if event.get("agent_id") is not None or event.get("hook_event_name") != "PostToolUse":
+        return
+    store, session = Store(env), event.get("session_id")
+    idle = store.idle(session)
+    asked = idle.get("asked")
+    now = time.time() if now is None else now
+    if idle and not (isinstance(asked, (int, float)) and 0 <= now - asked < ASK_TURN_SECONDS):
+        store.save_idle(session, None)
+
+
 def ask_due(store, session, now):
     """Whether to ask now: the session has sat idle for the whole wait, has not been asked since it last worked, and is not already waiting."""
     idle = store.idle(session)
@@ -800,6 +812,7 @@ def main(argv=None, env=None):
     if mode in ("listen", "listen-start") and event.get("agent_id") is not None:
         return 0
     if mode == "listen":
+        working(event, env)
         return listen(event, env)
     if mode == "listen-start":
         try:
