@@ -417,10 +417,11 @@ export function codeHandler(inside: ToolDef[], parts: CodeParts) {
 }
 
 // The server an agent sees in Code Mode: the plain tools, and one code tool for everything else.
-export function buildCodeServer(context: ToolContext, parts: CodeParts): McpServer {
+// With everyPlain, the script functions are also offered as ordinary tools, so a stage can try the code tool without taking anything away.
+export function buildCodeServer(context: ToolContext, parts: CodeParts, everyPlain = false): McpServer {
   const defs = defineTools(context);
   const server = new McpServer({ name: "teammate-comms", version: context.version });
-  for (const def of defs) if (PLAIN_TOOLS.has(def.name)) register(server, def);
+  for (const def of defs) if (everyPlain || PLAIN_TOOLS.has(def.name)) register(server, def);
   const inside = scripted(defs);
   server.registerTool(
     CODE.tool,

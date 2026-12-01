@@ -28,7 +28,7 @@
     "AUTH_ISSUER": "https://beautiful-nebula-28-staging.authkit.app",
     "LINK": "on",
     "MAIL_DOMAIN": "staging.teammatecomms.app",
-    "MCP_MODE": "code"
+    "MCP_MODE": "both"
   },
   "durable_objects": {
     "bindings": [

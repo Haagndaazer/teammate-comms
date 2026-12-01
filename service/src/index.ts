@@ -114,7 +114,10 @@ const app = createApp({
     };
     const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account };
     const loader = (env as Env).LOADER;
-    const build = () => (env.MCP_MODE === "code" && loader ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(caller))) : buildServer(context));
+    const scripts = (env.MCP_MODE === "code" || env.MCP_MODE === "both") && loader;
+    const build = () => (scripts
+      ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(caller)), env.MCP_MODE === "both")
+      : buildServer(context));
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
   web: {
