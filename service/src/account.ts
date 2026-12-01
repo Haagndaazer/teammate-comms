@@ -151,7 +151,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return ok;
   }
 
-  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown; entry?: unknown }) {
+  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown; entry?: unknown; wake_key?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
     const kind = input?.kind;
