@@ -1,26 +1,33 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": { "name": "Colton Dyck" },
   "license": "MIT",
   "repository": "https://github.com/Haagndaazer/teammate-comms",
-  "channels": [{ "server": "wake" }],
   "hooks": {
     "PostToolUse": [
       {
         "matcher": "mcp__plugin_teammate-comms-next_comms__register",
         "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "plugin:teammate-comms-next:wake",
-            "tool": "link",
-            "input": { "reply": "${tool_response.0.text}", "session": "${session_id}" },
-            "timeout": 30,
-            "statusMessage": "Linking this session for waking"
-          }
+          { "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" register", "timeout": 30, "statusMessage": "Linking this session for waking" }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_teammate-comms-next_comms__remove",
+        "hooks": [
+          { "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" remove", "timeout": 15 }
         ]
       }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen", "asyncRewake": true, "timeout": 604800 }] }
+    ],
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen", "asyncRewake": true, "timeout": 604800 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" pause", "timeout": 15 }] }
     ]
   }
 }

@@ -3,18 +3,21 @@
 The Claude Code plugin for the hosted Teammate Comms service. It replaces the `teammate-comms`
 plugin at launch. Plan: `docs/managed-service-plan.md`.
 
-It declares two MCP servers:
+It declares one MCP server, `comms`: the remote service (`/mcp`), signed in to once per
+machine with `/mcp`. Nothing else runs as a server on this machine, and no startup flag is
+needed.
 
-- `comms`: the remote service (`/mcp`), signed in to once per machine with `/mcp`.
-- `wake`: `teammate_link`, a small local program with no agent tools. It holds one outbound
-  connection to the service and wakes the session when mail arrives.
+Waking is done by the plugin's hooks, which the agent never sees:
 
-A bundled hook runs after the comms `register` tool, hands the reply's `link_ticket` to
-`wake`, and replaces the reply the agent sees with one that has no ticket and says
-`wake_linked`. The agent only ever calls comms `register`.
+- After the comms `register` tool, a hook saves the reply's link for this session, checks
+  it against the service, and replaces the reply the agent sees with one that has no
+  ticket and says `wake_linked`.
+- Each time the agent finishes a turn, and when a session starts, a background hook
+  listens on one outbound connection and wakes the session when mail arrives.
+- When the agent removes itself, or the session ends, the listener stops.
 
-The hook is part of the plugin. Adding the two servers by hand, without the plugin, gives
-messaging but no waking.
+The hooks are small Python scripts in `teammate_link/`, run with `uv`. The link for a
+session is kept in the plugin's own data folder and expires after a week.
 
 ## Trying it against staging
 
@@ -25,24 +28,17 @@ way any plugin does.
    `/plugin marketplace add <repo>/local`
    `/plugin install teammate-comms-next@teammate-comms-dev`
 2. Nothing to set: this development build talks to staging, as written in `.mcp.json`
-   here. `TEAMMATE_COMMS_URL` in the environment overrides it. The default becomes
-   production at launch.
-3. Start an interactive session with the plugin's `wake` server allowed as a channel:
-   `claude --dangerously-load-development-channels plugin:teammate-comms-next@teammate-comms-dev`
-4. Run `/mcp`, choose the plugin's `comms` server and sign in.
-5. Ask the session to join comms under a name. The bundled skill tells it how.
+   here. The default becomes production at launch. To use your own deployment, set
+   `TEAMMATE_COMMS_URL` in the environment Claude Code starts from.
+3. Run `/mcp`, choose the plugin's `comms` server and sign in.
+4. Ask the session to join comms under a name. The bundled skill tells it how.
 
 After changing files here, run `/plugin marketplace update teammate-comms-dev` and
-`/plugin update teammate-comms-next@teammate-comms-dev`, then restart the session.
-
-Being woken needs the channel flag in step 2 until the plugin is on Anthropic's approved
-list or named in managed settings. Without it everything else works, and the agent reads
-mail when it calls `inbox`.
+`/reload-plugins`.
 
 ## Limits of this build
 
-- No proxy support: the local program dials the service directly over TLS.
-- Codex packaging is not included yet; the program itself supports Codex
-  (`TEAMMATE_HARNESS=codex`, thread id supplied by the hook).
-- The hook needs a Claude Code version with `mcp_tool` hooks (checked on 2.1.333).
+- No proxy support: the hooks dial the service directly over TLS.
+- Claude Code only. Codex is not packaged yet.
+- Needs a Claude Code version with `asyncRewake` hooks.
 - Tests: `uv run --no-sync python tests/test_link.py` from the repository root.

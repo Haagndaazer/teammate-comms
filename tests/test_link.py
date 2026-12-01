@@ -6,7 +6,9 @@ import os
 import socket
 import struct
 import subprocess
+import io
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,10 +16,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "local"))
 
-from teammate_link import server, wake, ws  # noqa: E402
+from teammate_link import hooks, ws  # noqa: E402
 
 failures = []
 TICKET = "tcl1.payload.signature"
+
+
+def ticket_for(stage):
+    body = base64.urlsafe_b64encode(json.dumps({"v": 1, "s": stage}).encode()).decode().rstrip("=")
+    return f"tcl1.{body}.signature"
 
 
 def check(ok, label):
@@ -130,74 +137,6 @@ def wait_for(test, seconds=5.0):
     return False
 
 
-def test_wake_rules():
-    m = wake.new_memory()
-    check(wake.on_state(m, {"unread": 2, "latest": 5}, 0, announced=True) is False, "the first state does not wake when register reports it")
-    check(wake.on_tick(m, 10_000, True) is False, "and mail present at linking is not nudged")
-    check(wake.on_state(m, {"unread": 3, "latest": 6, "urgent": True}, 100) is True, "newer mail wakes")
-    check(m["urgent"] is True, "and carries the urgent flag")
-    check(wake.on_state(m, {"unread": 3, "latest": 6}, 101) is False, "the same latest does not wake twice")
-    check(wake.on_tick(m, 100 + 119, True) is False, "no nudge before 120 seconds")
-    check(wake.on_tick(m, 100 + 120, True) is True, "first nudge at 120 seconds")
-    check(wake.on_tick(m, 220 + 239, True) is False, "second not before 240 more")
-    check(wake.on_tick(m, 220 + 240, True) is True, "second nudge at 240 more")
-    check(wake.on_tick(m, 460 + 480, True) is True, "third nudge at 480 more")
-    check(wake.on_tick(m, 10 ** 6, True) is False, "then no more nudges")
-    check(wake.on_state(m, {"unread": 0, "latest": 6}, 2000) is False and m["last_emit"] is None, "reading the inbox clears the nudges")
-    check(wake.on_state(m, {"unread": 1, "latest": 7}, 3000) is True, "and later mail wakes again")
-    check(wake.on_tick(m, 3000 + 500, False) is False, "a durable-wake harness is never nudged")
-    m["pending"] = True
-    check(wake.on_tick(m, 3001, False) is True, "but a wake that could not be delivered is retried")
-    wake.not_delivered(m, 4000, failed=False)
-    check(wake.on_tick(m, 4001, False) is False and wake.on_tick(m, 4002, False) is True, "a busy wake is retried after two seconds")
-    for n in range(1, wake.RETRY_MAX_FAILURES + 1):
-        wake.not_delivered(m, 5000, failed=True)
-        check(wake.on_tick(m, 5000 + 10 * n - 1, False) is False and wake.on_tick(m, 5000 + 10 * n, False) is True,
-              f"failed wake {n} is retried after {10 * n} seconds")
-    wake.not_delivered(m, 6000, failed=True)
-    check(wake.on_tick(m, 10 ** 7, False) is False, "and given up after repeated failures")
-    check(wake.on_state(m, {"unread": 2, "latest": 8}, 7000) is True and m["failures"] == 0, "until new mail arrives")
-    late = wake.new_memory()
-    check(wake.on_state(late, {"unread": 3, "latest": 4}, 0, announced=False) is True, "a first state nobody reported to the agent does wake")
-    told = wake.new_memory()
-    check(wake.on_state(told, {"unread": 3, "latest": 4}, 0, announced=True) is False, "one that register reports does not")
-    for bad in ({"unread": "2", "latest": 9}, {"unread": True, "latest": 9}, {"latest": 9}, {"unread": 1}):
-        check(wake.on_state(wake.new_memory(), bad, 0) is False, f"a malformed state is ignored: {bad}")
-    check(wake.clean_session("  abc   def ") == "abc def", "a thread id is tidied")
-    check(wake.clean_session("-rf") is None and wake.clean_session("") is None and wake.clean_session("x" * 201) is None
-          and wake.clean_session(7) is None, "an unsafe thread id is refused")
-    check("Urgent." in wake.wake_text("Ada", 2, True) and "Urgent" not in wake.wake_text("Ada", 2, False), "wake text marks urgent mail")
-
-    runs = []
-    gate = threading.Event()
-
-    def slow(argv, **kwargs):
-        runs.append(argv)
-        gate.wait(2)
-
-    waker = wake.CodexQueueWaker("thread-1", lambda t: None, run=slow, which=lambda name: "codex.exe")
-    check(waker.wake("hello", {}) is True, "codex wake starts")
-    check(waker.wake("again", {}) is False, "a second codex wake is refused while one is in flight")
-    gate.set()
-    wait_for(lambda: not waker.thread.is_alive())
-    check(runs == [["codex.exe", "queue", "--thread", "thread-1", "--message", "hello"]], "codex wake runs the queue command once")
-    check(wake.CodexQueueWaker("t", lambda t: None, which=lambda name: None).wake("x", {}) is False, "no codex command means no wake")
-
-    class Done:
-        returncode = 3
-
-    bad = wake.CodexQueueWaker("t", lambda t: None, run=lambda argv, **k: Done(), which=lambda name: "codex")
-    bad.wake("x", {})
-    check(wait_for(bad.failed.is_set), "a codex queue that exits non-zero is reported as failed")
-
-    def boom(argv, **k):
-        raise subprocess.TimeoutExpired(argv, 1)
-
-    slow_fail = wake.CodexQueueWaker("t", lambda t: None, run=boom, which=lambda name: "codex")
-    slow_fail.wake("x", {})
-    check(wait_for(slow_fail.failed.is_set), "and so is one that times out")
-
-
 def test_websocket_client():
     def happy(service, conn, n):
         conn.sendall(frame(1, b"hel", final=False) + frame(9, b"p1") + frame(0, b"lo"))
@@ -297,183 +236,179 @@ def test_websocket_client():
     check(ws.endpoint("https://teammatecomms.app") == ("teammatecomms.app", 443, True), "an https address is accepted")
 
 
-def test_session():
-    sent = []
-    hold = threading.Event()
-
-    def script(service, conn, n):
-        if n == 1:
-            conn.sendall(state(2, 5))
-            hold.wait(5)
-            conn.sendall(state(3, 6, urgent=True))
-            time.sleep(0.3)
-            return
-        conn.sendall(state(3, 6))
-        time.sleep(0.2)
-        conn.sendall(state(0, 6))
-        time.sleep(0.2)
-        conn.sendall(frame(1, json.dumps({"t": "replaced"}).encode()))
-        time.sleep(0.5)
-
-    service = FakeService(script)
-    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
-    check(session.register({"ticket": "nope"}).get("refused") is not None, "a value that is not a ticket is refused")
-    check(session.register({"ticket": TICKET, "url": "https://evil.example"}).get("refused") is not None, "an extra argument such as an address is refused")
-    check(service.connections == 0, "and nothing was dialled")
-    got = session.register({"ticket": TICKET})
-    check(got == {"linked": True, "agent": "Ada", "unread": 2, "urgent": False}, f"register reports the first state: {got}")
-    check(session.register({"ticket": TICKET}).get("note") == "already linked with this ticket", "the same ticket again does nothing")
-    hold.set()
-    check(not wait_for(lambda: sent, 0.3), "nothing wakes the session before it is initialized")
-    session.initialized.set()
-    session.tick()
-    check(wait_for(lambda: len(sent) == 1), "new mail wakes the session through the channel")
-    note = sent[0]
-    check(note["method"] == "notifications/claude/channel" and "3 unread" in note["params"]["content"] and "Urgent." in note["params"]["content"]
-          and note["params"]["meta"] == {"count": "3", "agent": "Ada"}, f"with the right text and meta: {note}")
-    check(wait_for(lambda: service.connections == 2, 12), "a dropped connection is dialled again")
-    check(wait_for(lambda: len(sent) == 2, 5), "being replaced tells the session once")
-    check("no longer linked" in sent[1]["params"]["content"] and "registered again" in sent[1]["params"]["content"], "and says why")
-    time.sleep(1.2)
-    check(service.connections == 2 and session.link is None, "after being replaced it does not dial again")
-    check(len(sent) == 2, "the reconnect's first state did not wake again for mail already announced")
-    session.close()
-    service.close()
-
-    service = FakeService(lambda s, conn, n: None, status=401)
-    sent = []
-    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
-    session.initialized.set()
-    got = session.register({"ticket": TICKET})
-    check("refused" in got and "no longer accepted" in got["refused"] and got.get("retry") is True, f"a refused ticket is reported by register: {got}")
-    shown = session.link_from_reply({"reply": json.dumps({"agent": "Ada", "key": "k", "link_ticket": TICKET})})
-    check(shown["wake_linked"] is False and "Call register once more" in shown["wake"] and shown["key"] == "k", f"through the hook a refused ticket suggests one retry: {shown}")
-    time.sleep(0.5)
-    check(service.connections == 2, "and neither attempt is retried")
-    service.close()
-
-    def late_script(service, conn, n):
-        time.sleep(0.6)
-        conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode()))
-        time.sleep(0.3)
-        conn.sendall(frame(1, json.dumps({"t": "displaced"}).encode()))
-        time.sleep(0.5)
-
-    service = FakeService(late_script)
-    sent = []
-    server.FIRST_STATE_SECONDS = 0.2
-    session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
-    session.initialized.set()
-    got = session.register({"ticket": TICKET})
-    server.FIRST_STATE_SECONDS = 15
-    check(got.get("linked") is False and "still connecting" in got.get("note", ""), f"register says so when the service has not answered yet: {got}")
-    check(wait_for(lambda: len(sent) >= 1), "and the late first state then wakes the session, since nobody reported it")
-    check("rm -rf" not in json.dumps(sent[0]) and "this agent" in sent[0]["params"]["content"], "an agent name with unsafe characters never reaches the wake")
-    check(wait_for(lambda: len(sent) >= 2) and "more than three" in sent[1]["params"]["content"], "a displaced program says why it stopped")
-    service.close()
-
-    def raising(message):
-        raise BrokenPipeError()
-
-    service = FakeService(lambda s, conn, n: (conn.sendall(state(0, 1)), time.sleep(0.3), conn.sendall(state(1, 2)), time.sleep(1.5)))
-    session = server.Session(send=raising, env={"TEAMMATE_COMMS_URL": service.url})
-    session.initialized.set()
-    session.register({"ticket": TICKET})
-    time.sleep(1.0)
-    check(session.link is not None and session.link.is_alive() and session.memory["pending"], "a wake that cannot be written does not kill the link")
-    session.close()
-    service.close()
-
-    failing = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
-    failing.link = object()
-    failing.waker = wake.CodexQueueWaker("t", lambda t: None, which=lambda name: None)
-    failing.waker.failed.set()
-    failing.memory.update(seeded=True, unread=1)
-    failing.tick()
-    check(failing.memory["pending"] and failing.memory["failures"] == 1 and not failing.waker.failed.is_set(), "a failed codex wake is queued for a retry")
-
-    codex = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
-    check("thread id" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex needs its thread id")
-    check("thread id" in codex.register({"ticket": TICKET, "harness_session": "--bad"}).get("refused", ""), "and a safe one")
-    shown = codex.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": TICKET}), "session": "--bad"})
-    check(shown["wake_linked"] is False and "thread id" in shown["wake"] and "link_ticket" not in shown and "will not help" in shown["wake"],
-          f"the hook reports a Codex session it cannot use, without suggesting a retry: {shown}")
-
-    service = FakeService(lambda s, conn, n: (conn.sendall(state(4, 7)), time.sleep(1.0)))
-    hooked = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
-    reply = {"agent": "Ada", "key": "k", "unread": 4, "link_ticket": TICKET, "wake": "plugin missing"}
-    shown = hooked.link_from_reply({"reply": json.dumps(reply), "session": "abc"})
-    check(shown == {"agent": "Ada", "key": "k", "unread": 4, "wake_linked": True}, f"the hook links and hides the ticket: {shown}")
-    check(service.connections == 1, "with one connection")
-    hooked.close()
-    service.close()
-
-    service = FakeService(lambda s, conn, n: (conn.sendall(state(n, n)), time.sleep(1.5)))
-    twice = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
-    answers = []
-    other = TICKET[:-1] + ("A" if TICKET[-1] != "A" else "B")
-    threads = [threading.Thread(target=lambda t=t: answers.append(twice.register({"ticket": t}))) for t in (TICKET, other)]
-    started = time.monotonic()
-    [t.start() for t in threads]
-    [t.join(10) for t in threads]
-    check(len(answers) == 2 and all(a.get("linked") is True for a in answers) and time.monotonic() - started < 8,
-          f"two registrations at once are taken in turn and neither waits out the clock: {answers}")
-    check(twice.link is not None and twice.link.ticket in (TICKET, other) and service.connections == 2, "and the later one holds the link")
-    twice.close()
-    service.close()
-
-    big = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": "https://example.invalid"})
-    check(big.link_from_reply({"reply": json.dumps({"link_ticket": TICKET, "pad": "x" * 20000})}) is None
-          and big.link_from_reply({"reply": [1]}) is None and big.link_from_reply([1]) is None and big.link is None,
-          "an oversized or mistyped reply is left alone")
-
-    idle = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": "https://example.invalid"})
-    check(idle.link_from_reply({"reply": json.dumps({"refused": "sign in"})}) is None, "a reply without a ticket is left as it is")
-    check(idle.link_from_reply({"reply": "not json"}) is None and idle.link_from_reply({}) is None and idle.link is None, "and so is anything unreadable")
-    shown = idle.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": None, "wake": None})})
-    check(shown == {"agent": "Ada", "wake_linked": False, "wake": shown["wake"]} and "inbox" in shown["wake"], f"a service that does not link says so: {shown}")
-    shown = idle.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": "nope"})})
-    check(shown["wake_linked"] is False and "not linked for waking" in shown["wake"] and "nope" not in json.dumps(shown), f"a malformed ticket is reported, not shown: {shown}")
+def event(session, reply=None, **more):
+    data = {"session_id": session, **more}
+    if reply is not None:
+        data["tool_response"] = [{"type": "text", "text": json.dumps(reply)}]
+    return data
 
 
-def test_stdio():
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "local"), TEAMMATE_COMMS_URL="http://127.0.0.1:9")
-    proc = subprocess.Popen([sys.executable, "-m", "teammate_link.server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=env)
+def test_rules():
+    check(hooks.origin_for(ticket_for("staging"), {}) == "https://staging.teammatecomms.app", "a staging ticket dials staging")
+    check(hooks.origin_for(ticket_for("production"), {}) == "https://teammatecomms.app", "a production ticket dials production")
+    check(hooks.origin_for(ticket_for("https://evil.example"), {}) is None and hooks.origin_for(TICKET, {}) is None, "nothing else in a ticket names an address")
+    check(hooks.origin_for(TICKET, {"TEAMMATE_COMMS_URL": "https://self.example/"}) == "https://self.example", "the environment setting wins, for self-hosting")
 
-    def ask(message):
-        proc.stdin.write((json.dumps(message) + "\n").encode())
-        proc.stdin.flush()
-        return json.loads(proc.stdout.readline().decode("utf-8"))
+    memory = {"announced": 5, "nudges": 0, "nudged_at": 0}
+    check(hooks.due(memory, {"unread": 0, "latest": 5}, 1000) == (False, False), "no mail, no wake")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 1000) == (True, True) and memory["announced"] == 6, "new mail wakes once")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 1060) == (False, False), "the same mail does not wake again at once")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 1121) == (True, True) and memory["nudges"] == 1, "unread mail is mentioned again after two minutes")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 1300) == (False, False), "then after four")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 1362) == (True, True) and hooks.due(memory, {"unread": 1, "latest": 6}, 1850) == (True, True), "and eight")
+    check(hooks.due(memory, {"unread": 1, "latest": 6}, 99999) == (False, False), "and then no more")
+    check(hooks.due(memory, {"unread": 0, "latest": 6}, 99999) == (False, True) and memory["nudges"] == 0, "reading the inbox resets that")
+    check("3 unread" in hooks.wake_text("Ada", 3, True) and "Urgent." in hooks.wake_text("Ada", 3, True) and "Urgent" not in hooks.wake_text("Ada", 1, False), "the wake line counts and flags urgent mail")
 
-    try:
-        init = ask({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        check(init["result"]["capabilities"] == {"experimental": {"claude/channel": {}}, "tools": {}}, "initialize declares the channel")
-        proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-        tools = ask({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
-        check(tools == [], "no tool is offered to the agent")
-        gone = ask({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "register", "arguments": {"ticket": TICKET}}})
-        check(gone["error"]["code"] == -32602, "the old register tool is gone")
-        quiet = ask({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "link", "arguments": {"reply": "{}"}}})
-        check(json.loads(quiet["result"]["content"][0]["text"]) == {}, "the hook tool leaves a reply without a ticket alone")
-        bad = ask({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "link", "arguments": {"reply": json.dumps({"agent": "Ada", "link_ticket": "x"})}}})
-        verdict = json.loads(bad["result"]["content"][0]["text"])["hookSpecificOutput"]
+
+def test_register_hook():
+    with tempfile.TemporaryDirectory() as folder:
+        service = FakeService(lambda s, conn, n: (conn.sendall(state(2, 7)), time.sleep(0.3)))
+        env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
+        reply = {"agent": "Ada", "key": "k", "unread": 2, "latest": 7, "link_ticket": TICKET, "wake": "plugin missing"}
+        shown = hooks.after_register(event("s1", reply), env)
+        check(shown == {"agent": "Ada", "key": "k", "unread": 2, "latest": 7, "wake_linked": True}, f"register links and hides the ticket: {shown}")
+        saved = hooks.Store(env).load("s1")
+        check(saved["ticket"] == TICKET and saved["url"] == service.url and saved["announced"] == 7 and saved["agent"] == "Ada", f"and remembers the link for this session: {saved}")
+        check("authorization: bearer " + TICKET in service.requests[0].lower(), "the ticket travels in the header")
+        check(hooks.after_register(event("s1", {"refused": "sign in"}), env) is None, "a reply without a ticket is left as it is")
+        check(hooks.after_register({"session_id": "s1", "tool_response": "not json"}, env) is None and hooks.after_register({"session_id": "s1"}, env) is None, "and so is anything unreadable")
+        check(hooks.after_register(event("s1", {"link_ticket": TICKET, "pad": "x" * 20000}), env) is None, "or oversized")
+        shown = hooks.after_register(event("s1", {"agent": "Ada", "link_ticket": None, "wake": None}), env)
+        check(shown["wake_linked"] is False and "inbox" in shown["wake"], f"a service that does not link says so: {shown}")
+        shown = hooks.after_register(event("../x", reply), env)
+        check(shown["wake_linked"] is False and "link_ticket" not in shown and not list(Path(folder).glob("*.json")), f"an unsafe session id is never used as a file name: {shown}")
+        shown = hooks.after_register(event("s2", {"agent": "Ada", "link_ticket": "nope"}), env)
+        check(shown["wake_linked"] is False and "nope" not in json.dumps(shown), f"a malformed ticket is reported, not shown: {shown}")
+        shown = hooks.after_register(event("s3", {"agent": "Ada", "link_ticket": TICKET}), {"CLAUDE_PLUGIN_DATA": folder})
+        check(shown["wake_linked"] is False and hooks.Store(env).load("s3") is None, "a ticket for an unknown stage is not dialled")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: None, status=401)
+        env["TEAMMATE_COMMS_URL"] = service.url
+        shown = hooks.after_register(event("s1", reply), env)
+        check(shown["wake_linked"] is False and "refused the link" in shown["wake"] and hooks.Store(env).load("s1") is None, f"a refused link is reported and forgotten: {shown}")
+        service.close()
+
+        env["TEAMMATE_COMMS_URL"] = "http://127.0.0.1:9"
+        shown = hooks.after_register(event("s4", reply), env)
+        check(shown["wake_linked"] is False and "still connecting" in shown["wake"] and hooks.Store(env).load("s4") is not None, f"an unreachable service leaves the link pending: {shown}")
+
+        hooks.after_remove(event("s4", tool_input={"name": "Bob"}), env)
+        check(hooks.Store(env).load("s4") is not None, "removing another agent keeps this session's link")
+        hooks.after_remove(event("s4", tool_input={"name": "ada"}), env)
+        check(hooks.Store(env).load("s4") is None, "removing yourself forgets it")
+
+
+def test_listen_hook():
+    with tempfile.TemporaryDirectory() as folder:
+        gate = threading.Event()
+
+        def script(service, conn, n):
+            conn.sendall(state(0, 5))
+            gate.wait(5)
+            conn.sendall(state(1, 6, urgent=True))
+            time.sleep(0.5)
+
+        service = FakeService(script)
+        env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
+        store = hooks.Store(env)
+        check(hooks.listen(event("s1"), env) == 0 and service.connections == 0, "a session that never registered does not listen")
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada", "announced": 5, "nudges": 0, "nudged_at": 0})
+        out, result = io.StringIO(), []
+        first = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
+        first.start()
+        check(wait_for(lambda: service.connections == 1), "a registered session listens")
+        check(hooks.listen(event("s1"), env) == 0 and service.connections == 1, "a second listener for the same session steps aside")
+        time.sleep(0.4)
+        check(first.is_alive() and out.getvalue() == "", "mail already announced does not wake")
+        gate.set()
+        first.join(5)
+        check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue() and "Ada" in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
+        check(store.load("s1")["announced"] == 6, "and is remembered as announced")
+        service.close()
+
+        def quiet(service, conn, n):
+            conn.sendall(state(1, 6))
+            time.sleep(3)
+
+        service = FakeService(quiet)
+        data = store.load("s1")
+        data.update(url=service.url, nudged_at=time.time())
+        store.save("s1", data)
+        out, result = io.StringIO(), []
+        again = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
+        again.start()
+        check(wait_for(lambda: service.connections == 1) and again.is_alive(), "the next listener waits on the same unread mail without waking")
+        store.pause("s1", True)
+        again.join(5)
+        check(result == [0] and out.getvalue() == "" and store.load("s1") is not None, "a session that ends stops its listener quietly and keeps its link for a resume")
+        service.close()
+
+        def replaced(service, conn, n):
+            conn.sendall(state(0, 6))
+            time.sleep(0.2)
+            conn.sendall(frame(1, json.dumps({"t": "replaced"}).encode()))
+            time.sleep(0.5)
+
+        service = FakeService(replaced)
+        data = store.load("s1")
+        data["url"] = service.url
+        store.save("s1", data)
+        out = io.StringIO()
+        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "no longer linked" in out.getvalue() and "registered again" in out.getvalue(), f"being replaced tells the agent once: {out.getvalue()!r}")
+        check(store.load("s1") is None and not store.paused("s1"), "and forgets the link")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode())), time.sleep(0.5)))
+        store.save("s9", {"ticket": TICKET, "url": service.url, "agent": None, "announced": 0, "nudges": 0, "nudged_at": 0})
+        out = io.StringIO()
+        check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "this agent" in out.getvalue(), "an unsafe agent name never reaches the wake line")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: None, status=401)
+        store.save("s8", {"ticket": TICKET, "url": service.url, "agent": "Ada", "announced": 0, "nudges": 0, "nudged_at": 0})
+        out = io.StringIO()
+        check(hooks.listen(event("s8"), env, out=out) == hooks.WAKE_EXIT and "no longer accepted" in out.getvalue() and service.connections == 1, "an expired link is reported once and not retried")
+        service.close()
+
+
+def test_command():
+    with tempfile.TemporaryDirectory() as folder:
+        service = FakeService(lambda s, conn, n: (conn.sendall(state(0, 1)), time.sleep(0.3)))
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=folder, TEAMMATE_COMMS_URL=service.url)
+
+        def run(mode, data):
+            return subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), mode], input=json.dumps(data).encode(),
+                                  capture_output=True, env=env, timeout=30)
+
+        done = run("register", event("s1", {"agent": "Ada", "key": "k", "latest": 1, "link_ticket": TICKET}))
+        verdict = json.loads(done.stdout)["hookSpecificOutput"]
         seen = json.loads(verdict["updatedToolOutput"][0]["text"])
-        check(verdict["hookEventName"] == "PostToolUse" and seen["wake_linked"] is False and "link_ticket" not in seen, f"the hook tool answers in hook form: {verdict}")
-        other = ask({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
-        check(other["error"]["code"] == -32602, "no other tool exists")
-        check(ask({"jsonrpc": "2.0", "id": 5, "method": "nope"})["error"]["code"] == -32601, "unknown methods are refused")
-        check(ask([1, 2])["error"]["code"] == -32600, "a frame that is not an object is refused")
-    finally:
-        proc.stdin.close()
-        check(proc.wait(10) == 0, "the program exits when its input closes")
+        check(done.returncode == 0 and verdict["hookEventName"] == "PostToolUse" and seen == {"agent": "Ada", "key": "k", "latest": 1, "wake_linked": True}, f"the register hook answers in hook form: {seen}")
+        check(TICKET not in done.stdout.decode() and TICKET not in done.stderr.decode(), "and never prints the ticket")
+        quiet = run("register", event("s1", {"refused": "x"}))
+        check(quiet.returncode == 0 and quiet.stdout == b"", "it prints nothing when there is nothing to change")
+        check(run("listen", event("nobody")).returncode == 0, "the listen hook ends at once for an unregistered session")
+        check(run("pause", event("s1")).returncode == 0 and hooks.Store(env).paused("s1"), "the session-end hook marks the session")
+        listener = subprocess.Popen([sys.executable, str(ROOT / "local" / "launch.py"), "listen"], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        listener.stdin.write(json.dumps({"session_id": "s1"}).encode())
+        listener.stdin.close()
+        check(wait_for(lambda: not hooks.Store(env).paused("s1"), 15) and listener.poll() is None, "and the next listener clears the mark and keeps listening")
+        listener.kill()
+        listener.wait(10)
+        check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0, "anything unexpected is a quiet no-op")
+        service.close()
 
 
 if __name__ == "__main__":
-    server.POLL_SECONDS = 0.2
-    test_wake_rules()
+    hooks.POLL_SECONDS = 0.2
+    hooks.PROBE_SECONDS = 2
+    test_rules()
     test_websocket_client()
-    test_session()
-    test_stdio()
+    test_register_hook()
+    test_listen_hook()
+    test_command()
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
