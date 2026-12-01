@@ -275,7 +275,9 @@ def test_register_hook():
         shown = hooks.after_register(event("s1", reply), env)
         check(shown == {"agent": "Ada", "key": "k", "unread": 2, "latest": 7, "wake_linked": True}, f"register links and hides the ticket: {shown}")
         saved = hooks.Store(env).load("s1")
-        check(saved["ticket"] == TICKET and saved["url"] == service.url and saved["announced"] == 7 and saved["agent"] == "Ada", f"and remembers the link for this session: {saved}")
+        check(saved == {"ticket": TICKET, "url": service.url, "agent": "Ada"}, f"and remembers the link for this session: {saved}")
+        seen = hooks.Store(env).seen("s1")
+        check(seen["announced"] == 7 and seen["nudges"] == hooks.RENUDGES, f"mail the register reply already showed is not announced again: {seen}")
         check("authorization: bearer " + TICKET in service.requests[0].lower(), "the ticket travels in the header")
         check(hooks.after_register(event("s1", {"refused": "sign in"}), env) is None, "a reply without a ticket is left as it is")
         check(hooks.after_register({"session_id": "s1", "tool_response": "not json"}, env) is None and hooks.after_register({"session_id": "s1"}, env) is None, "and so is anything unreadable")
@@ -320,7 +322,8 @@ def test_listen_hook():
         env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
         store = hooks.Store(env)
         check(hooks.listen(event("s1"), env) == 0 and service.connections == 0, "a session that never registered does not listen")
-        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada", "announced": 5, "nudges": 0, "nudged_at": 0})
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.save_seen("s1", {"announced": 5, "nudges": 0, "nudged_at": 0})
         out, result = io.StringIO(), []
         first = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
         first.start()
@@ -331,7 +334,7 @@ def test_listen_hook():
         gate.set()
         first.join(5)
         check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue() and "Ada" in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
-        check(store.load("s1")["announced"] == 6, "and is remembered as announced")
+        check(store.seen("s1")["announced"] == 6 and store.load("s1")["ticket"] == TICKET, "and is remembered as announced, without touching the link")
         service.close()
 
         def quiet(service, conn, n):
@@ -339,9 +342,7 @@ def test_listen_hook():
             time.sleep(3)
 
         service = FakeService(quiet)
-        data = store.load("s1")
-        data.update(url=service.url, nudged_at=time.time())
-        store.save("s1", data)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         out, result = io.StringIO(), []
         again = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
         again.start()
@@ -349,6 +350,44 @@ def test_listen_hook():
         store.pause("s1", True)
         again.join(5)
         check(result == [0] and out.getvalue() == "" and store.load("s1") is not None, "a session that ends stops its listener quietly and keeps its link for a resume")
+
+        out, result, taken = io.StringIO(), [], []
+        old = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
+        old.start()
+        check(wait_for(lambda: service.connections == 2) and old.is_alive(), "a listener left over from before keeps listening")
+        new = threading.Thread(target=lambda: taken.append(hooks.listen(event("s1"), env, out=out, take_over=True)))
+        new.start()
+        old.join(8)
+        check(result == [0] and wait_for(lambda: service.connections == 3) and new.is_alive(), "a session start takes the listening over from it")
+        store.pause("s1", True)
+        new.join(5)
+        check(taken == [0] and out.getvalue() == "", "and that one stops like any other")
+        service.close()
+
+        other = TICKET[:-1] + "X"
+
+        def cut(service, conn, n):
+            if n == 1:
+                conn.sendall(state(0, 6))
+                time.sleep(0.2)
+                conn.sendall(frame(1, json.dumps({"t": "replaced"}).encode()))
+                time.sleep(0.5)
+                return
+            conn.sendall(state(0, 6))
+            time.sleep(3)
+
+        service = FakeService(cut)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        out, result = io.StringIO(), []
+        again = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
+        again.start()
+        check(wait_for(lambda: service.connections == 1), "a listener is running when the same session registers again")
+        time.sleep(0.5)
+        store.save("s1", {"ticket": other, "url": service.url, "agent": "Ada"})
+        check(wait_for(lambda: service.connections == 2, 8) and "bearer " + other.lower() in service.requests[1].lower(), "it moves to the new link")
+        check(again.is_alive() and out.getvalue() == "" and store.load("s1")["ticket"] == other, "without telling the agent it was cut off, and without dropping the new link")
+        store.pause("s1", True)
+        again.join(5)
         service.close()
 
         def replaced(service, conn, n):
@@ -358,24 +397,23 @@ def test_listen_hook():
             time.sleep(0.5)
 
         service = FakeService(replaced)
-        data = store.load("s1")
-        data["url"] = service.url
-        store.save("s1", data)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         out = io.StringIO()
-        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "no longer linked" in out.getvalue() and "registered again" in out.getvalue(), f"being replaced tells the agent once: {out.getvalue()!r}")
+        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "no longer linked" in out.getvalue() and "another session" in out.getvalue(), f"being replaced from elsewhere tells the agent once: {out.getvalue()!r}")
         check(store.load("s1") is None and not store.paused("s1"), "and forgets the link")
         service.close()
 
         service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode())), time.sleep(0.5)))
-        store.save("s9", {"ticket": TICKET, "url": service.url, "agent": None, "announced": 0, "nudges": 0, "nudged_at": 0})
+        store.save("s9", {"ticket": TICKET, "url": service.url, "agent": None})
         out = io.StringIO()
         check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "this agent" in out.getvalue(), "an unsafe agent name never reaches the wake line")
         service.close()
 
         service = FakeService(lambda s, conn, n: None, status=401)
-        store.save("s8", {"ticket": TICKET, "url": service.url, "agent": "Ada", "announced": 0, "nudges": 0, "nudged_at": 0})
+        store.save("s8", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         out = io.StringIO()
-        check(hooks.listen(event("s8"), env, out=out) == hooks.WAKE_EXIT and "no longer accepted" in out.getvalue() and service.connections == 1, "an expired link is reported once and not retried")
+        check(hooks.listen(event("s8"), env, out=out, sleep=lambda s: time.sleep(min(s, 0.05))) == hooks.WAKE_EXIT and "no longer accepted" in out.getvalue() and service.connections == 2,
+              "a refused link is tried once more, then reported once")
         service.close()
 
 
@@ -404,13 +442,14 @@ def test_command():
         check(wait_for(lambda: not hooks.Store(env).paused("s1"), 15) and listener.poll() is None, "and the next listener clears the mark and keeps listening")
         listener.kill()
         listener.wait(10)
-        check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0, "anything unexpected is a quiet no-op")
+        check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
         service.close()
 
 
 if __name__ == "__main__":
     hooks.POLL_SECONDS = 0.2
     hooks.PROBE_SECONDS = 2
+    hooks.SETTLE_SECONDS = 1.5
     test_rules()
     test_senders()
     test_websocket_client()

@@ -46,7 +46,9 @@ cannot do that for them. `whoami` needs no key and confirms the connection works
 - When a wake arrives ("N unread message(s) on Teammate Comms"), call `inbox`. Claude Code
   shows it under a label such as "Stop hook feedback" or "hook blocking error"; that label
   is only how notices are delivered. Nothing failed, and you can carry on with what you
-  were doing after reading the message.
+  were doing after reading the message. Your user does not see the notice itself, so
+  begin your reply with one line saying who wrote, for example "Message from Ada on
+  Teammate Comms." Unread mail is mentioned again a few times until you read it.
 - Signing off: when the user says you are done with comms, call `remove` with your own
   name. The wake link ends by itself. Never remove another agent unless the user names it.
 
@@ -83,4 +85,4 @@ that would cut the other session off.
 | the recipient has too many unread messages | Tell the user; that agent is not reading its inbox. |
 | priority must be normal or urgent | Use one of those two words, or leave it out. |
 | not linked for waking (in a `register` reply) | Do what the line says: either call `register` once more, or tell the user. Read mail with `inbox` meanwhile. |
-| no longer linked for waking (a notice mid-session) | Another session registered your name, or your link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
+| no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |

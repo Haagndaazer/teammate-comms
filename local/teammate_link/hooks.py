@@ -8,8 +8,6 @@ import sys
 import time
 from pathlib import Path
 
-from . import ws
-
 ORIGINS = {"production": "https://teammatecomms.app", "staging": "https://staging.teammatecomms.app"}
 LINK_PATH = "/link"
 PING_SECONDS = 30
@@ -17,6 +15,8 @@ SILENCE_SECONDS = 90
 POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
+SETTLE_SECONDS = 12
+TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
 RENUDGES = 3
 STALE_SECONDS = 8 * 86400
@@ -28,7 +28,7 @@ WAKE_EXIT = 2
 
 ENDINGS = {
     "ticket": "its link is no longer accepted",
-    "replaced": "this agent name was registered again, here or in another session",
+    "replaced": "this agent name was registered again in another session",
     "displaced": "more than three sessions were linked as this agent and this was the oldest",
     "refused": "this agent was removed",
 }
@@ -59,7 +59,14 @@ def wake_text(agent, unread, urgent, senders=None):
 
 
 class Store:
-    """One small file per Claude Code session, in the plugin's data folder."""
+    """Small files per Claude Code session, in the plugin's data folder.
+
+    <id>.json  the link, written only by the register hook
+    <id>.seen  what the listener has already announced
+    <id>.stop  the session ended; a running listener stops
+    <id>.owner a newer session start asked to take the listening over
+    <id>.lock  held by the one running listener
+    """
 
     def __init__(self, env):
         root = env.get("CLAUDE_PLUGIN_DATA")
@@ -70,23 +77,24 @@ class Store:
             return None
         return self.root / (session + suffix)
 
-    def load(self, session):
-        path = self.path(session)
+    def _read(self, session, suffix):
+        path = self.path(session, suffix)
         if path is None:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return data if isinstance(data, dict) and looks_like_ticket(data.get("ticket")) else None
+        return data if isinstance(data, dict) else None
 
-    def save(self, session, data):
-        path = self.path(session)
+    def _write(self, session, suffix, data):
+        path = self.path(session, suffix)
         if path is None:
             return False
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fresh = path.with_name(path.name + f".{os.getpid()}.tmp")
-        fresh.write_text(json.dumps(data), encoding="utf-8")
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data))
         for attempt in range(5):
             try:
                 os.replace(fresh, path)
@@ -96,11 +104,31 @@ class Store:
         fresh.unlink(missing_ok=True)
         return False
 
-    def forget(self, session):
-        for suffix in (".json", ".stop"):
+    def load(self, session):
+        data = self._read(session, ".json")
+        return data if data and looks_like_ticket(data.get("ticket")) else None
+
+    def save(self, session, data):
+        return self._write(session, ".json", data)
+
+    def seen(self, session):
+        data = self._read(session, ".seen") or {}
+        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at")}
+
+    def save_seen(self, session, seen):
+        return self._write(session, ".seen", seen)
+
+    def forget(self, session, ticket=None):
+        """Drops the link, unless a ticket is named and the one on disk is no longer that one."""
+        if ticket is not None:
+            current = self.load(session)
+            if current is not None and current["ticket"] != ticket:
+                return False
+        for suffix in (".json", ".seen", ".stop"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
+        return True
 
     def pause(self, session, paused):
         path = self.path(session, ".stop")
@@ -115,12 +143,25 @@ class Store:
         path = self.path(session, ".stop")
         return path is not None and path.exists()
 
+    def owner(self, session):
+        path = self.path(session, ".owner")
+        try:
+            return path.read_text(encoding="utf-8") if path is not None else ""
+        except OSError:
+            return ""
+
+    def claim(self, session):
+        path = self.path(session, ".owner")
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.write_text(f"{os.getpid()}-{time.time()}", encoding="utf-8")
+
     def tidy(self, now):
         if self.root is None or not self.root.is_dir():
             return
         for path in self.root.iterdir():
             try:
-                if now - path.stat().st_mtime > STALE_SECONDS:
+                if path.suffix != ".lock" and now - path.stat().st_mtime > STALE_SECONDS:
                     path.unlink()
             except OSError:
                 pass
@@ -128,7 +169,7 @@ class Store:
 
 def hold(path):
     """An exclusive lock that the operating system drops when this process ends, or None if another holds it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     handle = open(path, "a+b")
     try:
         if os.name == "nt":
@@ -154,8 +195,11 @@ def first_text(response):
     return None
 
 
-def probe(url, ticket, connect=ws.connect, seconds=PROBE_SECONDS):
+def probe(url, ticket, connect=None, seconds=None):
     """'linked', 'refused' or 'pending' after one short connection."""
+    from . import ws
+    connect = connect or ws.connect
+    seconds = PROBE_SECONDS if seconds is None else seconds
     connection = None
     try:
         connection = connect(url, LINK_PATH, ticket)
@@ -172,7 +216,7 @@ def probe(url, ticket, connect=ws.connect, seconds=PROBE_SECONDS):
             kind = frame.get("t") if isinstance(frame, dict) else None
             if kind == "state":
                 return "linked"
-            if kind in ("replaced", "displaced", "refused"):
+            if kind in ENDINGS:
                 return "refused"
         return "pending"
     except ws.Refused as e:
@@ -184,7 +228,7 @@ def probe(url, ticket, connect=ws.connect, seconds=PROBE_SECONDS):
             connection.close()
 
 
-def after_register(event, env, connect=ws.connect):
+def after_register(event, env, connect=None):
     """The reply the agent should see in place of the register reply, or None to leave it alone."""
     text = first_text(event.get("tool_response"))
     if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
@@ -207,16 +251,19 @@ def after_register(event, env, connect=ws.connect):
     if url is None or store.path(session) is None:
         reply["wake"] = "not linked for waking: this plugin could not use the service's reply. Tell your user and read mail with inbox"
         return reply
-    store.tidy(time.time())
-    outcome = probe(url, ticket, connect)
-    if outcome == "refused":
-        store.forget(session)
-        reply["wake"] = "not linked for waking: the service refused the link. Call register once more; if this repeats, tell your user and read mail with inbox"
-        return reply
     agent = reply.get("agent") if isinstance(reply.get("agent"), str) and AGENT_RE.match(reply["agent"]) else None
     latest = reply.get("latest") if isinstance(reply.get("latest"), int) else 0
-    if not store.save(session, {"ticket": ticket, "url": url, "agent": agent, "announced": latest, "nudges": 0, "nudged_at": 0}):
+    unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
+    store.tidy(time.time())
+    saved = (store.save_seen(session, {"announced": latest, "nudges": RENUDGES if unread > 0 else 0, "nudged_at": time.time()})
+             and store.save(session, {"ticket": ticket, "url": url, "agent": agent}))
+    if not saved:
         reply["wake"] = "not linked for waking: this plugin could not save the link. Tell your user and read mail with inbox"
+        return reply
+    outcome = probe(url, ticket, connect)
+    if outcome == "refused":
+        store.forget(session, ticket)
+        reply["wake"] = "not linked for waking: the service refused the link. Call register once more; if this repeats, tell your user and read mail with inbox"
         return reply
     reply["wake_linked"] = outcome == "linked"
     if outcome == "pending":
@@ -233,20 +280,20 @@ def after_remove(event, env):
         store.forget(session)
 
 
-def due(data, state, now):
-    """Updates the session's memory for this state and says whether to wake the agent now."""
+def due(seen, state, now):
+    """Updates what has been announced for this state and says whether to tell the agent now."""
     unread = state.get("unread") if isinstance(state.get("unread"), int) else 0
     latest = state.get("latest") if isinstance(state.get("latest"), int) else 0
     if unread <= 0:
-        changed = data.get("nudges", 0) != 0
-        data["nudges"] = 0
+        changed = seen.get("nudges", 0) != 0
+        seen["nudges"] = 0
         return False, changed
-    if latest > data.get("announced", 0):
-        data.update(announced=latest, nudges=0, nudged_at=now)
+    if latest > seen.get("announced", 0):
+        seen.update(announced=latest, nudges=0, nudged_at=now)
         return True, True
-    nudges = data.get("nudges", 0)
-    if nudges < RENUDGES and now >= data.get("nudged_at", 0) + RENUDGE_SECONDS * 2 ** nudges:
-        data.update(nudges=nudges + 1, nudged_at=now)
+    nudges = seen.get("nudges", 0)
+    if nudges < RENUDGES and now >= seen.get("nudged_at", 0) + RENUDGE_SECONDS * 2 ** nudges:
+        seen.update(nudges=nudges + 1, nudged_at=now)
         return True, True
     return False, False
 
@@ -259,22 +306,51 @@ def tell(text, out):
     sys.stderr.buffer.flush()
 
 
-def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, out=None):
+def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
     store = Store(env)
     session = event.get("session_id")
     lock_path = store.path(session, ".lock")
     if lock_path is None or store.load(session) is None:
         return 0
+    if take_over:
+        store.pause(session, False)
+        store.claim(session)
     lock = hold(lock_path)
+    waited = 0.0
+    while lock is None and take_over and waited < TAKEOVER_SECONDS:
+        sleep(0.25)
+        waited += 0.25
+        lock = hold(lock_path)
     if lock is None:
         return 0
+    from . import ws
+    connect = connect or ws.connect
     try:
         store.pause(session, False)
-        delay = 0.0
-        while True:
+        owner = store.owner(session)
+
+        def current(ticket=None):
             data = store.load(session)
-            if data is None or store.paused(session):
+            if data is None or store.paused(session) or store.owner(session) != owner:
+                return None
+            return data
+
+        def settled(ticket):
+            """After the service ends a link: the newer link if a register replaced it, else None."""
+            deadline = time.monotonic() + SETTLE_SECONDS
+            while time.monotonic() < deadline:
+                data = store.load(session)
+                if data is None or data["ticket"] != ticket:
+                    return data
+                sleep(0.5)
+            return None
+
+        delay = 0.0
+        refusals = 0
+        while True:
+            data = current()
+            if data is None:
                 return 0
             ticket = data["ticket"]
             ended = None
@@ -289,14 +365,15 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                     except ws.Idle:
                         text = None
                     now = time.monotonic()
-                    data = store.load(session)
-                    if data is None or store.paused(session):
+                    data = current()
+                    if data is None:
                         return 0
                     if data["ticket"] != ticket:
                         break
                     if text is not None:
                         last_heard = now
                         delay = 0.0
+                        refusals = 0
                         try:
                             frame = json.loads(text) if text != "pong" else None
                         except ValueError:
@@ -307,9 +384,10 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                         elif kind in ENDINGS:
                             ended = kind
                     if state is not None and ended is None:
-                        wake, changed = due(data, state, clock())
+                        seen = store.seen(session)
+                        wake, changed = due(seen, state, clock())
                         if changed:
-                            store.save(session, data)
+                            store.save_seen(session, seen)
                         if wake:
                             named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
                             tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
@@ -320,17 +398,25 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                         last_ping = now
                         connection.send_text("ping")
             except ws.Refused as e:
-                ended = "ticket" if e.status in (401, 403) else None
+                if e.status in (401, 403):
+                    refusals += 1
+                    ended = "ticket" if refusals >= 2 else "retry"
             except (ws.WsError, OSError):
                 pass
             finally:
                 if connection is not None:
                     connection.close()
             if ended is not None:
-                current = store.load(session)
-                if current is None or current["ticket"] != ticket:
+                newer = settled(ticket)
+                if newer is not None:
+                    refusals = 0
                     continue
-                store.forget(session)
+                if store.load(session) is None:
+                    return 0
+                if ended == "retry":
+                    continue
+                if not store.forget(session, ticket):
+                    continue
                 tell(f"This is a notice, not an error. Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
                      "If you should still be on comms, call the comms register tool again with your own name; "
                      "if you did not expect this, tell your user.", out)
@@ -367,6 +453,8 @@ def main(argv=None, env=None):
         return 0
     if mode == "listen":
         return listen(event, env)
+    if mode == "listen-start":
+        return listen(event, env, take_over=True)
     return 0
 
 
