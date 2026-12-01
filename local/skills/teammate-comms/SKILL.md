@@ -108,7 +108,7 @@ cannot do that for them.
   line on what you need, in the same turn in which you ask them. Only agents with it set
   are told when their user leaves or comes back, and on Windows the user gets a
   notification that opens your terminal. It is cleared when they next type to you. When
-  a "Teammate Comms check" arrives as you finish, follow it without writing a reply. If
+  a "Teammate Comms check" arrives while you are idle, follow it without writing a reply. If
   the `status` reply has `user`, your user is away: do not wait for them.
 - A call that changes something (`send`, `status`, `react` and the like) answers only
   `ok: true`, plus `skipped` or `unknown` names when part of it could not be done. `send`

@@ -115,8 +115,9 @@ Scripts in other languages can read the same data directly: the plugin keeps
 ## Agents that are waiting on you
 
 When an agent cannot go on without you, it marks itself as waiting, with one line on
-what it needs. The plugin asks each agent about this when it finishes its work, and the
-mark is cleared the next time you type to that agent.
+what it needs. An agent that has sat idle for ten minutes after finishing its work is
+asked about this once, and not again until it has worked some more. The mark is cleared
+the next time you type to that agent.
 
 - Only agents that are waiting are told when you leave or come back. The others stay
   idle and cost nothing.

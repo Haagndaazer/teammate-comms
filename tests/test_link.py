@@ -418,10 +418,31 @@ def test_subagents():
               "when the session ends, every remaining subagent is removed and its folder goes")
         check(store.load("s1")["agent"] == "Lead", "the lead's own registration stays")
         store.save("s7", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Ada"})
-        check(hooks.should_ask({"session_id": "s7"}, env) is True, "a registered session that has finished is asked whether it is waiting on its user")
-        check(not hooks.should_ask({"session_id": "s7", "stop_hook_active": True}, env) and not hooks.should_ask({"session_id": "s7", "agent_id": "a1"}, env)
-              and not hooks.should_ask({"session_id": "s7", "background_tasks": [{"id": "t"}]}, env) and not hooks.should_ask({"session_id": "never"}, env),
-              "but not twice in a row, not a subagent, not while background work is running, and not a session off comms")
+        wait = hooks.ASK_AFTER_SECONDS
+        check(hooks.went_idle({"session_id": "s7"}, env, now=1000) is True and store.idle("s7") == {"since": 1000}, "a registered session that finishes its work starts the wait")
+        check(not hooks.went_idle({"session_id": "s7", "agent_id": "a1"}, env, now=5) and not hooks.went_idle({"session_id": "never"}, env, now=5)
+              and store.idle("s7") == {"since": 1000} and store.idle("never") == {}, "a subagent or a session off comms does not")
+        check(not hooks.ask_due(store, "s7", 1000 + wait - 1) and hooks.ask_due(store, "s7", 1000 + wait) and not hooks.ask_due(store, "s7", 1000 + wait * 5),
+              "it is asked once the whole wait has passed, and only once")
+        asked = {"asked": 1000 + wait}
+        check(not hooks.went_idle({"session_id": "s7"}, env, now=1010 + wait) and store.idle("s7") == asked, "finishing the turn that answered the ask does not start another wait")
+        hooks.resumed({"session_id": "s7", "prompt": hooks.ASK}, env)
+        check(store.idle("s7") == asked, "the ask itself does not count as work")
+        check(hooks.went_idle({"session_id": "s7"}, env, now=1000 + wait + hooks.ASK_TURN_SECONDS) is True, "a later finish, after other work, does start one")
+        store.save_idle("s7", asked)
+        hooks.resumed({"session_id": "s7", "prompt": "carry on"}, env)
+        check(store.idle("s7") == {} and hooks.went_idle({"session_id": "s7"}, env, now=3000) is True, "working again starts the wait over")
+        hooks.resumed({"session_id": "s7", "prompt": "x"}, env)
+        check(not hooks.ask_due(store, "s7", 3000 + wait), "a session that went back to work before the wait ended is not asked")
+        hooks.went_idle({"session_id": "s7"}, env, now=4000)
+        check(not hooks.went_idle({"session_id": "s7", "background_tasks": [{"id": "t"}]}, env, now=4100) and store.idle("s7") == {}, "background work still running means it has not finished")
+        hooks.went_idle({"session_id": "s7"}, env, now=5000)
+        store.save_status("s7", "Ada", {"unread": 0, "needs": "a colour"})
+        check(not hooks.ask_due(store, "s7", 5000 + wait) and store.idle("s7") == {"asked": 5000 + wait}, "a session already marked as waiting is not asked")
+        store.save_idle("s7", None)
+        path = store.path("s7", ".status")
+        path.unlink()
+        check(not hooks.typed_by_user(hooks.ASK), "the ask is not taken for the user typing")
         check(hooks.typed_by_user("yes, go ahead") and not hooks.typed_by_user("") and not hooks.typed_by_user(None)
               and not hooks.typed_by_user("<task-notification>\n<summary>x</summary>") and not hooks.typed_by_user("[SYSTEM NOTIFICATION - NOT USER INPUT] x")
               and not hooks.typed_by_user("Stop hook blocking error from command"), "only a prompt the user typed counts as an answer")
@@ -537,6 +558,19 @@ def test_listen_hook():
         flagged.join(8)
         service.close()
         store.pause("s1", False)
+
+        def silent(service, conn, n):
+            conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 6}).encode()))
+            time.sleep(3)
+
+        service = FakeService(silent)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.save_idle("s1", {"since": time.time() - hooks.ASK_AFTER_SECONDS - 1})
+        out = io.StringIO()
+        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and out.getvalue().startswith(hooks.ASK_MARK) and "asked" in store.idle("s1"),
+              f"a listener whose session has sat idle for the whole wait asks it once, even before it is linked: {out.getvalue()[:60]!r}")
+        service.close()
+        store.save_idle("s1", None)
 
         def read_in_time(service, conn, n):
             conn.sendall(state(1, 7))
@@ -721,8 +755,8 @@ def test_command():
         check(run("listen", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0 and run("listen-start", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0,
               "a listener is never started from inside a subagent")
         check(run("sub-stop", {"session_id": "s1", "agent_id": "never-registered"}).returncode == 0, "a subagent that never registered stops cleanly")
-        asked = run("ask", {"session_id": "nobody"})
-        check(asked.returncode == 0 and asked.stdout == b"", "the ask hook is silent for a session off comms")
+        quiet = run("idle", {"session_id": "nobody"})
+        check(quiet.returncode == 0 and quiet.stdout == b"", "the stop hook is silent")
         check(run("answered", {"session_id": "nobody", "prompt": "yes"}).returncode == 0, "and the answered hook is a quiet no-op there")
         check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
         service.close()

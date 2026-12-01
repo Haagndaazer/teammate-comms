@@ -18,11 +18,14 @@ PROBE_SECONDS = 8
 LEAVE_SECONDS = 5
 LEAVE_TOTAL_SECONDS = 10
 NEEDS_MAX_CHARS = 120
-ASK = ("Teammate Comms check, not a new task. Write no reply. If you are now waiting on your user for an answer or an action "
-       "and cannot go on without it, call the comms status tool with needs_user set to one line saying what you need. "
-       "Otherwise call nothing. Then end your turn without writing anything.")
+ASK_MARK = "Teammate Comms check"
+ASK = (f"{ASK_MARK}, not a new task and not an error. You have been idle for a while. Write no reply. If you are waiting on your user "
+       "for an answer or an action and cannot go on without it, call the comms status tool with needs_user set to one line saying "
+       "what you need. Otherwise call nothing. Then end your turn without writing anything.")
+ASK_AFTER_SECONDS = 600
+ASK_TURN_SECONDS = 120
 INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<system-reminder", "Stop hook blocking error",
-            "This is a notice, not an error", "<local-command", "<command-name>")
+            "This is a notice, not an error", "<local-command", "<command-name>", ASK_MARK)
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
@@ -78,6 +81,7 @@ class Store:
     <id>.stop  the session ended; a running listener stops
     <id>.owner a newer session start asked to take the listening over
     <id>.lock  held by the one running listener
+    <id>.idle  when the session last finished its work, or that it has been asked since
     """
 
     def __init__(self, env, root=None):
@@ -146,6 +150,17 @@ class Store:
     def status(self, session):
         return self._read(session, ".status")
 
+    def idle(self, session):
+        return self._read(session, ".idle") or {}
+
+    def save_idle(self, session, data):
+        if data is not None:
+            return self._write(session, ".idle", data)
+        path = self.path(session, ".idle")
+        if path is not None:
+            path.unlink(missing_ok=True)
+        return True
+
     def save_status(self, session, agent, state):
         names = state.get("from") if isinstance(state.get("from"), list) else []
         status = {
@@ -173,7 +188,7 @@ class Store:
             current = self.load(session)
             if current is not None and current["ticket"] != ticket:
                 return False
-        for suffix in (".json", ".seen", ".stop", ".status"):
+        for suffix in (".json", ".seen", ".stop", ".status", ".idle"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -328,13 +343,36 @@ def leave(url, ticket, opener=None, path="/link/leave"):
         return False
 
 
-def should_ask(event, env):
-    """Whether to ask the agent, as it stops, if it is waiting on its user: only a registered lead that is done with all its work."""
-    if event.get("agent_id") is not None or event.get("stop_hook_active") is True:
+def went_idle(event, env, now=None):
+    """A registered lead finished all its work: starts the wait before it is asked whether it is waiting on its user."""
+    store, session = Store(env), event.get("session_id")
+    if event.get("agent_id") is not None or store.load(session) is None:
         return False
     if event.get("background_tasks"):
+        store.save_idle(session, None)
         return False
-    return Store(env).load(event.get("session_id")) is not None
+    now = time.time() if now is None else now
+    asked = store.idle(session).get("asked")
+    if isinstance(asked, (int, float)) and 0 <= now - asked < ASK_TURN_SECONDS:
+        return False
+    return store.save_idle(session, {"since": now})
+
+
+def resumed(event, env):
+    """The session is working again, so its wait starts over the next time it finishes."""
+    prompt = event.get("prompt")
+    if event.get("agent_id") is None and not (isinstance(prompt, str) and ASK_MARK in prompt):
+        Store(env).save_idle(event.get("session_id"), None)
+
+
+def ask_due(store, session, now):
+    """Whether to ask now: the session has sat idle for the whole wait, has not been asked since it last worked, and is not already waiting."""
+    idle = store.idle(session)
+    since = idle.get("since")
+    if not isinstance(since, (int, float)) or now - since < ASK_AFTER_SECONDS or store.idle(session) != idle:
+        return False
+    store.save_idle(session, {"asked": now})
+    return not (store.status(session) or {}).get("needs")
 
 
 def typed_by_user(prompt):
@@ -577,6 +615,9 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             data = current()
             if data is None:
                 return 0
+            if ask_due(store, session, clock()):
+                tell(ASK, out)
+                return WAKE_EXIT
             ticket = data["ticket"]
             ended = None
             connection = None
@@ -586,6 +627,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             def wake_now():
                 named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
                 tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
+                store.save_idle(session, None)
                 return WAKE_EXIT
 
             try:
@@ -603,6 +645,9 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                     if data["ticket"] != ticket:
                         held = None
                         break
+                    if held is None and ask_due(store, session, clock()):
+                        tell(ASK, out)
+                        return WAKE_EXIT
                     if text is not None:
                         last_heard = now
                         delay = 0.0
@@ -721,11 +766,11 @@ def main(argv=None, env=None):
                 "hookEventName": "PreToolUse", "updatedInput": wanted,
             }}))
         return 0
-    if mode == "ask":
-        if should_ask(event, env):
-            sys.stdout.write(json.dumps({"decision": "block", "reason": ASK}))
+    if mode == "idle":
+        went_idle(event, env)
         return 0
     if mode == "answered":
+        resumed(event, env)
         answered(event, env)
         return 0
     if mode == "sub-stop":
@@ -761,6 +806,7 @@ def main(argv=None, env=None):
             attachments.sweep(env)
         except Exception:
             pass
+        Store(env).save_idle(event.get("session_id"), None)
         return listen(event, env, take_over=True)
     return 0
 
