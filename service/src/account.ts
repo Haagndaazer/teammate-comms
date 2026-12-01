@@ -1,5 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
+import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
+import { senderIdentity } from "./email-rules.js";
+import { EmailStore, type Outcome, type RawSettings } from "./email-store";
 import { newsSince } from "./news";
 import { randomToken } from "./signed";
 import { challenge, deliver } from "./webhook";
@@ -39,11 +42,13 @@ const hexId = () => crypto.randomUUID().replaceAll("-", "");
 
 export class Account extends DurableObject<Record<string, unknown>> {
   private store: AccountStore;
+  private mail: EmailStore;
   fetcher: Fetcher = (url, init) => fetch(url, init);
 
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, env);
     this.store = new AccountStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now());
+    this.mail = new EmailStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now(), this.store, String(env.MAIL_DOMAIN ?? ""));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.store.migrate();
@@ -118,11 +123,143 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return ok;
   }
 
-  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown }) {
+  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown; entry?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return this.store.requestApproval(who.agent, input ?? {}, hexId());
+    const kind = input?.kind;
+    if (!(EMAIL_KINDS as readonly unknown[]).includes(kind)) return this.store.requestApproval(who.agent, input ?? {}, hexId());
+    if (kind === "email_fetch") return { error: "ask for attachments with email_attachments and action fetch; it returns the approval link when one is needed" };
+    if (kind === "email_address") {
+      const wanted = this.mail.addressFor(who.agent);
+      if (refused(wanted)) return wanted;
+      return this.store.addApproval(who.agent, kind, wanted, hexId());
+    }
+    const mine = this.mail.ownedBy(input.address, who.agent);
+    if (!mine) return { error: "address must be one of your own email addresses. See email_addresses" };
+    if (typeof input.entry !== "string" || !input.entry.trim()) return { error: "entry is required: the address, or @domain, to add" };
+    const list = kind === "email_senders" ? "senders" : kind === "email_send_to" ? "send_to" : "attachments_from";
+    const checked = this.mail.addToList(mine.address, list, input.entry, true);
+    if (refused(checked)) return checked;
+    const payload: EmailListPayload = { address: mine.address, entry: input.entry.trim().toLowerCase(), agent: who.agent, born: mine.born };
+    return this.store.addApproval(who.agent, kind as string, payload, hexId());
   }
+
+  // Applies an approved email request exactly as stored. A refusal means nothing was changed.
+  private applyEmailApproval(kind: string, payload: unknown): Refusal | null {
+    const p = (payload ?? {}) as Record<string, unknown>;
+    const changed = { error: "the agent or its address changed after the request was made" };
+    if (kind === "email_fetch") {
+      return typeof p.email === "string" && this.mail.approveFetch(p.email) ? null : { error: "that email is no longer held" };
+    }
+    const who = this.store.who(p.agent);
+    if (!who || who.born !== p.born) return changed;
+    if (kind === "email_address") {
+      const wanted = this.mail.addressFor(who.name);
+      if (refused(wanted)) return wanted;
+      if (wanted.address !== p.address) return changed;
+      const made = this.mail.createAddress(who.name);
+      return refused(made) ? made : null;
+    }
+    if (typeof p.address !== "string" || typeof p.entry !== "string" || !this.mail.ownedBy(p.address, who.name)) return changed;
+    const list = kind === "email_senders" ? "senders" : kind === "email_send_to" ? "send_to" : kind === "email_attachments_from" ? "attachments_from" : null;
+    if (!list) return { error: "unknown kind of request" };
+    const done = this.mail.addToList(p.address, list, p.entry);
+    return refused(done) ? done : null;
+  }
+
+  private async digest(data: ArrayBuffer): Promise<string> {
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  // Reached only from the Worker's email handler, for mail addressed to this account.
+  async emailReceive(input: {
+    to: string; rawSize: number; headers: { key: string; value: string }[]; parsedFrom: string; subject: string; text: string; html: string;
+    attachments: { name: string; type: string; bytes: ArrayBuffer }[];
+  }): Promise<Outcome> {
+    const files = await Promise.all((input.attachments ?? []).map(async (a) => ({ ...a, sha256: await this.digest(a.bytes) })));
+    const identity = senderIdentity(input.headers, input.parsedFrom) as string;
+    const messageId = input.headers.find((h) => h.key === "message-id")?.value ?? "";
+    const seen = identity && messageId ? await sha256(`${identity}\n${messageId}`) : "";
+    const done = this.mail.receive({
+      to: input.to, rawSize: input.rawSize, headers: input.headers, parsedFrom: input.parsedFrom, subject: input.subject ?? "",
+      text: input.text ?? "", html: input.html ?? "", files, id: hexId(),
+      dedupe: (_identity, _messageId, address) => (seen ? `${seen}:${address}` : null),
+    });
+    if ("accept" in done && done.agent) this.tell(done.agent);
+    return done;
+  }
+
+  async emailAddresses(caller: Caller) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return { username: this.mail.username(), addresses: this.mail.list(who.agent) };
+  }
+
+  async emailAttach(caller: Caller, input: { from?: unknown; name?: unknown; size?: unknown; sha256?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const ticket = randomToken(32);
+    const done = this.mail.attach(who.agent, input ?? {}, hexId(), await sha256(ticket));
+    return refused(done) ? done : { ...done, ticket };
+  }
+
+  // The body of PUT /up/<ticket>. true when the file was exactly what was declared.
+  async emailUpload(ticket: string, bytes: ArrayBuffer): Promise<boolean> {
+    const open = this.mail.openUpload(await sha256(ticket));
+    if (!open) return false;
+    return this.mail.closeUpload(open.id, bytes, await this.digest(bytes));
+  }
+
+  async emailDownload(ticket: string) {
+    return this.mail.download(await sha256(ticket));
+  }
+
+  async emailAttachments(caller: Caller, input: { action?: unknown; id?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    if (input?.action === "delete") return this.mail.dropFiles(who.agent, input.id);
+    if (input?.action !== "fetch") return { error: "action must be fetch or delete" };
+    const state = this.mail.fetchState(who.agent, input.id);
+    if (refused(state)) return state;
+    if (!state.allowed) {
+      const asked = this.store.addApproval(who.agent, "email_fetch", { email: state.id, from: state.from, address: state.address, files: state.files, bytes: state.bytes }, hexId());
+      return refused(asked) ? asked : { needs_approval: true, ...asked };
+    }
+    const tickets = await Promise.all(Array.from({ length: state.files }, async () => {
+      const ticket = randomToken(32);
+      return { ticket, hash: await sha256(ticket) };
+    }));
+    return this.mail.issueDownloads(who.agent, state.id, tickets);
+  }
+
+  async emailSend(caller: Caller, input: { from?: unknown; to?: unknown; subject?: unknown; body?: unknown; attachments?: unknown; request_id?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const from = typeof input?.from === "string" ? input.from.trim().toLowerCase() : "";
+    const request = typeof input?.request_id === "string" && input.request_id ? await sha256(`${from}\n${input.request_id}`) : null;
+    const print = await sha256(JSON.stringify([input?.to, input?.subject, input?.body, Array.isArray(input?.attachments) ? input.attachments.length : 0]));
+    const sender = (this.env as { EMAIL?: { send(message: object): Promise<unknown> } }).EMAIL;
+    const done = this.mail.prepareSend(who.agent, input ?? {}, { request, print, id: hexId(), hashes: new Map() }, Boolean(sender));
+    if (refused(done)) return done;
+    if (!("outside" in done)) {
+      const { told, ...result } = done as { told?: string };
+      if (told) this.tell(told);
+      return result;
+    }
+    const mail = done.outside as { from: string; to: string; subject: string; text: string; reserved_at: number; attachments: { id: string; filename: string; content: ArrayBuffer }[] };
+    let error: string | null = null;
+    try {
+      await sender!.send({
+        from: mail.from, to: mail.to, subject: mail.subject, text: mail.text,
+        attachments: mail.attachments.map((a) => ({ content: a.content, filename: a.filename, type: "application/octet-stream", disposition: "attachment" })),
+      });
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      error = typeof code === "string" && /^[A-Za-z0-9_ .-]{1,80}$/.test(code) ? code : "the sending service refused it";
+    }
+    return this.mail.finishSend(mail, request, error);
+  }
+
 
   async sessionsValidAfter(): Promise<number> {
     return this.store.sessionsValidAfter();
@@ -132,7 +269,21 @@ export class Account extends DurableObject<Record<string, unknown>> {
   async dashboard(action: string, input: Record<string, unknown> = {}): Promise<unknown> {
     switch (action) {
       case "state":
-        return this.store.dashboard();
+        return { ...this.store.dashboard(), email: { username: this.mail.username(), domain: String(this.env.MAIL_DOMAIN ?? ""), addresses: this.mail.list() } };
+      case "email/username": {
+        if (typeof input.username !== "string") return { error: "a username is needed" };
+        this.mail.setUsername(input.username);
+        return { username: input.username };
+      }
+      case "email/address-create":
+        return this.mail.createAddress(input.agent);
+      case "email/address-delete": {
+        const done = this.mail.deleteAddress(input.address);
+        if (!refused(done)) for (const name of this.store.names()) this.tell(name);
+        return done;
+      }
+      case "email/settings":
+        return this.mail.setSettings(input.address, (input.settings && typeof input.settings === "object" ? input.settings : {}) as RawSettings);
       case "approval":
         return this.store.approval(input.id) ?? { error: "there is nothing to approve here: the request was already decided, or it expired" };
       case "user": {
@@ -145,6 +296,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
       }
       case "agents/remove": {
         const sockets = typeof input.name === "string" ? this.socketsOf(input.name) : [];
+        const gone = this.store.who(input.name);
+        if (gone) this.mail.removeAgent(gone.name);
         const done = this.store.remove(input.name);
         if (refused(done)) return done;
         for (const { socket } of sockets) this.drop(socket, { t: "refused", why: "this agent was removed" }, 1000);
@@ -164,7 +317,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return shown;
       }
       case "approvals/decide": {
-        const done = this.store.decide(input.id, input.approve === true, () => ({ secret: randomToken(32), token: randomToken(24) }));
+        const done = this.store.decide(
+          input.id, input.approve === true, () => ({ secret: randomToken(32), token: randomToken(24) }),
+          (kind, payload) => this.applyEmailApproval(kind, payload),
+        );
         if (refused(done)) return done;
         for (const name of done.told) this.tell(name);
         if (!done.wake) return { decided: done.decided };
@@ -310,6 +466,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const who = await this.who(caller);
     if (refused(who)) return who;
     const sockets = typeof input?.name === "string" ? this.socketsOf(input.name) : [];
+    const gone = this.store.who(input?.name);
+    if (gone) this.mail.removeAgent(gone.name);
     const done = this.store.remove(input?.name);
     if (refused(done)) return done;
     for (const { socket } of sockets) this.drop(socket, { t: "refused", why: "this agent was removed" }, 1000);
@@ -386,6 +544,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       const due = this.store.sweepAt();
       if (due && now >= due) {
         const more = this.store.sweep();
+        this.mail.sweep();
         this.store.setSweepAt(this.store.empty() ? 0 : now + (more ? 1_000 : LINK.sweepEveryMs));
       }
     } catch (e) {

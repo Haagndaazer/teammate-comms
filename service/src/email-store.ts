@@ -281,7 +281,7 @@ export class EmailStore {
   }
 
   // Replaces one address's settings after checking the whole account's addresses together.
-  setSettings(address: unknown, settings: RawSettings) {
+  setSettings(address: unknown, settings: RawSettings, dry = false) {
     return this.transaction((): { address: string; settings: RawSettings; warnings: string[] } | Refusal => {
       const raw = this.rawSettings();
       const current = typeof address === "string" ? raw.get(address.trim().toLowerCase()) : undefined;
@@ -294,18 +294,35 @@ export class EmailStore {
       } catch (e) {
         return { error: e instanceof EmailConfigError ? e.message : "those settings are not valid" };
       }
-      this.sql.exec("UPDATE addresses SET settings = ? WHERE address = ?", JSON.stringify(settings), key);
+      if (!dry) this.sql.exec("UPDATE addresses SET settings = ? WHERE address = ?", JSON.stringify(settings), key);
       return { address: key, settings, warnings: parsed.warnings };
     });
   }
 
   // Adds one entry to one list of one address: what an approval applies.
-  addToList(address: string, list: "senders" | "send_to" | "attachments_from", entry: string) {
+  addToList(address: string, list: "senders" | "send_to" | "attachments_from", entry: string, dry = false) {
     const raw = this.rawSettings().get(address);
     if (!raw) return { error: "that is not one of this account's addresses" } as Refusal;
     const current = raw.settings[list] ?? [];
     const value = entry.trim().toLowerCase();
-    return this.setSettings(address, { ...raw.settings, [list]: current.includes(value) ? current : [...current, value] });
+    return this.setSettings(address, { ...raw.settings, [list]: current.includes(value) ? current : [...current, value] }, dry);
+  }
+
+  // The address an agent would get, when it can have one now.
+  addressFor(agentName: unknown): { address: string; agent: string; born: number } | Refusal {
+    const username = this.username();
+    if (!username) return { error: "your user has not chosen a username yet. They do that on the dashboard; it is part of every address" };
+    const who = this.account.who(agentName);
+    if (!who) return { error: "there is no agent by that name in this account" };
+    const address = `${localFor(who.name, username)}@${this.domain}`;
+    if (this.owner(address)) return { error: `${address} already exists` };
+    return { address, agent: who.name, born: who.born };
+  }
+
+  ownedBy(address: unknown, agent: string): { address: string; born: number } | null {
+    const key = typeof address === "string" ? address.trim().toLowerCase() : "";
+    const owner = key ? this.owner(key) : null;
+    return owner && owner.name.toLowerCase() === agent.toLowerCase() ? { address: key, born: owner.born } : null;
   }
 
   settingsOf(address: string): RawSettings | null {
@@ -361,7 +378,7 @@ export class EmailStore {
         agents_from: entry?.agentsFrom ?? [], can_send_to: entry?.sendTo ?? [],
         sends_per_day: entry?.sendPerDay ?? EMAIL.sendPerDay,
         sends_left_today: Math.max(0, (entry?.sendPerDay ?? EMAIL.sendPerDay) - this.count("SELECT COUNT(*) AS n FROM sends WHERE address = ? AND at > ?", address, this.now() - 86_400_000)),
-        attachment_mb: entry?.attachmentMb ?? {},
+        attachment_mb: { ...(entry?.attachmentMb ?? {}) },
         waiting, full: waiting >= MAIL.waiting, counts: raw.counts,
       });
     }

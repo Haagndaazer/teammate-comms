@@ -173,6 +173,27 @@ const MIGRATIONS: string[][] = [
       due_at INTEGER NOT NULL DEFAULT 0, event TEXT, tries INTEGER NOT NULL DEFAULT 0,
       day INTEGER NOT NULL DEFAULT 0, day_count INTEGER NOT NULL DEFAULT 0)`,
   ],
+  [
+    `CREATE TABLE addresses(
+      address TEXT PRIMARY KEY, agent TEXT NOT NULL COLLATE NOCASE, born INTEGER NOT NULL, settings TEXT NOT NULL,
+      counts TEXT NOT NULL DEFAULT '{}', created INTEGER NOT NULL)`,
+    `CREATE TABLE emails(
+      id TEXT PRIMARY KEY, address TEXT NOT NULL, post INTEGER NOT NULL, listed INTEGER NOT NULL, trusted INTEGER NOT NULL,
+      meta TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, fetch_ok INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`,
+    `CREATE INDEX emails_address ON emails(address, at)`,
+    `CREATE INDEX emails_post ON emails(post)`,
+    `CREATE TABLE blobs(owner TEXT NOT NULL, n INTEGER NOT NULL, piece INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(owner, n, piece))`,
+    `CREATE TABLE email_hits(address TEXT NOT NULL, listed INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL)`,
+    `CREATE INDEX email_hits_at ON email_hits(address, at)`,
+    `CREATE TABLE email_seen(hash TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+    `CREATE TABLE uploads(
+      id TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, address TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+      sha256 TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL)`,
+    `CREATE TABLE downloads(ticket TEXT PRIMARY KEY, email TEXT NOT NULL, n INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+    `CREATE TABLE sends(address TEXT NOT NULL, at INTEGER NOT NULL)`,
+    `CREATE INDEX sends_at ON sends(address, at)`,
+    `CREATE TABLE send_requests(key TEXT PRIMARY KEY, print TEXT NOT NULL, result TEXT, at INTEGER NOT NULL)`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -266,6 +287,30 @@ export class AccountStore {
     const born = Math.max(this.now(), this.meta("last_born") + 1);
     this.setMeta("last_born", born);
     return born;
+  }
+
+  who(name: unknown): { name: string; born: number; kind: string } | null {
+    return this.agent(name);
+  }
+
+  postCap(): number {
+    return LIMITS.posts;
+  }
+
+  storageFull(): boolean {
+    return this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts;
+  }
+
+  // One post from a service sender delivered to one agent; its number, or null when storage is full.
+  systemPost(kind: string, sender: string, body: string, recipient: string, quiet: boolean, ref: string | null): number | null {
+    if (this.storageFull()) return null;
+    const n = this.insertPost({ id: crypto.randomUUID(), kind, sender, born: 0, ref, priority: "normal", body });
+    this.deliver(n, recipient, quiet);
+    return n;
+  }
+
+  dropSystemPosts(ns: number[]): void {
+    for (let i = 0; i < ns.length; i += 50) this.dropPosts(ns.slice(i, i + 50));
   }
 
   private agent(name: unknown): { name: string; born: number; kind: string } | null {
@@ -1209,25 +1254,32 @@ export class AccountStore {
       const payload: CloudWakePayload = {
         agent: target.name, born: target.born, address: checked.address, host: checked.host, previous: existing ? String(existing.address) : null,
       };
+      return this.addApproval(who.name, "cloud_wake", payload, id);
+    });
+  }
+
+  // Records a request for the person to decide. The same pending request from the same agent is reused.
+  addApproval(requester: string, kind: string, payload: object, id: string): { approval: string; expires_in_minutes: number; duplicate?: true } | Refusal {
+    return this.transaction(() => {
       const text = JSON.stringify(payload);
       const now = this.now();
       const same = this.rows(
         "SELECT id, expires FROM approvals WHERE state = 'pending' AND kind = ? AND payload = ? AND requested_by = ? AND expires > ?",
-        "cloud_wake", text, who.name, now,
+        kind, text, requester, now,
       )[0];
-      if (same) return { approval: String(same.id), expires_in_minutes: Math.max(1, Math.ceil((Number(same.expires) - now) / 60_000)), duplicate: true };
-      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND requested_by = ? AND expires > ?", who.name, now) >= APPROVALS.pendingPerAgent) {
+      if (same) return { approval: String(same.id), expires_in_minutes: Math.max(1, Math.ceil((Number(same.expires) - now) / 60_000)), duplicate: true as const };
+      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND requested_by = ? AND expires > ?", requester, now) >= APPROVALS.pendingPerAgent) {
         return { error: `you already have ${APPROVALS.pendingPerAgent} requests waiting for your user. Ask them to decide those first` };
       }
       if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND expires > ?", now) >= APPROVALS.pending) {
         return { error: `${APPROVALS.pending} requests are already waiting for your user. Ask them to decide those first` };
       }
-      if (!this.rate(`u|approve|${who.name}`, Math.floor(now / 3_600_000), APPROVALS.perAgentPerHour)) {
+      if (!this.rate(`u|approve|${requester}`, Math.floor(now / 3_600_000), APPROVALS.perAgentPerHour)) {
         return { error: `at most ${APPROVALS.perAgentPerHour} approval requests an hour. Try again later` };
       }
       this.sql.exec(
         "INSERT INTO approvals(id, kind, payload, requested_by, created, expires, state) VALUES(?, ?, ?, ?, ?, ?, 'pending')",
-        id, "cloud_wake", text, who.name, now, now + APPROVALS.minutes * 60_000,
+        id, kind, text, requester, now, now + APPROVALS.minutes * 60_000,
       );
       return { approval: id, expires_in_minutes: APPROVALS.minutes };
     });
@@ -1256,7 +1308,12 @@ export class AccountStore {
   }
 
   // Applies or refuses one pending request. make supplies a fresh secret and challenge token when a wake address is approved.
-  decide(id: unknown, approve: boolean, make: () => { secret: string; token: string }) {
+  // Applies or refuses one pending request. make supplies a fresh secret and challenge token when a wake address is approved;
+  // other applies any kind this store does not own and returns a refusal or nothing.
+  decide(
+    id: unknown, approve: boolean, make: () => { secret: string; token: string },
+    other: (kind: string, payload: unknown) => Refusal | null = () => ({ error: "this kind of request cannot be applied here" }),
+  ) {
     return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string } } | Refusal => {
       const now = this.now();
       const gone = { error: "that request is not waiting any more: it was already decided, or it expired" };
@@ -1267,24 +1324,34 @@ export class AccountStore {
       )[0];
       if (!row) return gone;
       const requester = String(row.requested_by);
-      let payload: CloudWakePayload;
+      const kind = String(row.kind);
+      let payload: unknown;
       try {
-        payload = JSON.parse(String(row.payload)) as CloudWakePayload;
+        payload = JSON.parse(String(row.payload));
       } catch {
         return gone;
       }
-      if (!approve) {
-        return { decided: "denied", told: this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user denied the request to set a wake address for ${payload.agent}. Nothing was changed.`, [requester]) };
+      const what = describeApproval(kind, payload, requester)?.sentence ?? "your request";
+      const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, [requester]);
+      if (!approve) return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
+      let wake: { agent: string; address: string; secret: string; token: string } | undefined;
+      let failure: Refusal | null = null;
+      if (kind === "cloud_wake") {
+        const wanted = payload as CloudWakePayload;
+        const made = make();
+        const set = this.setWake(wanted.agent, wanted.address, made.secret, made.token, { born: wanted.born, previous: wanted.previous });
+        if (refused(set)) failure = set;
+        else wake = set;
+      } else {
+        failure = other(kind, payload);
       }
-      const made = make();
-      const set = this.setWake(payload.agent, payload.address, made.secret, made.token, { born: payload.born, previous: payload.previous });
-      if (refused(set)) {
+      if (failure) {
         this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
-        this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user approved the wake address for ${payload.agent}, but it could not be set: ${set.error}.`, [requester]);
-        return set;
+        tell(`Your user approved this request, but it could not be applied: ${what}. Reason: ${failure.error}.`);
+        return failure;
       }
-      const told = this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user approved the wake address for ${payload.agent}. It is checked with the receiver before it is used.`, [requester]);
-      return { decided: "approved", told, wake: set };
+      const told = tell(`Your user approved this request: ${what}.${wake ? " The address is checked with the receiver before it is used." : ""}`);
+      return { decided: "approved", told, ...(wake ? { wake } : {}) };
     });
   }
 

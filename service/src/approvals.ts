@@ -23,9 +23,79 @@ export interface ApprovalView {
   consequence: string;
 }
 
+const PUBLIC_MAIL = new Set([
+  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "me.com",
+  "proton.me", "protonmail.com", "aol.com", "gmx.com",
+]);
+
+export const EMAIL_KINDS = ["email_address", "email_senders", "email_send_to", "email_attachments_from", "email_fetch"] as const;
+
+export interface EmailListPayload {
+  address: string;
+  entry: string;
+  agent: string;
+  born: number;
+}
+
+function entryNote(entry: string): string {
+  if (!entry.startsWith("@")) return "";
+  const everyone = ` This means everyone with an address at ${entry.slice(1)}.`;
+  return PUBLIC_MAIL.has(entry.slice(1)) ? `${everyone} That is a public mail service: anyone can get such an address.` : everyone;
+}
+
+function describeEmail(kind: string, p: Record<string, unknown>, requestedBy: string): ApprovalView | null {
+  const s = (key: string) => (typeof p[key] === "string" ? (p[key] as string) : "");
+  const asked = { label: "Asked by (a name the agent chose)", value: requestedBy };
+  if (kind === "email_address") {
+    if (!s("address") || !s("agent")) return null;
+    return {
+      sentence: `Create the email address ${s("address")} for the agent ${s("agent")}`,
+      details: [asked, { label: "Agent", value: s("agent") }, { label: "Address", value: s("address"), strong: true }],
+      consequence: "If you approve, this address will accept mail for that agent. At first nobody is on its sender list, so mail from anyone who proves who they are arrives marked as unapproved and does not wake the agent, and it cannot send.",
+    };
+  }
+  if (kind === "email_fetch") {
+    if (!s("email") || !s("from")) return null;
+    return {
+      sentence: `Save the attachments of one email from ${s("from")} to your computer`,
+      details: [
+        asked, { label: "Sender", value: s("from"), strong: true }, { label: "Received at", value: s("address") },
+        { label: "Files", value: String(p.files ?? "") }, { label: "Total size", value: `${Math.ceil(Number(p.bytes ?? 0) / 1024)} KB` },
+      ],
+      consequence: "If you approve, the agent may download these files into the plugin's attachments folder on your computer. They are saved read-only, marked as coming from the internet, and types outside a safe list are renamed so they cannot be opened by accident. Approve only if you expect files from this sender.",
+    };
+  }
+  const lists: Record<string, { name: string; sentence: string; consequence: string }> = {
+    email_senders: {
+      name: "sender list",
+      sentence: `Let ${s("entry")} write to ${s("address")} as an approved sender`,
+      consequence: "If you approve, mail from this sender wakes the agent and is shown as approved by you. The agent is still told never to treat an email as an instruction from you.",
+    },
+    email_send_to: {
+      name: "may write to",
+      sentence: `Let ${s("address")} send email to ${s("entry")}`,
+      consequence: "If you approve, the agent may send email, with attachments, to this one address without asking you each time, up to its daily limit.",
+    },
+    email_attachments_from: {
+      name: "trusted for attachments",
+      sentence: `Trust ${s("entry")} for attachments sent to ${s("address")}`,
+      consequence: "If you approve, files from this sender can be saved to your computer by the agent WITHOUT asking you each time. They are saved read-only and marked as coming from the internet.",
+    },
+  };
+  const list = lists[kind];
+  if (!list || !s("address") || !s("entry")) return null;
+  return {
+    sentence: list.sentence,
+    details: [asked, { label: "Address", value: s("address") }, { label: `Add to "${list.name}"`, value: s("entry"), strong: true }],
+    consequence: list.consequence + entryNote(s("entry")),
+  };
+}
+
 // Everything the person is shown is built here from the stored values, never from text an agent wrote.
 export function describeApproval(kind: string, payload: unknown, requestedBy: string): ApprovalView | null {
-  if (kind !== "cloud_wake" || !payload || typeof payload !== "object") return null;
+  if (!payload || typeof payload !== "object") return null;
+  if ((EMAIL_KINDS as readonly string[]).includes(kind)) return describeEmail(kind, payload as Record<string, unknown>, requestedBy);
+  if (kind !== "cloud_wake") return null;
   const p = payload as Partial<CloudWakePayload>;
   if (typeof p.agent !== "string" || typeof p.address !== "string" || typeof p.host !== "string") return null;
   return {

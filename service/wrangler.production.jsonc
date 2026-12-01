@@ -22,13 +22,18 @@
     "PUBLIC_ORIGIN": "https://teammatecomms.app",
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
-    "LINK": "off"
+    "LINK": "off",
+    "MAIL_DOMAIN": "teammatecomms.app"
   },
   "durable_objects": {
     "bindings": [
       {
         "name": "ACCOUNT",
         "class_name": "Account"
+      },
+      {
+        "name": "DIRECTORY",
+        "class_name": "Directory"
       }
     ]
   },
@@ -37,6 +42,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "Account"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "Directory"
       ]
     }
   ],

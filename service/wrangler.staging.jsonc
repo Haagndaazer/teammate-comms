@@ -22,13 +22,18 @@
     "PUBLIC_ORIGIN": "https://staging.teammatecomms.app",
     "MCP_RESOURCE": "https://staging.teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://beautiful-nebula-28-staging.authkit.app",
-    "LINK": "on"
+    "LINK": "on",
+    "MAIL_DOMAIN": "staging.teammatecomms.app"
   },
   "durable_objects": {
     "bindings": [
       {
         "name": "ACCOUNT",
         "class_name": "Account"
+      },
+      {
+        "name": "DIRECTORY",
+        "class_name": "Directory"
       }
     ]
   },
@@ -37,6 +42,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "Account"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "Directory"
       ]
     }
   ],

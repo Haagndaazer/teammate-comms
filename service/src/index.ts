@@ -1,13 +1,14 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import { Account, LINK } from "./account";
+import { Directory } from "./directory";
 import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
 import { buildServer, type AccountApi } from "./tools";
 
-export { Account };
+export { Account, Directory };
 
 export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;

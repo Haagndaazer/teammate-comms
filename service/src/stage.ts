@@ -13,6 +13,7 @@ export interface StageEnv {
   SESSION_KEY_PREVIOUS?: string;
   WORKOS_CLIENT_ID?: string;
   WORKOS_API_KEY?: string;
+  MAIL_DOMAIN?: string;
 }
 
 export interface Stage {

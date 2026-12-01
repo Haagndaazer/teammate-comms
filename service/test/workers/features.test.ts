@@ -46,7 +46,7 @@ describe("storage version 3", () => {
     const store = await storeOf(account, clock);
     await runInDurableObject(account, async (_instance, state) => {
       const sql = state.storage.sql;
-      for (const table of ["posts", "deliveries", "groups", "members", "reactions", "projects", "approvals", "wakes"]) sql.exec(`DROP TABLE ${table}`);
+      for (const table of ["posts", "deliveries", "groups", "members", "reactions", "projects", "approvals", "wakes", "addresses", "emails", "blobs", "email_hits", "email_seen", "uploads", "downloads", "sends", "send_requests"]) sql.exec(`DROP TABLE ${table}`);
       sql.exec("ALTER TABLE agents DROP COLUMN news");
       sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
         recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
@@ -55,7 +55,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(4);
+      expect(store.migrate()).toBe(5);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });
