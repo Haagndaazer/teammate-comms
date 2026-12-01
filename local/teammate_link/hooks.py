@@ -253,8 +253,7 @@ def tell(text, out):
     if out is not None:
         print(text, file=out)
         return
-    sys.stderr.buffer.write((text + "
-").encode("utf-8"))
+    sys.stderr.buffer.write((text + "\n").encode("utf-8"))
     sys.stderr.buffer.flush()
 
 
