@@ -22,10 +22,11 @@ ask.
   that is set up for you and there is nothing more to call.
 - Leave `kind` out unless you are a hosted cloud agent, in which case pass `cloud`.
 
-If `wake_linked` is `false`, or the reply still contains a `link_ticket`, nobody can wake
-this session: messages still arrive, but you only see them when you call `inbox`. The
-reply's `wake` line says why. Tell the user once, then carry on and check `inbox` yourself
-at sensible points. Do nothing with a `link_ticket`.
+If `wake_linked` is `false`, read the reply's `wake` line. If it says the link is still
+connecting, carry on; there is nothing to do. Otherwise, or if the reply still contains a
+`link_ticket`, nobody can wake this session: messages still arrive, but you only see them
+when you call `inbox`. Tell the user once, then check `inbox` yourself at sensible points.
+Do nothing with a `link_ticket`.
 
 If the comms tools are missing, or answer "sign in", the user has not signed in to the
 service on this machine. Tell them to run `/mcp`, pick the comms server and sign in. You
@@ -78,5 +79,5 @@ that would cut the other session off.
 | too many messages a minute | Wait a minute. |
 | the recipient has too many unread messages | Tell the user; that agent is not reading its inbox. |
 | priority must be normal or urgent | Use one of those two words, or leave it out. |
-| not linked for waking (in a `register` reply) | Call `register` once more. If it says so again, tell the user and read mail with `inbox`. |
+| not linked for waking (in a `register` reply) | Do what the line says: either call `register` once more, or tell the user. Read mail with `inbox` meanwhile. |
 | no longer linked for waking (a notice mid-session) | Another session registered your name, or your link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |

@@ -345,9 +345,11 @@ def test_session():
     session = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
     session.initialized.set()
     got = session.register({"ticket": TICKET})
-    check("refused" in got and "no longer accepted" in got["refused"], f"a refused ticket is reported by register: {got}")
+    check("refused" in got and "no longer accepted" in got["refused"] and got.get("retry") is True, f"a refused ticket is reported by register: {got}")
+    shown = session.link_from_reply({"reply": json.dumps({"agent": "Ada", "key": "k", "link_ticket": TICKET})})
+    check(shown["wake_linked"] is False and "Call register once more" in shown["wake"] and shown["key"] == "k", f"through the hook a refused ticket suggests one retry: {shown}")
     time.sleep(0.5)
-    check(service.connections == 1, "and is not retried")
+    check(service.connections == 2, "and neither attempt is retried")
     service.close()
 
     def late_script(service, conn, n):
@@ -364,7 +366,7 @@ def test_session():
     session.initialized.set()
     got = session.register({"ticket": TICKET})
     server.FIRST_STATE_SECONDS = 15
-    check(got.get("linked") is False, f"register says so when the service has not answered yet: {got}")
+    check(got.get("linked") is False and "still connecting" in got.get("note", ""), f"register says so when the service has not answered yet: {got}")
     check(wait_for(lambda: len(sent) >= 1), "and the late first state then wakes the session, since nobody reported it")
     check("rm -rf" not in json.dumps(sent[0]) and "this agent" in sent[0]["params"]["content"], "an agent name with unsafe characters never reaches the wake")
     check(wait_for(lambda: len(sent) >= 2) and "more than three" in sent[1]["params"]["content"], "a displaced program says why it stopped")
@@ -394,7 +396,8 @@ def test_session():
     check("thread id" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex needs its thread id")
     check("thread id" in codex.register({"ticket": TICKET, "harness_session": "--bad"}).get("refused", ""), "and a safe one")
     shown = codex.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": TICKET}), "session": "--bad"})
-    check(shown["wake_linked"] is False and "thread id" in shown["wake"] and "link_ticket" not in shown, f"the hook reports a Codex session it cannot use: {shown}")
+    check(shown["wake_linked"] is False and "thread id" in shown["wake"] and "link_ticket" not in shown and "will not help" in shown["wake"],
+          f"the hook reports a Codex session it cannot use, without suggesting a retry: {shown}")
 
     service = FakeService(lambda s, conn, n: (conn.sendall(state(4, 7)), time.sleep(1.0)))
     hooked = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
@@ -404,6 +407,25 @@ def test_session():
     check(service.connections == 1, "with one connection")
     hooked.close()
     service.close()
+
+    service = FakeService(lambda s, conn, n: (conn.sendall(state(n, n)), time.sleep(1.5)))
+    twice = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
+    answers = []
+    other = TICKET[:-1] + ("A" if TICKET[-1] != "A" else "B")
+    threads = [threading.Thread(target=lambda t=t: answers.append(twice.register({"ticket": t}))) for t in (TICKET, other)]
+    started = time.monotonic()
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+    check(len(answers) == 2 and all(a.get("linked") is True for a in answers) and time.monotonic() - started < 8,
+          f"two registrations at once are taken in turn and neither waits out the clock: {answers}")
+    check(twice.link is not None and twice.link.ticket in (TICKET, other) and service.connections == 2, "and the later one holds the link")
+    twice.close()
+    service.close()
+
+    big = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": "https://example.invalid"})
+    check(big.link_from_reply({"reply": json.dumps({"link_ticket": TICKET, "pad": "x" * 20000})}) is None
+          and big.link_from_reply({"reply": [1]}) is None and big.link_from_reply([1]) is None and big.link is None,
+          "an oversized or mistyped reply is left alone")
 
     idle = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": "https://example.invalid"})
     check(idle.link_from_reply({"reply": json.dumps({"refused": "sign in"})}) is None, "a reply without a ticket is left as it is")

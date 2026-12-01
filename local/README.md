@@ -13,6 +13,9 @@ A bundled hook runs after the comms `register` tool, hands the reply's `link_tic
 `wake`, and replaces the reply the agent sees with one that has no ticket and says
 `wake_linked`. The agent only ever calls comms `register`.
 
+The hook is part of the plugin. Adding the two servers by hand, without the plugin, gives
+messaging but no waking.
+
 ## Trying it against staging
 
 1. Set `TEAMMATE_COMMS_URL=https://staging.teammatecomms.app` in the environment Claude Code

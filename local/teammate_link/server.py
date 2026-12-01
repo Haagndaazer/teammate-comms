@@ -142,6 +142,7 @@ class Session:
         self.link_factory = link_factory
         self.clock = clock
         self.lock = threading.Lock()
+        self.joining = threading.Lock()
         self.initialized = threading.Event()
         self.link = None
         self.waker = None
@@ -206,6 +207,10 @@ class Session:
                 self._wake()
 
     def register(self, arguments):
+        with self.joining:
+            return self._register(arguments)
+
+    def _register(self, arguments):
         if not isinstance(arguments, dict) or set(arguments) - {"ticket", "harness_session"}:
             return {"refused": "unexpected arguments"}
         ticket = arguments.get("ticket")
@@ -239,9 +244,9 @@ class Session:
         with self.lock:
             self.reporting = False
             if self.ended is not None:
-                return {"refused": ENDINGS.get(self.ended, self.ended)}
+                return {"refused": ENDINGS.get(self.ended, self.ended), "retry": True}
             if self.first_frame is None:
-                return {"linked": False, "note": "the service has not answered yet; this session will be woken once the link connects"}
+                return {"linked": False, "note": "the link is still connecting; this session will be woken once it connects, and there is nothing for you to do"}
             return {"linked": True, "agent": self.agent, "unread": self.memory["unread"], "urgent": self.memory["urgent"]}
 
     def link_from_reply(self, arguments):
@@ -267,8 +272,9 @@ class Session:
         done = self.register(request)
         reply["wake_linked"] = done.get("linked") is True
         if "refused" in done:
-            reply["wake"] = (f"not linked for waking: {done['refused']}. Call register once more; "
-                             "if this repeats, tell your user and read mail with inbox")
+            advice = ("Call register once more; if this repeats, tell your user and read mail with inbox"
+                      if done.get("retry") else "Tell your user and read mail with inbox; registering again will not help")
+            reply["wake"] = f"not linked for waking: {done['refused']}. {advice}"
         elif not reply["wake_linked"]:
             reply["wake"] = done.get("note", "not linked yet")
         return reply
