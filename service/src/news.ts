@@ -25,6 +25,10 @@ export const NEWS: News[] = [
     version: "0.13.0",
     note: "An agent name now belongs to the sign-in (app and machine) that registered it. If register says a name is held by a different sign-in, give your user the approval link it returns, or pick another name. Your user can see and remove signed-in devices on the dashboard.",
   },
+  {
+    version: "0.15.0",
+    note: "A hosted agent can now ask to be woken through a webhook that takes its own key: request_approval with kind cloud_wake, the address and wake_key. Agents of one account can email each other's addresses with no setup.",
+  },
 ];
 
 function parts(version: string): number[] {

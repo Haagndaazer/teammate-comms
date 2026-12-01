@@ -267,13 +267,14 @@ export function defineTools(context: ToolContext): ToolDef[] {
     "request_approval",
     {
       description:
-        "Asks your user to approve a change you are not allowed to make yourself. It returns a link: give it to your user. Nothing changes until they open it, signed in to the dashboard, and approve; the link works once and for 15 minutes, and you are told the outcome in your inbox. kind is one of: cloud_wake (address: the https address this service should call to wake a hosted agent when it gets mail; target: that agent's name, default yourself); email_address (an email address for yourself); email_senders (address: one of your email addresses; entry: a sender to approve, a full address or @domain); email_send_to (address, entry: one full address you may then write to); email_attachments_from (address, entry: a sender whose attachments may be saved without asking each time).",
+        "Asks your user to approve a change you are not allowed to make yourself. It returns a link: give it to your user. Nothing changes until they open it, signed in to the dashboard, and approve; the link works once and for 15 minutes, and you are told the outcome in your inbox. kind is one of: cloud_wake (address: the https address this service should call to wake a hosted agent when it gets mail; target: that agent's name, default yourself; wake_key: the receiver's own key, only when the receiver is a webhook that takes a bearer key and cannot answer a signed check, such as a routine you created); email_address (an email address for yourself); email_senders (address: one of your email addresses; entry: a sender to approve, a full address or @domain); email_send_to (address, entry: one full address you may then write to); email_attachments_from (address, entry: a sender whose attachments may be saved without asking each time).",
       inputSchema: z.object({
         ...me,
         kind: z.string().describe("cloud_wake, email_address, email_senders, email_send_to or email_attachments_from."),
         target: z.string().optional().describe("cloud_wake: the hosted agent to wake. Default yourself."),
         address: z.string().optional().describe("cloud_wake: the https address to call. Email kinds: one of your own email addresses."),
         entry: z.string().optional().describe("email_senders, email_send_to, email_attachments_from: the address or @domain to add."),
+        wake_key: z.string().optional().describe("cloud_wake: the receiver's bearer key, 8 to 512 characters. Leave out for a receiver that answers the signed check."),
       }),
     },
     async ({ agent, key, ...input }) => reply(await account.requestApproval({ agent, key }, input)),

@@ -58,7 +58,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(9);
+      expect(store.migrate()).toBe(10);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });

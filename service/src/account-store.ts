@@ -1,6 +1,6 @@
 import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER, describeApproval, type CloudWakePayload } from "./approvals";
 import { NEWS } from "./news";
-import { WEBHOOK, checkAddress, type WakeBody } from "./webhook";
+import { WEBHOOK, checkAddress, checkKey, type WakeBody } from "./webhook";
 
 export const LIMITS = {
   agents: 200,
@@ -232,6 +232,7 @@ const MIGRATIONS: string[][] = [
     `ALTER TABLE agents ADD COLUMN signin TEXT`,
   ],
   [`ALTER TABLE sends ADD COLUMN inside INTEGER NOT NULL DEFAULT 0`],
+  [`ALTER TABLE wakes ADD COLUMN bearer INTEGER NOT NULL DEFAULT 0`],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -1334,13 +1335,14 @@ export class AccountStore {
     return {
       address: String(row.address), host: String(row.host), verified: Number(row.verified) === 1, off: Number(row.off) === 1,
       last_at: row.last_at === null ? null : Number(row.last_at), last_ok: row.last_ok === null ? null : Number(row.last_ok) === 1,
-      fails: Number(row.fails),
+      fails: Number(row.fails), bearer: Number(row.bearer) === 1,
     };
   }
 
   // Sets or replaces a hosted agent's wake address. It starts unverified, with a new secret and challenge token.
-  setWake(agentName: unknown, address: unknown, secret: string, token: string, expect?: { born: number; previous: string | null }) {
-    return this.transaction((): { agent: string; address: string; host: string; secret: string; token: string } | Refusal => {
+  // With bearer, secret is the receiver's own key and the address is used at once: such a receiver cannot be checked.
+  setWake(agentName: unknown, address: unknown, secret: string, token: string, expect?: { born: number; previous: string | null }, bearer = false) {
+    return this.transaction((): { agent: string; address: string; host: string; secret: string; token: string; bearer: boolean } | Refusal => {
       const who = this.agent(agentName);
       if (!who) return { error: NO_RECIPIENT };
       if (who.kind !== "cloud") return { error: `${who.name} is not a hosted agent. Only an agent registered with kind cloud can have a wake address` };
@@ -1357,12 +1359,13 @@ export class AccountStore {
         return { error: `at most ${WEBHOOK.perAccount} agents of an account can have a wake address. Clear one first` };
       }
       this.sql.exec(
-        `INSERT INTO wakes(agent, born, address, host, secret, token) VALUES(?, ?, ?, ?, ?, ?)
+        `INSERT INTO wakes(agent, born, address, host, secret, token, bearer, verified) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(agent) DO UPDATE SET born = excluded.born, address = excluded.address, host = excluded.host, secret = excluded.secret,
-            token = excluded.token, verified = 0, off = 0, fails = 0, due_at = 0, event = NULL, tries = 0, last_at = NULL, last_ok = NULL, sent_latest = 0`,
-        who.name, who.born, checked.address, checked.host, secret, token,
+            token = excluded.token, bearer = excluded.bearer, verified = excluded.verified, off = 0, fails = 0, due_at = 0, event = NULL, tries = 0,
+            last_at = NULL, last_ok = NULL, sent_latest = 0`,
+        who.name, who.born, checked.address, checked.host, secret, token, bearer ? 1 : 0, bearer ? 1 : 0,
       );
-      return { agent: who.name, address: checked.address, host: checked.host, secret, token };
+      return { agent: who.name, address: checked.address, host: checked.host, secret, token, bearer };
     });
   }
 
@@ -1373,10 +1376,13 @@ export class AccountStore {
     return { agent: who.name, cleared: gone > 0 };
   }
 
-  wakeTarget(agentName: unknown): { agent: string; address: string; secret: string; token: string; verified: boolean } | null {
+  wakeTarget(agentName: unknown): { agent: string; address: string; secret: string; token: string; verified: boolean; bearer: boolean } | null {
     const who = this.agent(agentName);
     const row = who ? this.wakeRow(who.name) : null;
-    return row ? { agent: who!.name, address: String(row.address), secret: String(row.secret), token: String(row.token), verified: Number(row.verified) === 1 } : null;
+    return row ? {
+      agent: who!.name, address: String(row.address), secret: String(row.secret), token: String(row.token),
+      verified: Number(row.verified) === 1, bearer: Number(row.bearer) === 1,
+    } : null;
   }
 
   // Records a challenge result, but only on the address that was challenged.
@@ -1418,10 +1424,10 @@ export class AccountStore {
   }
 
   // The requests to send now. One that has nothing new to report, or is over the daily cap, is dropped here.
-  dueWakes(): { agent: string; address: string; secret: string; body: WakeBody }[] {
+  dueWakes(): { agent: string; address: string; secret: string; bearer: boolean; body: WakeBody }[] {
     const now = this.now();
     const day = Math.floor(now / 86_400_000);
-    const out: { agent: string; address: string; secret: string; body: WakeBody }[] = [];
+    const out: { agent: string; address: string; secret: string; bearer: boolean; body: WakeBody }[] = [];
     for (const row of this.rows("SELECT * FROM wakes WHERE due_at > 0 AND due_at <= ? AND verified = 1 AND off = 0", now)) {
       const agent = String(row.agent);
       if (!this.wakeLive(row)) {
@@ -1436,7 +1442,7 @@ export class AccountStore {
         continue;
       }
       this.sql.exec("UPDATE wakes SET day = ?, day_count = ? WHERE agent = ?", day, used + 1, agent);
-      out.push({ agent, address: String(row.address), secret: String(row.secret), body: { id: String(row.event), agent, ...unread } });
+      out.push({ agent, address: String(row.address), secret: String(row.secret), bearer: Number(row.bearer) === 1, body: { id: String(row.event), agent, ...unread } });
     }
     return out;
   }
@@ -1467,7 +1473,7 @@ export class AccountStore {
     });
   }
 
-  requestApproval(agent: string, input: { kind?: unknown; target?: unknown; address?: unknown }, id: string) {
+  requestApproval(agent: string, input: { kind?: unknown; target?: unknown; address?: unknown; wake_key?: unknown }, id: string) {
     return this.transaction((): { approval: string; expires_in_minutes: number; duplicate?: true } | Refusal => {
       const who = this.agent(agent);
       if (!who) return { error: BAD_KEY };
@@ -1480,8 +1486,13 @@ export class AccountStore {
       const checked = checkAddress(input.address);
       if ("error" in checked) return checked;
       const existing = this.wakeRow(target.name);
+      const key = input.wake_key === undefined || input.wake_key === null ? null : checkKey(input.wake_key);
+      if (input.wake_key !== undefined && input.wake_key !== null && !key) {
+        return { error: `wake_key must be the receiver's key: 8 to ${WEBHOOK.keyChars} characters with no spaces` };
+      }
       const payload: CloudWakePayload = {
         agent: target.name, born: target.born, address: checked.address, host: checked.host, previous: existing ? String(existing.address) : null,
+        ...(key ? { key } : {}),
       };
       return this.addApproval(who.name, "cloud_wake", payload, id);
     });
@@ -1543,7 +1554,7 @@ export class AccountStore {
     id: unknown, approve: boolean, make: () => { secret: string; token: string },
     other: (kind: string, payload: unknown) => Refusal | null = () => ({ error: "this kind of request cannot be applied here" }),
   ) {
-    return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string } } | Refusal => {
+    return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string; bearer: boolean } } | Refusal => {
       const now = this.now();
       const gone = { error: "that request is not waiting any more: it was already decided, or it expired" };
       if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return gone;
@@ -1564,12 +1575,14 @@ export class AccountStore {
       const about = kind === "takeover" ? (payload as { agent?: unknown })?.agent : requester;
       const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, typeof about === "string" ? [about] : []);
       if (!approve) return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
-      let wake: { agent: string; address: string; secret: string; token: string } | undefined;
+      let wake: { agent: string; address: string; secret: string; token: string; bearer: boolean } | undefined;
       let failure: Refusal | null = null;
       if (kind === "cloud_wake") {
         const wanted = payload as CloudWakePayload;
         const made = make();
-        const set = this.setWake(wanted.agent, wanted.address, made.secret, made.token, { born: wanted.born, previous: wanted.previous });
+        const set = wanted.key
+          ? this.setWake(wanted.agent, wanted.address, wanted.key, "", { born: wanted.born, previous: wanted.previous }, true)
+          : this.setWake(wanted.agent, wanted.address, made.secret, made.token, { born: wanted.born, previous: wanted.previous });
         if (refused(set)) failure = set;
         else wake = set;
       } else {
@@ -1580,7 +1593,7 @@ export class AccountStore {
         tell(`Your user approved this request, but it could not be applied: ${what}. Reason: ${failure.error}.`);
         return failure;
       }
-      const told = tell(`Your user approved this request: ${what}.${wake ? " The address is checked with the receiver before it is used." : ""}`);
+      const told = tell(`Your user approved this request: ${what}.${wake ? (wake.bearer ? " It is in use from now." : " The address is checked with the receiver before it is used.") : ""}`);
       return { decided: "approved", told, ...(wake ? { wake } : {}) };
     });
   }

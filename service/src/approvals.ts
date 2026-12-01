@@ -15,6 +15,7 @@ export interface CloudWakePayload {
   address: string;
   host: string;
   previous: string | null;
+  key?: string;
 }
 
 export interface ApprovalView {
@@ -126,9 +127,16 @@ export function describeApproval(kind: string, payload: unknown, requestedBy: st
       { label: "Host", value: p.host, strong: true },
       { label: "Full address", value: p.address },
       { label: "Replaces", value: p.previous ?? "nothing: no wake address is set" },
+      {
+        label: "How the receiver is checked",
+        value: typeof p.key === "string"
+          ? `Not checked. The agent supplied the receiver's own key (ending ${p.key.slice(-4)}), which is sent with every request`
+          : "It must answer a signed check before any wake request is sent",
+      },
     ],
     consequence:
       "If you approve, this service will send a short request to that address whenever this agent receives a message. " +
-      "The request contains the agent's name, counts and sender names, never message text. Approve only if you recognise the host.",
+      "The request contains the agent's name, counts and sender names, never message text. Approve only if you recognise the host." +
+      (typeof p.key === "string" ? " It is used from the moment you approve, because this kind of receiver cannot prove that it expects these requests." : ""),
   };
 }

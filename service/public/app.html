@@ -82,6 +82,7 @@
       <form id="wake-form" class="stack">
         <label>Agent <select id="wake-agent"></select></label>
         <label>Address <input id="wake-address" type="url" maxlength="500" placeholder="https://" required></label>
+        <label>Receiver's key, only for a webhook that takes a bearer key <input id="wake-key" type="password" maxlength="512" autocomplete="off"></label>
         <p><button type="submit">Set wake address</button></p>
       </form>
       <p id="wake-secret" class="secret" hidden></p>

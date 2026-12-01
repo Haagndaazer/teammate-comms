@@ -11,6 +11,7 @@ export const WEBHOOK = {
   failuresToStop: 5,
   perDay: 1_000,
   challengesPerHour: 20,
+  keyChars: 512,
   userAgent: "TeammateComms-Wake/1 (+https://teammatecomms.app; abuse: abuse@teammatecomms.app)",
 } as const;
 
@@ -43,6 +44,11 @@ export function checkAddress(value: unknown): { address: string; host: string } 
   return { address: url.toString(), host };
 }
 
+// A receiver's own key, for one that cannot answer a signed check. null when it is not usable.
+export function checkKey(value: unknown): string | null {
+  return typeof value === "string" && value.length >= 8 && value.length <= WEBHOOK.keyChars && /^[\x21-\x7e]+$/.test(value) ? value : null;
+}
+
 export interface WakeBody {
   id: string;
   agent: string;
@@ -52,7 +58,7 @@ export interface WakeBody {
   from: string[];
 }
 
-async function post(fetcher: Fetcher, address: string, secret: string, body: string, now: number): Promise<Response | null> {
+async function post(fetcher: Fetcher, address: string, secret: string, body: string, now: number, bearer = false): Promise<Response | null> {
   const time = String(Math.floor(now / 1000));
   try {
     return await fetcher(address, {
@@ -61,8 +67,9 @@ async function post(fetcher: Fetcher, address: string, secret: string, body: str
       headers: {
         "content-type": "application/json",
         "user-agent": WEBHOOK.userAgent,
-        "x-teammate-comms-time": time,
-        "x-teammate-comms-signature": await hmacHex(secret, `${time}.${body}`),
+        ...(bearer
+          ? { authorization: `Bearer ${secret}` }
+          : { "x-teammate-comms-time": time, "x-teammate-comms-signature": await hmacHex(secret, `${time}.${body}`) }),
       },
       body,
       signal: AbortSignal.timeout(WEBHOOK.timeoutMs),
@@ -73,8 +80,10 @@ async function post(fetcher: Fetcher, address: string, secret: string, body: str
 }
 
 // true when the receiver answered 2xx. A redirect, another status, a timeout or an error is a failure.
-export async function deliver(fetcher: Fetcher, address: string, secret: string, body: WakeBody, now: number): Promise<boolean> {
-  const response = await post(fetcher, address, secret, JSON.stringify({ type: "wake", ...body }), now);
+// With bearer, the secret is the receiver's own key and the request says in words what to do, for a receiver that starts an agent.
+export async function deliver(fetcher: Fetcher, address: string, secret: string, body: WakeBody, now: number, bearer = false): Promise<boolean> {
+  const note = bearer ? { note: "You have unread mail on Teammate Comms. Read it with the comms inbox tool." } : {};
+  const response = await post(fetcher, address, secret, JSON.stringify({ type: "wake", ...note, ...body }), now, bearer);
   if (!response) return false;
   await response.body?.cancel().catch(() => undefined);
   return response.status >= 200 && response.status < 300;

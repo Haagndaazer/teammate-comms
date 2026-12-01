@@ -6,7 +6,7 @@ import { EmailStore, type Outcome, type RawSettings } from "./email-store";
 import type { SendCap } from "./directory";
 import { newsSince } from "./news";
 import { randomToken } from "./signed";
-import { challenge, deliver } from "./webhook";
+import { challenge, checkKey, deliver } from "./webhook";
 import { revokeApp, userEmail, type Fetcher } from "./workos";
 
 export const LINK = {
@@ -143,7 +143,9 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const target = this.store.wakeTarget(agent);
     if (!target) return false;
     if (!this.store.allowChallenge()) return { error: "too many test requests this hour. Try again later" };
-    const ok = await challenge(this.fetcher, target.address, target.secret, target.token, Date.now());
+    const ok = target.bearer
+      ? await deliver(this.fetcher, target.address, target.secret, { id: "test", agent: target.agent, unread: 0, latest: 0, urgent: false, from: [] }, Date.now(), true)
+      : await challenge(this.fetcher, target.address, target.secret, target.token, Date.now());
     this.store.markWakeVerified(target.agent, target.address, ok);
     if (ok) this.tell(target.agent);
     return ok;
@@ -432,6 +434,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
         if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "moved" }, 1000);
         for (const name of done.told) this.tell(name);
         if (!done.wake) return { decided: done.decided };
+        if (done.wake.bearer) {
+          await this.arm();
+          return { decided: done.decided, agent: done.wake.agent, verified: true };
+        }
         return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified: false };
       }
       case "approvals/deny-all": {
@@ -440,8 +446,13 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return { denied: done.denied };
       }
       case "wake/set": {
-        const done = this.store.setWake(input.agent, input.address, randomToken(32), randomToken(24));
+        const key = input.key === undefined || input.key === null || input.key === "" ? null : checkKey(input.key);
+        if (input.key && !key) return { error: "the key must be 8 to 512 characters with no spaces" };
+        const done = key
+          ? this.store.setWake(input.agent, input.address, key, "", undefined, true)
+          : this.store.setWake(input.agent, input.address, randomToken(32), randomToken(24));
         if (refused(done)) return done;
+        if (done.bearer) return { agent: done.agent, address: done.address, verified: true };
         return { agent: done.agent, address: done.address, secret: done.secret, verified: false };
       }
       case "wake/clear": {
@@ -706,7 +717,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
     try {
       const due = this.store.dueWakes();
-      const results = await Promise.allSettled(due.map((wake) => deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now())));
+      const results = await Promise.allSettled(due.map((wake) => deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now(), wake.bearer)));
       due.forEach((wake, i) => {
         const result = results[i]!;
         const ok = result.status === "fulfilled" && result.value;

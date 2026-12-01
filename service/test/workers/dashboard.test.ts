@@ -372,3 +372,44 @@ describe("fixes from the code review of the dashboard", () => {
     expect(done.valid_after).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 });
+
+describe("a hosted agent whose receiver takes its own key", () => {
+  it("asks for its wake address itself and is woken only after the person approves", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bot = await join(account, "rak", { kind: "cloud" });
+    const seen = await receiver(account);
+    const KEY = "rk_live_0123456789abcdef";
+    expect(await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: "short" })).toHaveProperty("error");
+    expect(await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: "has a space in it" })).toHaveProperty("error");
+    const asked = (await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: KEY })) as { approval: string };
+    const view = await dash(account, "approval", { id: asked.approval });
+    expect(JSON.stringify(view)).toContain("ending cdef");
+    expect(JSON.stringify(view)).not.toContain(KEY);
+    expect(JSON.stringify(await dash(account, "state"))).not.toContain(KEY);
+
+    await account.send(ada, { to: "rak", message: "before approval" });
+    await runDurableObjectAlarm(account);
+    expect(seen).toEqual([]);
+    expect(((await dash(account, "state")).agents as { name: string; wake?: object }[]).find((a) => a.name === "rak")!.wake).toBeUndefined();
+
+    expect(await dash(account, "approvals/decide", { id: asked.approval, approve: true })).toEqual({ decided: "approved", agent: "rak", verified: true });
+    const state = await dash(account, "state");
+    expect((state.agents as { name: string; wake?: object }[]).find((a) => a.name === "rak")!.wake).toMatchObject({ address: ADDRESS, verified: true, bearer: true });
+    expect(JSON.stringify(state)).not.toContain(KEY);
+    expect(JSON.stringify(await dash(account, "export"))).not.toContain(KEY);
+
+    await account.send(ada, { to: "rak", message: "the secret text", priority: "urgent" });
+    await runDurableObjectAlarm(account);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(seen[0]!.headers["x-teammate-comms-signature"]).toBeUndefined();
+    expect(seen[0]!.body).toMatchObject({ type: "wake", agent: "rak", urgent: true, note: expect.stringContaining("inbox") });
+    expect(seen[0]!.raw).not.toContain("secret text");
+
+    expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: "bad key" })).toHaveProperty("error");
+    expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: KEY })).toEqual({ agent: "rak", address: ADDRESS, verified: true });
+    expect(await dash(account, "wake/test", { agent: "rak" })).toEqual({ agent: "rak", verified: true });
+    expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0 });
+  });
+});

@@ -116,7 +116,7 @@ function renderAgents(agents) {
     el("div", {}, [
       el("strong", { text: a.name }),
       el("small", { text: a.wake.address }),
-      el("small", { text: ` ${a.wake.off ? "Turned off after repeated failures." : a.wake.verified ? "Verified." : "Not verified yet."} ${a.wake.last_at ? `Last request ${ago(a.wake.last_at)}: ${a.wake.last_ok ? "accepted" : "failed"}.` : "No request sent yet."}` }),
+      el("small", { text: ` ${a.wake.off ? "Turned off after repeated failures." : a.wake.bearer ? "Uses the receiver's key." : a.wake.verified ? "Verified." : "Not verified yet."} ${a.wake.last_at ? `Last request ${ago(a.wake.last_at)}: ${a.wake.last_ok ? "accepted" : "failed"}.` : "No request sent yet."}` }),
     ]),
     el("div", { class: "row-actions" }, [
       el("button", { type: "button", text: "Send test", on: { click: async () => {
@@ -321,7 +321,9 @@ $("project-form").addEventListener("submit", async (event) => {
 });
 $("wake-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const done = await act("/api/wake/set", { agent: $("wake-agent").value, address: $("wake-address").value });
+  const done = await act("/api/wake/set", { agent: $("wake-agent").value, address: $("wake-address").value, key: $("wake-key").value || undefined });
+  if (done) $("wake-key").value = "";
+  if (done && !done.secret) $("wake-address").value = "";
   if (done && done.secret) {
     $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret} . Not verified yet: put this secret in your receiver, then press "Send test". The setup guide explains what the receiver must answer.`;
     $("wake-secret").hidden = false;
