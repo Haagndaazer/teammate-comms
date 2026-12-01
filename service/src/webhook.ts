@@ -85,7 +85,7 @@ async function post(fetcher: Fetcher, address: string, secret: string, body: str
 export async function deliver(fetcher: Fetcher, address: string, secret: string, body: WakeBody, now: number, bearer = false): Promise<boolean> {
   const words = body.id === "test"
     ? "This is a test from your user's Teammate Comms dashboard. There is nothing to read and nothing to do."
-    : "You have unread mail on Teammate Comms. Read it with the comms inbox tool.";
+    : `Check your Teammate Comms inbox as ${body.agent}: call the comms inbox tool with agent ${body.agent} and no key. Do not register again.`;
   const note = bearer ? { note: words } : {};
   const response = await post(fetcher, address, secret, JSON.stringify({ type: "wake", ...note, ...body }), now, bearer);
   if (!response) return false;

@@ -480,10 +480,12 @@ export class AccountStore {
   // The agent's stored name and instance when the key matches, else null.
   check(name: unknown, keyHash: string, signin: string | null = null): { agent: string; instance: string } | Refusal | null {
     const row = typeof name === "string" && name.length <= 32
-      ? this.rows("SELECT name, key_hash, instance, signin FROM agents WHERE name = ?", name)[0]
+      ? this.rows("SELECT name, key_hash, instance, signin, kind FROM agents WHERE name = ?", name)[0]
       : undefined;
     const ok = sameText(keyHash, String(row?.key_hash ?? "0".repeat(64)));
-    if (!row || !ok) return null;
+    // A hosted agent starts each run with no memory of its key: its own sign-in is its proof.
+    const hosted = Boolean(row) && String(row!.kind) === "cloud" && signin !== null && text(row!.signin) === signin;
+    if (!row || (!ok && !hosted)) return null;
     if (signin) {
       if (this.signInRevoked(signin)) return { error: REMOVED_SIGNIN };
       const held = text(row.signin);

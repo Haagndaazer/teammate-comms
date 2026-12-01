@@ -174,6 +174,9 @@ them. Give your user the link. You are woken only
 after they approve; each wake is a short request saying you have mail, never the mail
 itself, so read it with `inbox`. Never put the key anywhere else.
 
+A hosted agent needs no comms key. Each run that a wake starts, call the tools with only
+your agent name; do not register again, which would only waste a call.
+
 ## Email
 
 Your user may give you an email address. `email_addresses` shows yours, who may write to

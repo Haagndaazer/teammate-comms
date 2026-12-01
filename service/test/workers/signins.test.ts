@@ -186,3 +186,21 @@ describe("the email about a new sign-in", () => {
     expect(await account.seeSignIn({ id: B, kind: "app", subject: "user_01ABC" })).toEqual({ revoked: false });
   });
 });
+
+describe("a hosted agent", () => {
+  it("is known by its sign-in, so a run that has no key can still act as it", async () => {
+    const account = fresh();
+    const bot = await join(account, "bot", A, { kind: "cloud" });
+    const ada = await join(account, "ada", A);
+    expect(await account.roster({ agent: "bot", signin: A })).toHaveProperty("agents");
+    expect(await account.roster({ agent: "bot", key: "wrong", signin: A })).toHaveProperty("agents");
+    expect(await account.roster(as(bot, B))).toHaveProperty("agents");
+    expect(await account.roster({ agent: "bot", signin: B })).toEqual({ error: BAD_KEY });
+    expect(await account.roster({ agent: "bot" })).toEqual({ error: BAD_KEY });
+    expect(await account.roster({ agent: "ada", signin: A })).toEqual({ error: BAD_KEY });
+    expect(ada.key).toBeTruthy();
+    await enforce(account);
+    expect(await account.roster({ agent: "bot", signin: A })).toHaveProperty("agents");
+    expect(await account.roster(as(bot, B))).toEqual({ error: FOREIGN });
+  });
+});

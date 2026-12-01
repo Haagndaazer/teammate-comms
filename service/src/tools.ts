@@ -35,7 +35,7 @@ export interface ToolContext {
 
 const me = {
   agent: z.string().describe("Your own agent name, as returned by register."),
-  key: z.string().describe("The key register gave you. Keep it for this session."),
+  key: z.string().optional().describe("The key register gave you. Keep it for this session. A hosted agent (kind cloud) may leave it out."),
 };
 
 function reply(value: unknown, options?: LeanOptions) {
@@ -353,7 +353,7 @@ export interface CodeParts {
   types(tools: Record<string, { description: string; inputSchema: unknown }>): string;
   shape(value: unknown, maxChars: number): string;
   // Checks the caller's name and key and counts this call; a refusal stops the script before it runs.
-  allow(caller: { agent: string; key: string }): Promise<{ error: string } | null>;
+  allow(caller: { agent: string; key?: string }): Promise<{ error: string } | null>;
 }
 
 export function scripted(defs: ToolDef[]): ToolDef[] {
@@ -396,7 +396,7 @@ export function codeDescription(defs: ToolDef[], parts: Pick<CodeParts, "types">
 
 // What the code tool does with one script: checks the caller, runs it, and reports what was called if it failed.
 export function codeHandler(inside: ToolDef[], parts: CodeParts) {
-  return async ({ agent, key, code }: { agent: string; key: string; code: string }): Promise<ToolReply> => {
+  return async ({ agent, key, code }: { agent: string; key?: string; code: string }): Promise<ToolReply> => {
     if (code.length > CODE.maxChars) return reply({ error: `the script is too long: at most ${CODE.maxChars} characters` });
     const stopped = await parts.allow({ agent, key });
     if (stopped) return reply(stopped);
