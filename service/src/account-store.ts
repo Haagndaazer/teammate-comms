@@ -392,7 +392,11 @@ export class AccountStore {
     const needs = field(about.needs_user, LIMITS.needsChars, "needs_user");
     if (refused(needs)) return needs;
     if (project === undefined && status === undefined && needs === undefined) return { error: "give a status, a project, needs_user, or several" };
-    const before = text(this.rows("SELECT needs FROM agents WHERE name = ?", agent)[0]?.needs);
+    const mine = this.rows("SELECT needs, temp FROM agents WHERE name = ?", agent)[0];
+    if (needs && Number(mine?.temp ?? 0) === 1) {
+      return { error: "a temporary agent cannot mark itself as waiting on the user. Tell the agent that started you what you need, and it can set needs_user" };
+    }
+    const before = text(mine?.needs);
     this.sql.exec(
       `UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END,
         needs = CASE WHEN ? THEN ? ELSE needs END WHERE name = ?`,

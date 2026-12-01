@@ -129,7 +129,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         ...me,
         status: z.string().optional().describe("What you are doing right now, in one line."),
         project: z.string().optional().describe("The project you are working on."),
-        needs_user: z.string().optional().describe(`Set when you cannot go on without your user: one line, at most ${LIMITS.needsChars} characters, on what you need from them. It is cleared when they next type to you; pass an empty string to clear it yourself.`),
+        needs_user: z.string().optional().describe(`Set when you cannot go on without your user: one line, at most ${LIMITS.needsChars} characters, on what you need from them. It is cleared when they next type to you; pass an empty string to clear it yourself. Not for subagents: tell the agent that started you instead.`),
       }),
     },
     async ({ agent, key, ...input }) => done(await account.update({ agent, key }, input), ["user"]),

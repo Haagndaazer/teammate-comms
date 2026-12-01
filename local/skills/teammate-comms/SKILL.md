@@ -207,7 +207,8 @@ but some permission modes then refuse the call and ask you to send it again with
 input they show: do that once. Your registration is removed when you finish, together
 with any mail you have not read. If the name is refused as belonging to a lasting agent,
 choose another. Nothing wakes a subagent, so call `inbox` at sensible points and before
-you finish. Never call `remove_agent` on your lead or on any other agent, and not on
+you finish. A subagent cannot set `needs_user`: if you need the user, tell your lead
+and let it ask. Never call `remove_agent` on your lead or on any other agent, and not on
 yourself unless the `register` reply tells you to. If a call is refused because your name
 and key do not match, your temporary registration has ended (it expires after six idle
 hours): call `register` once more with the same name. The rules below about not

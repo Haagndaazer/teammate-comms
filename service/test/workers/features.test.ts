@@ -744,6 +744,10 @@ describe("waiting on the user", () => {
     expect((await inbox(account, bob)).messages.map((m) => m.kind)).toEqual(["notice"]);
     expect(await account.update(bob, { needs_user: "" })).toMatchObject({ needs_user: null, needs_changed: true });
 
+    const temp = await join(account, "helper", { temporary: true });
+    expect(await account.update(temp, { needs_user: "an answer" })).toMatchObject({ error: expect.stringContaining("agent that started you") });
+    expect(await account.update(temp, { status: "working", needs_user: "" })).toMatchObject({ status: "working", needs_user: null });
+
     await account.update(ada, { needs_user: "again" });
     await account.register({ name: "ada" });
     expect(((await account.roster(bob)) as { agents: object[] }).agents[0]).not.toHaveProperty("needs_user");
