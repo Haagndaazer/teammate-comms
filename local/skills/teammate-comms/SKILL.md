@@ -226,6 +226,11 @@ not know your name, ask the user. Then call `register` again with that name; tha
 you a new key, takes the name back and links you again. There is no way to read mail
 without a key.
 
+If `register` says the name is already registered from a different sign-in, the name
+belongs to an app or machine other than the one you run in. Give your user the approval
+link from that reply and register again once they approve, or use a different name. Do
+not ask another agent to remove the name for you.
+
 If a call is refused because the name and key do not match and you did not restart,
 another session may be using your name. Tell the user; do not register again, because
 that would cut the other session off.

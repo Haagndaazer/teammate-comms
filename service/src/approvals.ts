@@ -99,6 +99,22 @@ function describeEmail(kind: string, p: Record<string, unknown>, requestedBy: st
 export function describeApproval(kind: string, payload: unknown, requestedBy: string): ApprovalView | null {
   if (!payload || typeof payload !== "object") return null;
   if ((EMAIL_KINDS as readonly string[]).includes(kind)) return describeEmail(kind, payload as Record<string, unknown>, requestedBy);
+  if (kind === "takeover") {
+    const t = payload as Record<string, unknown>;
+    if (typeof t.agent !== "string" || !t.agent) return null;
+    const shown = (key: string) => (typeof t[key] === "string" && t[key] ? (t[key] as string) : "unknown");
+    return {
+      sentence: `Let a session from a different sign-in register as ${t.agent}`,
+      details: [
+        { label: "Agent name", value: t.agent, strong: true },
+        { label: "App that asked", value: shown("label") },
+        { label: "Approximate location", value: shown("place") },
+      ],
+      consequence:
+        "If you approve, sessions from that sign-in can register as this agent, read its mail and act under its name, and the session that holds the name now is cut off. " +
+        "Approve only if you started that session yourself. If you did not, deny this and remove the sign-in under Signed-in devices.",
+    };
+  }
   if (kind !== "cloud_wake") return null;
   const p = payload as Partial<CloudWakePayload>;
   if (typeof p.agent !== "string" || typeof p.address !== "string" || typeof p.host !== "string") return null;

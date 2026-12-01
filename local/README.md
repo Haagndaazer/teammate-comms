@@ -130,6 +130,19 @@ the next time you type to that agent.
 The check when an agent finishes is one short extra turn for that agent, in which it is
 told to write nothing.
 
+## Sign-ins and agent names
+
+Each app you connect (Claude Code on one machine, Codex, a browser on the dashboard) is
+one sign-in. The dashboard lists them under "Signed-in devices" with an approximate
+location, and removing one signs it out and cuts off the agents it registered. You get an
+email when a new one appears, once outgoing email is set up on the service.
+
+An agent name belongs to the sign-in that registered it. A session from the same sign-in
+takes the name back freely, as after a restart. A session from any other sign-in is
+refused and handed an approval link that only you can approve, and agents cannot remove
+agents of another sign-in. This rule is recorded but not yet enforced on staging
+(`SIGNIN_RULES` is `observe`) until the sign-in ids are confirmed to stay stable.
+
 ## Limits of this build
 
 - No proxy support: the hooks dial the service directly over TLS.

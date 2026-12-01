@@ -3,6 +3,8 @@ const AUTHENTICATE = "https://api.workos.com/user_management/authenticate";
 const TIMEOUT_MS = 5_000;
 const USER_ID = /^[A-Za-z0-9_]{1,128}$/;
 
+const USERS = "https://api.workos.com/user_management/users";
+
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
 
 export function authorizeUrl(input: { clientId: string; redirectUri: string; state: string; challenge: string }): string {
@@ -62,4 +64,36 @@ export async function exchange(
   const id = reply?.user?.id;
   if (typeof id !== "string" || !USER_ID.test(id)) return null;
   return subjectOf(reply.access_token) === id ? id : null;
+}
+
+async function ask(url: string, method: string, apiKey: string, fetcher: Fetcher): Promise<Response | null> {
+  try {
+    return await fetcher(url, { method, headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    return null;
+  }
+}
+
+// The person's email address, looked up when it is needed and never stored.
+export async function userEmail(user: string, apiKey: string, fetcher: Fetcher = (url, init) => fetch(url, init)): Promise<string | null> {
+  if (!apiKey || !USER_ID.test(user)) return null;
+  const response = await ask(`${USERS}/${user}`, "GET", apiKey, fetcher);
+  if (!response?.ok) {
+    await response?.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  try {
+    const email = ((await response.json()) as { email?: unknown })?.email;
+    return typeof email === "string" && /^[^\s@<>,;]{1,64}@[^\s@<>,;]{1,255}$/.test(email) ? email : null;
+  } catch {
+    return null;
+  }
+}
+
+// Ends an app's grant for this person at the sign-in provider, so it cannot fetch new tokens. true when it is gone.
+export async function revokeApp(user: string, client: string, apiKey: string, fetcher: Fetcher = (url, init) => fetch(url, init)): Promise<boolean> {
+  if (!apiKey || !USER_ID.test(user) || !client || client.length > 200 || /^\.+$/.test(client)) return false;
+  const response = await ask(`${USERS}/${user}/authorized_applications/${encodeURIComponent(client)}`, "DELETE", apiKey, fetcher);
+  await response?.body?.cancel().catch(() => undefined);
+  return response !== null && (response.ok || response.status === 404);
 }

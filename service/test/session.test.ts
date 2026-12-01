@@ -31,7 +31,9 @@ describe("signed values", () => {
 describe("session cookie", () => {
   it("is bound to its stage and expires", async () => {
     const value = (await mintSession(KEY, "staging", "acct", NOW, NOW))!;
-    expect(await readSession([KEY], "staging", value, NOW + 10)).toEqual({ account: "acct", issuedAt: NOW, signedInAt: NOW });
+    expect(await readSession([KEY], "staging", value, NOW + 10)).toEqual({ account: "acct", issuedAt: NOW, signedInAt: NOW, signIn: null });
+    const tied = (await mintSession(KEY, "staging", "acct", NOW, NOW, "d".repeat(32)))!;
+    expect(await readSession([KEY], "staging", tied, NOW + 10)).toMatchObject({ signIn: "d".repeat(32) });
     expect(await readSession([KEY], "production", value, NOW + 10)).toBeNull();
     expect(await readSession([OTHER], "staging", value, NOW + 10)).toBeNull();
     expect(await readSession([KEY], "staging", value, NOW + SESSION_SECONDS + 1)).toBeNull();

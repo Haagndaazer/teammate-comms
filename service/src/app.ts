@@ -5,7 +5,7 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.12.1";
+export const SERVICE_VERSION = "0.13.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
@@ -16,6 +16,8 @@ export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
   serveMcp(request: Request, env: StageEnv, ctx: ExecutionContext, who: { identity: Identity; stage: Stage }): Promise<Response>;
   serveLink(env: StageEnv, claims: TicketClaims): Promise<Response>;
+  // false when the person removed this sign-in.
+  signIn?(request: Request, env: StageEnv, identity: Identity): Promise<boolean>;
   leave?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
   answered?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
   web?: Omit<WebParts, "version">;
@@ -83,6 +85,7 @@ export function createApp(parts: AppParts) {
         keys: parts.keysFor(stage.issuer),
       });
       if (!identity) return refuse();
+      if (parts.signIn && !(await parts.signIn(request, env, identity))) return refuse();
       return parts.serveMcp(request, env, ctx, { identity, stage });
     }
 

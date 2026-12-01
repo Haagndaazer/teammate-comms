@@ -15,7 +15,8 @@ const env: StageEnv = {
 const ctx = {} as ExecutionContext;
 const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("=", "")}.s`;
 
-function build(overrides: { validAfter?: number; fetcher?: Fetcher } = {}) {
+function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: string[] } = {}) {
+  const seen: Record<string, unknown>[] = [];
   const calls: { account: string; action: string; input: Record<string, unknown> }[] = [];
   const app = createApp({
     keysFor: () => { throw new Error("not used"); },
@@ -29,13 +30,14 @@ function build(overrides: { validAfter?: number; fetcher?: Fetcher } = {}) {
         if (action === "projects/set" && !input.name) return { error: "a project name is needed" };
         return { ok: true };
       },
-      validAfter: async () => overrides.validAfter ?? 0,
+      validAfter: async (_env, _account, signIn) => (signIn && overrides.revoked?.includes(signIn) ? Number.MAX_SAFE_INTEGER : overrides.validAfter ?? 0),
+      signedIn: async (_env, account, about) => { seen.push({ account, ...about }); },
       asset: async (_env, _request, path) => new Response(`asset ${path}`, { headers: { "content-type": "text/html" } }),
       fetcher: overrides.fetcher ?? (async () => new Response(JSON.stringify({ user: { id: "user_01ABC" }, access_token: token("user_01ABC") }))),
     },
   });
   const call = (path: string, init: RequestInit = {}, with_: StageEnv = env) => app(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }), with_, ctx);
-  return { call, calls };
+  return { call, calls, seen };
 }
 
 const cookies = (response: Response) => response.headers.getSetCookie();
@@ -76,6 +78,26 @@ describe("signing in to the dashboard", () => {
     expect(cookies(done).some((c) => c.startsWith(`${STATE_COOKIE}=;`))).toBe(true);
     const state2 = await call("/api/state", { headers: { cookie: `${SESSION_COOKIE}=${session}` } });
     expect(await state2.json()).toMatchObject({ account: await uuidv5(`${ISSUER}|user_01ABC`), stage: "staging" });
+  });
+
+  it("notes each dashboard sign-in, and a removed one is signed out", async () => {
+    const { call, calls, seen } = build();
+    const login = await call("/auth/login");
+    const state = new URL(login.headers.get("location")!).searchParams.get("state")!;
+    const done = await call(`/auth/callback?code=abc123&state=${state}`, {
+      headers: { cookie: `${STATE_COOKIE}=${valueOf(login, STATE_COOKIE)}`, "user-agent": "Mozilla/5.0 Test" },
+    });
+    const cookie = `${SESSION_COOKIE}=${valueOf(done, SESSION_COOKIE)}`;
+    expect(seen).toEqual([{ account: await uuidv5(`${ISSUER}|user_01ABC`), id: expect.stringMatching(/^[0-9a-f]{32}$/), subject: "user_01ABC", label: "Mozilla/5.0 Test", place: null }]);
+    const id = String(seen[0]!.id);
+    expect((await call("/api/state", { headers: { cookie } })).status).toBe(200);
+    expect(calls.at(-1)).toMatchObject({ action: "state", input: { signin: id } });
+    const other = await call("/api/signins/revoke", write(cookie, { id: "e".repeat(32) }));
+    expect(other.headers.get("set-cookie")).toBeNull();
+    const own = await call("/api/signins/revoke", write(cookie, { id }));
+    expect(own.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=;`);
+    const { call: later } = build({ revoked: [id] });
+    expect((await later("/api/state", { headers: { cookie } })).status).toBe(401);
   });
 
   it("refuses a wrong state, a missing cookie, an error reply and a failed exchange, without a session", async () => {

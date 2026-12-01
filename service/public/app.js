@@ -202,6 +202,25 @@ function renderEmail(email, agents) {
   }));
 }
 
+function renderSignIns(signins) {
+  replace($("signins").tBodies[0], signins.map((s) => el("tr", {}, [
+    el("td", { class: "name", text: `${s.label || "Unknown app"}${s.current ? " (this browser)" : ""}` }),
+    el("td", { text: s.kind === "dashboard" ? "dashboard" : "app" }),
+    el("td", { text: s.place || "unknown" }),
+    el("td", { text: ago(s.first_seen) }),
+    el("td", { text: ago(s.last_seen) }),
+    el("td", { text: s.agents.join(", ") }),
+    el("td", {}, [s.revoked ? el("span", { class: "pill", text: "removed" }) : el("button", {
+      type: "button", class: "danger", text: "Remove",
+      on: { click: async () => {
+        const done = await act("/api/signins/revoke", { id: s.id }, `Sign out ${s.label || "this app"}${s.agents.length ? ` and cut off ${s.agents.join(", ")}` : ""}?`);
+        if (done && s.current) location.href = "/";
+        else if (done && !done.ended_at_provider) banner("Removed here, but the sign-in provider did not confirm. The app is refused by this service from now on.");
+      } },
+    })]),
+  ])));
+}
+
 function renderApprovals(approvals) {
   $("approvals").hidden = approvals.length === 0;
   replace($("approval-list"), approvals.map((a) => el("div", { class: "item" }, [
@@ -218,6 +237,7 @@ function render() {
   renderGroups(state.groups);
   renderProjects(state.projects);
   renderEmail(state.email, state.agents);
+  renderSignIns(state.signins || []);
   $("service-line").textContent = `Service version ${state.version}.`;
   replace($("news"), state.news.map((n) => el("li", { text: `${n.version}: ${n.note}` })));
   $("app").hidden = false;

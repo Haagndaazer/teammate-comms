@@ -4,6 +4,7 @@ import {
   SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
 } from "./session";
 import { sameText, usable } from "./signed";
+import { describeRequest, newSignInId, type Seen } from "./signin";
 import type { Stage, StageEnv } from "./stage";
 import { authorizeUrl, exchange, type Fetcher } from "./workos";
 
@@ -17,14 +18,15 @@ export const HTML_HEADERS: Record<string, string> = {
 
 const ACTIONS = new Set([
   "user", "agents/remove", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
-  "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke",
+  "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke", "signins/revoke",
   "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete",
 ]);
 const BODY_BYTES = 16_384;
 
 export interface WebParts {
   dashboard(env: StageEnv, accountId: string, action: string, input: Record<string, unknown>): Promise<unknown>;
-  validAfter(env: StageEnv, accountId: string): Promise<number>;
+  validAfter(env: StageEnv, accountId: string, signIn: string | null): Promise<number>;
+  signedIn?(env: StageEnv, accountId: string, about: Seen & { id: string; subject: string }): Promise<unknown>;
   asset(env: StageEnv, request: Request, path: string): Promise<Response>;
   fetcher?: Fetcher;
   version: string;
@@ -89,9 +91,9 @@ async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: W
   const value = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
   const session = await readSession([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, value, now);
   if (!session) return null;
-  if (session.issuedAt < (await parts.validAfter(env, session.account))) return null;
+  if (session.issuedAt < (await parts.validAfter(env, session.account, session.signIn))) return null;
   if (!shouldReissue(session, now)) return { session, cookie: null };
-  const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now);
+  const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now, session.signIn);
   return { session, cookie: fresh ? setCookie(SESSION_COOKIE, fresh, SESSION_SECONDS) : null };
 }
 
@@ -124,8 +126,10 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     const user = await exchange({ clientId: env.WORKOS_CLIENT_ID!, apiKey: env.WORKOS_API_KEY!, code, verifier: saved.verifier }, parts.fetcher);
     if (!user) return failed;
     const account = await uuidv5(`${stage.issuer}|${user}`);
-    const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now);
+    const signIn = newSignInId();
+    const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now, signIn);
     if (!session) return failed;
+    await parts.signedIn?.(env, account, { id: signIn, subject: user, ...describeRequest(request) }).catch(() => undefined);
     return redirect(saved.next, [clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
   }
 
@@ -157,7 +161,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     return json({ ...about, ...(data as object) }, 200, { ...extra, "content-disposition": 'attachment; filename="teammate-comms-export.json"' });
   }
   if (request.method === "GET" && path === "/api/state") {
-    return json({ ...about, ...((await parts.dashboard(env, account, "state", {})) as object) }, 200, extra);
+    return json({ ...about, ...((await parts.dashboard(env, account, "state", { signin: found.session.signIn })) as object) }, 200, extra);
   }
   const one = /^\/api\/approval\/([0-9a-f]{32})$/.exec(path);
   if (request.method === "GET" && one) {
@@ -172,6 +176,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const body = await readBody(request);
   if (!body) return json({ error: "send a JSON object of at most 16 KB" }, 400, extra);
   const done = (await parts.dashboard(env, account, action, body)) as { error?: string };
-  if ((action === "sessions/revoke" || action === "account/delete") && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
+  const own = action === "signins/revoke" && body.id === found.session.signIn;
+  if ((action === "sessions/revoke" || action === "account/delete" || own) && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
   return done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
 }

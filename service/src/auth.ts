@@ -1,4 +1,5 @@
 import { jwtVerify, type JWTVerifyGetKey } from "jose";
+import { signInId } from "./signin";
 
 export interface AuthConfig {
   issuer: string;
@@ -9,6 +10,9 @@ export interface AuthConfig {
 export interface Identity {
   accountId: string;
   subject: string;
+  // One grant of one app: the same for every session using it, different for any other sign-in.
+  signIn: string;
+  client: string;
 }
 
 const ACCOUNT_NAMESPACE = "6f0d0d4e-6b0b-5d0f-9a36-0c6d0f8b7a11";
@@ -48,7 +52,9 @@ export async function identify(token: string, config: AuthConfig): Promise<Ident
     });
     if (Array.isArray(payload.aud) && payload.aud.length !== 1) return null;
     if (typeof payload.sub !== "string" || !payload.sub) return null;
-    return { accountId: await uuidv5(`${config.issuer}|${payload.sub}`), subject: payload.sub };
+    const client = typeof payload.client_id === "string" ? payload.client_id.slice(0, 200) : "";
+    const grant = typeof payload.sid === "string" ? payload.sid.slice(0, 200) : "";
+    return { accountId: await uuidv5(`${config.issuer}|${payload.sub}`), subject: payload.sub, signIn: await signInId(client, grant), client };
   } catch {
     return null;
   }

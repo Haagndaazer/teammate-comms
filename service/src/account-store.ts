@@ -6,6 +6,9 @@ export const LIMITS = {
   agents: 200,
   tempAgents: 50,
   needsChars: 120,
+  signIns: 100,
+  signInKeepMs: 90 * 86_400_000,
+  signInMailsPerHour: 4,
   scriptsPerHour: 600,
   tempIdleMs: 6 * 3_600_000,
   tempEvictIdleMs: 30 * 60_000,
@@ -39,7 +42,29 @@ export const LIMITS = {
 } as const;
 
 export const STATUS_SENDER = "comms-status";
-export const RESERVED = [STATUS_SENDER, APPROVAL_SENDER, WAKE_SENDER, "comms-email", "compact-broker", "system", "user"];
+export const SIGNIN_SENDER = "comms-signin";
+export const RESERVED = [STATUS_SENDER, APPROVAL_SENDER, WAKE_SENDER, SIGNIN_SENDER, "comms-email", "compact-broker", "system", "user"];
+export const FOREIGN =
+  "this agent belongs to a different sign-in than the one this session uses. Call the comms register tool with your own name again; your user may have to approve it";
+export const REMOVED_SIGNIN = "your user removed this sign-in on the dashboard. Tell them; they must connect this app again before you can use comms";
+export const SIGNIN_ID = /^[0-9a-f]{32}$/;
+
+export interface SignIn {
+  id: string;
+  kind: string;
+  label: string | null;
+  place: string | null;
+  first_seen: number;
+  last_seen: number;
+  revoked: boolean;
+  agents: string[];
+}
+
+const clip = (value: unknown, max = 80): string | null => {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[^\x20-\x7e\u00a0-\uffff]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  return clean || null;
+};
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 export const KINDS = ["local", "cloud"] as const;
@@ -201,6 +226,11 @@ const MIGRATIONS: string[][] = [
   ],
   [`ALTER TABLE agents ADD COLUMN temp INTEGER NOT NULL DEFAULT 0`],
   [`ALTER TABLE agents ADD COLUMN needs TEXT`],
+  [
+    `CREATE TABLE signins(id TEXT PRIMARY KEY, kind TEXT NOT NULL, client TEXT, label TEXT, place TEXT,
+      first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)`,
+    `ALTER TABLE agents ADD COLUMN signin TEXT`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -225,6 +255,9 @@ function field(value: unknown, max: number = LIMITS.fieldChars, what = "project 
 const text = (value: Row[string] | undefined): string | null => (value === null || value === undefined ? null : String(value));
 
 export class AccountStore {
+  // When true, an agent may be used, taken over or removed only from the sign-in it belongs to.
+  strict = false;
+
   constructor(
     private sql: Sql,
     private transaction: <T>(run: () => T) => T,
@@ -338,7 +371,8 @@ export class AccountStore {
     instance: string,
     about: { kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown },
     version = "",
-  ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string } | Refusal {
+    signin: string | null = null,
+  ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string } | (Refusal & { takeover?: { agent: string; born: number } }) {
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       return { error: "name must be 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
     }
@@ -352,16 +386,23 @@ export class AccountStore {
     const status = field(about.status);
     if (refused(status)) return status;
     const now = this.now();
+    if (signin && this.signInRevoked(signin)) return { error: REMOVED_SIGNIN };
     return this.transaction(() => {
-      const existing = this.rows("SELECT name, news, temp FROM agents WHERE name = ?", name)[0];
+      const existing = this.rows("SELECT name, news, temp, signin, created FROM agents WHERE name = ?", name)[0];
       if (existing) {
         if (temporary && Number(existing.temp) === 0) {
           return { error: `${String(existing.name)} is the name of a lasting agent. As a subagent, choose a different name` };
         }
+        if (this.strict && signin && text(existing.signin) !== signin) {
+          return {
+            error: `${String(existing.name)} is already registered from a different sign-in, so this session may not take the name over.`,
+            takeover: { agent: String(existing.name), born: Number(existing.created) },
+          };
+        }
         this.sql.exec(
           `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, needs = NULL, news = ?, temp = ${temporary ? 1 : 0}, kind = COALESCE(?, kind),
-            project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ? WHERE name = ?`,
-          keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
+            project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ?, signin = COALESCE(?, signin) WHERE name = ?`,
+          keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, signin, name,
         );
         return { agent: String(existing.name), replaced: true, news_from: text(existing.news) ?? "", temporary };
       }
@@ -375,8 +416,8 @@ export class AccountStore {
         return { error: `this account already has ${LIMITS.agents} agents. Remove one that is no longer used` };
       }
       this.sql.exec(
-        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news, temp) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version, temporary ? 1 : 0,
+        "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news, temp, signin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version, temporary ? 1 : 0, signin,
       );
       return { agent: name, replaced: false, news_from: null, temporary, ...(evict ? { evict } : {}) };
     });
@@ -435,12 +476,18 @@ export class AccountStore {
   }
 
   // The agent's stored name and instance when the key matches, else null.
-  check(name: unknown, keyHash: string): { agent: string; instance: string } | null {
+  check(name: unknown, keyHash: string, signin: string | null = null): { agent: string; instance: string } | Refusal | null {
     const row = typeof name === "string" && name.length <= 32
-      ? this.rows("SELECT name, key_hash, instance FROM agents WHERE name = ?", name)[0]
+      ? this.rows("SELECT name, key_hash, instance, signin FROM agents WHERE name = ?", name)[0]
       : undefined;
     const ok = sameText(keyHash, String(row?.key_hash ?? "0".repeat(64)));
     if (!row || !ok) return null;
+    if (signin) {
+      if (this.signInRevoked(signin)) return { error: REMOVED_SIGNIN };
+      const held = text(row.signin);
+      if (held === null) this.sql.exec("UPDATE agents SET signin = ? WHERE name = ?", signin, String(row.name));
+      else if (held !== signin && this.strict) return { error: FOREIGN };
+    }
     this.sql.exec("UPDATE agents SET seen = ? WHERE name = ?", this.now(), String(row.name));
     return { agent: String(row.name), instance: String(row.instance) };
   }
@@ -952,6 +999,93 @@ export class AccountStore {
     });
   }
 
+  // Why the agent `by` may not remove `name`, or null when it may.
+  mayRemove(by: string, name: unknown): Refusal | null {
+    if (!this.strict || typeof name !== "string" || name.length > 32) return null;
+    const target = this.rows("SELECT name, signin FROM agents WHERE name = ?", name)[0];
+    const mine = this.rows("SELECT name, signin FROM agents WHERE name = ?", by)[0];
+    if (!target || !mine || String(target.name) === String(mine.name)) return null;
+    const held = text(target.signin);
+    if (held !== null && held === text(mine.signin)) return null;
+    return { error: `${String(target.name)} was registered from a different sign-in. Only your user can remove it, on the dashboard` };
+  }
+
+  // Records that a sign-in was used. fresh: never seen before; first: the account had none.
+  seeSignIn(
+    id: unknown, about: { kind?: unknown; client?: unknown; subject?: unknown; label?: unknown; place?: unknown },
+  ): { revoked: boolean; fresh: boolean; first: boolean } {
+    if (typeof id !== "string" || !SIGNIN_ID.test(id)) return { revoked: false, fresh: false, first: false };
+    return this.transaction(() => {
+      const now = this.now();
+      const subject = clip(about.subject, 128);
+      if (subject && subject !== this.subject()) this.setMeta("subject", subject);
+      const label = clip(about.label);
+      const place = clip(about.place);
+      const row = this.rows("SELECT revoked FROM signins WHERE id = ?", id)[0];
+      if (row) {
+        this.sql.exec("UPDATE signins SET last_seen = ?, label = COALESCE(?, label), place = COALESCE(?, place) WHERE id = ?", now, label, place, id);
+        return { revoked: Number(row.revoked) === 1, fresh: false, first: false };
+      }
+      const first = this.count("SELECT COUNT(*) AS n FROM signins") === 0;
+      this.sql.exec("DELETE FROM signins WHERE revoked = 0 AND last_seen < ?", now - LIMITS.signInKeepMs);
+      if (this.count("SELECT COUNT(*) AS n FROM signins WHERE revoked = 0") >= LIMITS.signIns) {
+        this.sql.exec("DELETE FROM signins WHERE id IN (SELECT id FROM signins WHERE revoked = 0 ORDER BY last_seen LIMIT 1)");
+      }
+      this.sql.exec(
+        "INSERT INTO signins(id, kind, client, label, place, first_seen, last_seen) VALUES(?, ?, ?, ?, ?, ?, ?)",
+        id, about.kind === "dashboard" ? "dashboard" : "app", clip(about.client, 200), label, place, now, now,
+      );
+      return { revoked: false, fresh: true, first };
+    });
+  }
+
+  subject(): string | null {
+    return text(this.rows("SELECT value FROM meta WHERE key = 'subject'")[0]?.value);
+  }
+
+  signInRevoked(id: unknown): boolean {
+    return typeof id === "string" && this.count("SELECT COUNT(*) AS n FROM signins WHERE id = ? AND revoked = 1", id) > 0;
+  }
+
+  signInMailAllowed(): boolean {
+    return this.rate("u|signin-mail", Math.floor(this.now() / 3_600_000), LIMITS.signInMailsPerHour);
+  }
+
+  signIns(): SignIn[] {
+    const held = this.rows("SELECT name, signin FROM agents WHERE signin IS NOT NULL ORDER BY name");
+    return this.rows("SELECT * FROM signins ORDER BY revoked, last_seen DESC").map((row) => ({
+      id: String(row.id), kind: String(row.kind), label: text(row.label), place: text(row.place),
+      first_seen: Number(row.first_seen), last_seen: Number(row.last_seen), revoked: Number(row.revoked) === 1,
+      agents: held.filter((a) => String(a.signin) === String(row.id)).map((a) => String(a.name)),
+    }));
+  }
+
+  // Shuts a sign-in out, with every agent it holds: their keys and link tickets stop working.
+  revokeSignIn(id: unknown, deadKey: string, instance: () => string): { removed: string; kind: string; client: string | null; agents: string[] } | Refusal {
+    return this.transaction(() => {
+      const row = typeof id === "string" ? this.rows("UPDATE signins SET revoked = 1 WHERE id = ? RETURNING kind, client", id)[0] : undefined;
+      if (!row) return { error: "there is no such sign-in" };
+      const agents = this.rows("SELECT name FROM agents WHERE signin = ?", id as string).map((r) => String(r.name));
+      for (const name of agents) this.sql.exec("UPDATE agents SET key_hash = ?, instance = ?, linked = 0 WHERE name = ?", deadKey, instance(), name);
+      return { removed: id as string, kind: String(row.kind), client: text(row.client), agents };
+    });
+  }
+
+  askTakeover(agent: string, born: number, signin: string, about: { label?: unknown; place?: unknown }, id: string) {
+    return this.addApproval(SIGNIN_SENDER, "takeover", { agent, born, signin, label: clip(about.label) ?? "", place: clip(about.place) ?? "" }, id);
+  }
+
+  // Hands an agent to the sign-in that asked, and cuts off the session that held it.
+  applyTakeover(payload: unknown, deadKey: string, instance: string): Refusal | null {
+    const p = (payload ?? {}) as { agent?: unknown; born?: unknown; signin?: unknown };
+    if (typeof p.agent !== "string" || typeof p.born !== "number" || typeof p.signin !== "string") return { error: "the request is not readable" };
+    const row = this.rows(
+      "UPDATE agents SET signin = ?, key_hash = ?, instance = ?, linked = 0 WHERE name = ? AND created = ? RETURNING name",
+      p.signin, deadKey, instance, p.agent, p.born,
+    )[0];
+    return row ? null : { error: "that agent no longer exists" };
+  }
+
   remove(name: unknown): { removed: string } | Refusal {
     return this.transaction(() => {
       const who = this.agent(name);
@@ -1426,7 +1560,8 @@ export class AccountStore {
         return gone;
       }
       const what = describeApproval(kind, payload, requester)?.sentence ?? "your request";
-      const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, [requester]);
+      const about = kind === "takeover" ? (payload as { agent?: unknown })?.agent : requester;
+      const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, typeof about === "string" ? [about] : []);
       if (!approve) return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
       let wake: { agent: string; address: string; secret: string; token: string } | undefined;
       let failure: Refusal | null = null;
@@ -1519,6 +1654,7 @@ export class AccountStore {
       }),
       projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
       approvals: this.pendingApprovals(),
+      signins: this.signIns(),
       news: NEWS,
     };
   }

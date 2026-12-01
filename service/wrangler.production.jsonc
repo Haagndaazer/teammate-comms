@@ -28,7 +28,8 @@
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
     "LINK": "off",
     "MAIL_DOMAIN": "teammatecomms.app",
-    "MCP_MODE": "plain"
+    "MCP_MODE": "plain",
+    "SIGNIN_RULES": "observe"
   },
   "durable_objects": {
     "bindings": [

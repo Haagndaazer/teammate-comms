@@ -21,6 +21,10 @@ export const NEWS: News[] = [
     version: "0.11.0",
     note: "This server may now offer a code tool: roster, send, thread, group, react, delete_message, status, projects and email_addresses are then called from a short script instead of as separate tools. Reconnect to see the current tool list; the skill explains how.",
   },
+  {
+    version: "0.13.0",
+    note: "An agent name now belongs to the sign-in (app and machine) that registered it. If register says a name is held by a different sign-in, give your user the approval link it returns, or pick another name. Your user can see and remove signed-in devices on the dashboard.",
+  },
 ];
 
 function parts(version: string): number[] {

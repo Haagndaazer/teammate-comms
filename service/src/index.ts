@@ -6,11 +6,13 @@ import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import { fileAddress } from "./files";
 import { receiveMail, type InboundMessage } from "./mail-in";
+import { describeRequest } from "./signin";
 import { readStage } from "./stage";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
 import { codeParts } from "./code-mode";
 import { buildCodeServer, buildServer, type AccountApi } from "./tools";
+import type { Caller } from "./account";
 
 export { Account, Directory, SendCap };
 
@@ -37,6 +39,10 @@ function keysFor(issuer: string): JWTVerifyGetKey {
   return keys;
 }
 
+// Sign-ins this isolate checked lately, so most requests skip the extra call.
+const SEEN_MS = 60_000;
+const seenUntil = new Map<string, number>();
+
 const accountOf = (env: StageEnv, accountId: string) => {
   const namespace = (env as Env).ACCOUNT;
   return namespace.get(namespace.idFromName(accountId));
@@ -46,10 +52,16 @@ const app = createApp({
   keysFor,
   async serveMcp(request, env, ctx, { identity, stage }) {
     const stub = accountOf(env, identity.accountId);
+    const me = (caller: Caller): Caller => ({ agent: caller?.agent, key: caller?.key, signin: identity.signIn });
     const account: AccountApi = {
       async register(input) {
-        const done = await stub.register(input, SERVICE_VERSION);
-        if (refused(done)) return done;
+        const done = await stub.register(input, SERVICE_VERSION, { id: identity.signIn, ...describeRequest(request) });
+        if (refused(done)) {
+          const approval = (done as { approval?: string }).approval;
+          return approval
+            ? { error: `${done.error} To use this name, give your user this link and call register again once they approve: ${stage.origin}/approve/${approval} . Otherwise register under a different name.` }
+            : { error: done.error };
+        }
         const { instance, ...shown } = done;
         const ticket = stage.link
           ? await mintTicket(env.LINK_KEY, { stage: stage.name, account: identity.accountId, agent: done.agent, instance }, Date.now() / 1000)
@@ -62,21 +74,21 @@ const app = createApp({
             : "Waking is not available on this server; check your inbox yourself.",
         };
       },
-      roster: (caller) => stub.roster(caller),
-      update: (caller, input) => stub.update(caller, input),
-      send: (caller, input) => stub.send(caller, input),
-      inbox: (caller, input) => stub.inbox(caller, input),
-      remove: (caller, input) => stub.remove(caller, input),
-      thread: (caller, input) => stub.thread(caller, input),
-      group: (caller, input) => stub.group(caller, input),
-      react: (caller, input) => stub.react(caller, input),
-      deleteMessage: (caller, input) => stub.deleteMessage(caller, input),
-      userAvailability: (caller, input) => stub.userAvailability(caller, input),
-      projects: (caller, input) => stub.projects(caller, input),
-      emailAddresses: (caller) => stub.emailAddresses(caller),
-      emailSend: (caller, input) => stub.emailSend(caller, input),
+      roster: (caller) => stub.roster(me(caller)),
+      update: (caller, input) => stub.update(me(caller), input),
+      send: (caller, input) => stub.send(me(caller), input),
+      inbox: (caller, input) => stub.inbox(me(caller), input),
+      remove: (caller, input) => stub.remove(me(caller), input),
+      thread: (caller, input) => stub.thread(me(caller), input),
+      group: (caller, input) => stub.group(me(caller), input),
+      react: (caller, input) => stub.react(me(caller), input),
+      deleteMessage: (caller, input) => stub.deleteMessage(me(caller), input),
+      userAvailability: (caller, input) => stub.userAvailability(me(caller), input),
+      projects: (caller, input) => stub.projects(me(caller), input),
+      emailAddresses: (caller) => stub.emailAddresses(me(caller)),
+      emailSend: (caller, input) => stub.emailSend(me(caller), input),
       async emailAttach(caller, input) {
-        const done = (await stub.emailAttach(caller, input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };
+        const done = (await stub.emailAttach(me(caller), input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };
         if (!done.ticket) return done;
         const address = fileAddress(stage.origin, "up", identity.accountId, done.ticket);
         return {
@@ -86,7 +98,7 @@ const app = createApp({
         };
       },
       async emailAttachments(caller, input) {
-        const done = (await stub.emailAttachments(caller, input)) as unknown as {
+        const done = (await stub.emailAttachments(me(caller), input)) as unknown as {
           needs_approval?: boolean; approval?: string; files?: { ticket: string }[]; error?: string;
         } & Record<string, unknown>;
         if (done.needs_approval && done.approval) {
@@ -103,7 +115,7 @@ const app = createApp({
         };
       },
       async requestApproval(caller, input) {
-        const done = (await stub.requestApproval(caller, input)) as { approval?: string; expires_in_minutes?: number; error?: string };
+        const done = (await stub.requestApproval(me(caller), input)) as { approval?: string; expires_in_minutes?: number; error?: string };
         if (!done.approval) return done;
         return {
           ...done,
@@ -118,12 +130,30 @@ const app = createApp({
     if (wanted && !loader) console.warn("MCP_MODE asks for the code tool but this Worker has no LOADER binding; serving the plain tools");
     const scripts = wanted && loader;
     const build = () => (scripts
-      ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(caller)), env.MCP_MODE === "both")
+      ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(me(caller))), env.MCP_MODE === "both")
       : buildServer(context));
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
   },
+  async signIn(request, env, identity) {
+    const key = `${identity.accountId}|${identity.signIn}`;
+    const now = Date.now();
+    if ((seenUntil.get(key) ?? 0) > now) return true;
+    let seen: { revoked: boolean };
+    try {
+      seen = await accountOf(env, identity.accountId).seeSignIn({
+        id: identity.signIn, kind: "app", client: identity.client, subject: identity.subject, ...describeRequest(request),
+      });
+    } catch {
+      return true;
+    }
+    if (seen.revoked) return false;
+    if (seenUntil.size > 5_000) seenUntil.clear();
+    seenUntil.set(key, now + SEEN_MS);
+    return true;
+  },
   web: {
     async dashboard(env, accountId, action, input) {
+      if (action === "signins/revoke" && typeof input.id === "string") seenUntil.delete(`${accountId}|${input.id}`);
       if (action === "account/delete") {
         const done = (await accountOf(env, accountId).dashboard(action, input)) as { deleted?: boolean };
         if (done.deleted) await directoryOf(env).release(accountId);
@@ -133,7 +163,8 @@ const app = createApp({
       const claimed = await directoryOf(env).claim(accountId, input.username);
       return "error" in claimed ? claimed : accountOf(env, accountId).dashboard(action, { username: claimed.username });
     },
-    validAfter: (env, accountId) => accountOf(env, accountId).sessionsValidAfter(),
+    validAfter: (env, accountId, signIn) => accountOf(env, accountId).sessionsValidAfter(signIn),
+    signedIn: (env, accountId, about) => accountOf(env, accountId).seeSignIn({ ...about, kind: "dashboard" }),
     async asset(env, request, path) {
       const assets = (env as Env).ASSETS;
       if (!assets) return new Response("not found", { status: 404 });

@@ -7,7 +7,7 @@ import type { SendCap } from "./directory";
 import { newsSince } from "./news";
 import { randomToken } from "./signed";
 import { challenge, deliver } from "./webhook";
-import type { Fetcher } from "./workos";
+import { revokeApp, userEmail, type Fetcher } from "./workos";
 
 export const LINK = {
   sockets: 50,
@@ -22,6 +22,17 @@ export const LINK = {
 export interface Caller {
   agent?: unknown;
   key?: unknown;
+  // Set by the Worker from the verified token, never by the agent.
+  signin?: unknown;
+}
+
+export interface SignInSeen {
+  id?: unknown;
+  kind?: unknown;
+  client?: unknown;
+  subject?: unknown;
+  label?: unknown;
+  place?: unknown;
 }
 
 interface Bound {
@@ -52,6 +63,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, env);
     this.store = new AccountStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now());
+    this.store.strict = env.SIGNIN_RULES === "enforce";
     this.mail = new EmailStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now(), this.store, String(env.MAIL_DOMAIN ?? ""));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
@@ -61,7 +73,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   private async who(caller: Caller): Promise<{ agent: string; instance: string } | Refusal> {
     const hash = await sha256(typeof caller?.key === "string" ? caller.key.slice(0, 200) : "");
-    return this.store.check(caller?.agent, hash) ?? { error: BAD_KEY };
+    return this.store.check(caller?.agent, hash, typeof caller?.signin === "string" ? caller.signin : null) ?? { error: BAD_KEY };
   }
 
   // One alarm serves every timed job: it is set to the earliest thing due.
@@ -299,15 +311,56 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.allowCode() ? null : { error: "this account has run as many scripts as it may this hour. Use the plain tools, or try again later" };
   }
 
-  async sessionsValidAfter(): Promise<number> {
-    return this.store.sessionsValidAfter();
+  async sessionsValidAfter(signIn: string | null = null): Promise<number> {
+    return this.store.signInRevoked(signIn) ? Number.MAX_SAFE_INTEGER : this.store.sessionsValidAfter();
+  }
+
+  // Reached only from the Worker, for a verified token or a completed dashboard sign-in.
+  async seeSignIn(about: SignInSeen): Promise<{ revoked: boolean }> {
+    const seen = this.store.seeSignIn(about?.id, about ?? {});
+    if (seen.fresh && !seen.first) this.ctx.waitUntil(this.mailSignIn(about));
+    return { revoked: seen.revoked };
+  }
+
+  private async mailSignIn(about: SignInSeen): Promise<void> {
+    const sender = (this.env as { EMAIL?: { send(message: object): Promise<unknown> } }).EMAIL;
+    const { MAIL_DOMAIN: domain, WORKOS_API_KEY: key, PUBLIC_ORIGIN: origin } = this.env as Record<string, string | undefined>;
+    const subject = this.store.subject();
+    if (!sender || !domain || !key || !origin || !subject || !this.store.signInMailAllowed()) return;
+    const cap = (this.env as { SENDCAP?: DurableObjectNamespace<SendCap> }).SENDCAP;
+    const allowed = this.sendAllowed ? await this.sendAllowed() : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
+    if (!allowed) return;
+    const to = await userEmail(subject, key, this.fetcher);
+    if (!to) return;
+    const shown = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/[^\x20-\x7e\u00a0-\uffff]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) : "unknown");
+    const text = [
+      `A new ${about.kind === "dashboard" ? "sign-in to your Teammate Comms dashboard" : "app was connected to your Teammate Comms account"}.`,
+      "",
+      `App: ${shown(about.label)}`,
+      `Approximate location: ${shown(about.place)}`,
+      `Time: ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC`,
+      "",
+      "If this was you, there is nothing to do.",
+      `If it was not, open ${origin}/app, remove it under "Signed-in devices", and change the password of the account you sign in with.`,
+    ].join("\n");
+    try {
+      await sender.send({ from: `security@${domain}`, to, subject: "New sign-in to Teammate Comms", text });
+    } catch {
+      return;
+    }
   }
 
   // Reached only from the Worker, for a person signed in to the dashboard of this account.
   async dashboard(action: string, input: Record<string, unknown> = {}): Promise<unknown> {
     switch (action) {
       case "state":
-        return { ...this.store.dashboard(), email: { username: this.mail.username(), domain: String(this.env.MAIL_DOMAIN ?? ""), addresses: this.mail.list() } };
+      {
+        const state = this.store.dashboard();
+        return {
+          ...state, signins: state.signins.map((s) => ({ ...s, current: s.id === input.signin })),
+          email: { username: this.mail.username(), domain: String(this.env.MAIL_DOMAIN ?? ""), addresses: this.mail.list() },
+        };
+      }
       case "email/username": {
         if (typeof input.username !== "string") return { error: "a username is needed" };
         this.mail.setUsername(input.username);
@@ -355,11 +408,19 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return shown;
       }
       case "approvals/decide": {
+        const dead = await sha256(newKey());
+        let cut: string | null = null;
         const done = this.store.decide(
           input.id, input.approve === true, () => ({ secret: randomToken(32), token: randomToken(24) }),
-          (kind, payload) => this.applyEmailApproval(kind, payload),
+          (kind, payload) => {
+            if (kind !== "takeover") return this.applyEmailApproval(kind, payload);
+            const failed = this.store.applyTakeover(payload, dead, crypto.randomUUID());
+            if (!failed) cut = String((payload as { agent: string }).agent);
+            return failed;
+          },
         );
         if (refused(done)) return done;
+        if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "replaced" }, 1000);
         for (const name of done.told) this.tell(name);
         if (!done.wake) return { decided: done.decided };
         return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified: false };
@@ -387,6 +448,17 @@ export class Account extends DurableObject<Record<string, unknown>> {
       }
       case "sessions/revoke":
         return { valid_after: this.store.revokeSessions() };
+      case "signins/revoke": {
+        const done = this.store.revokeSignIn(input.id, await sha256(newKey()), () => crypto.randomUUID());
+        if (refused(done)) return done;
+        for (const name of done.agents) {
+          for (const { socket } of this.socketsOf(name)) this.drop(socket, { t: "ticket" }, 1000);
+        }
+        const key = (this.env as { WORKOS_API_KEY?: string }).WORKOS_API_KEY;
+        const subject = this.store.subject();
+        const ended = done.kind === "app" && done.client && key && subject ? await revokeApp(subject, done.client, key, this.fetcher) : done.kind !== "app";
+        return { removed: done.removed, agents: done.agents, ended_at_provider: ended };
+      }
       case "export":
         return { ...this.store.exportAll(), email: { username: this.mail.username(), addresses: this.mail.list() } };
       case "account/delete": {
@@ -419,11 +491,19 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return { left: name !== null };
   }
 
-  async register(input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown }, version = "") {
+  async register(
+    input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown }, version = "",
+    signIn: { id?: unknown; label?: unknown; place?: unknown } | null = null,
+  ) {
     const key = newKey();
     const instance = crypto.randomUUID();
-    const done = this.store.register(input?.name, await sha256(key), instance, input ?? {}, version);
-    if (refused(done)) return done;
+    const from = typeof signIn?.id === "string" ? signIn.id : null;
+    const done = this.store.register(input?.name, await sha256(key), instance, input ?? {}, version, from);
+    if (refused(done)) {
+      if (!done.takeover || !from) return { error: done.error };
+      const asked = this.store.askTakeover(done.takeover.agent, done.takeover.born, from, signIn ?? {}, hexId());
+      return refused(asked) ? { error: `${done.error} An approval could not be requested: ${asked.error}` } : { error: done.error, approval: asked.approval };
+    }
     if (done.evict) this.discard(done.evict, "this temporary agent was idle and made room for another");
     for (const { socket } of this.socketsOf(done.agent)) this.drop(socket, { t: "replaced" }, 1000);
     if (!this.store.sweepAt()) this.store.setSweepAt(Date.now() + LINK.sweepEveryMs);
@@ -541,6 +621,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
   async remove(caller: Caller, input: { name?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
+    const barred = this.store.mayRemove(who.agent, input?.name);
+    if (barred) return barred;
     const sockets = typeof input?.name === "string" ? this.socketsOf(input.name) : [];
     const gone = this.store.who(input?.name);
     if (gone) this.mail.removeAgent(gone.name);

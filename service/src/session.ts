@@ -13,6 +13,7 @@ export interface Session {
   account: string;
   issuedAt: number;
   signedInAt: number;
+  signIn: string | null;
 }
 
 export interface SignInState {
@@ -23,18 +24,22 @@ export interface SignInState {
 
 const whole = (value: unknown): value is number => Number.isInteger(value) && (value as number) > 0;
 
-export async function mintSession(secret: unknown, stage: string, account: string, signedInAt: number, now: number): Promise<string | null> {
+export async function mintSession(
+  secret: unknown, stage: string, account: string, signedInAt: number, now: number, signIn: string | null = null,
+): Promise<string | null> {
   const expires = Math.min(now + SESSION_SECONDS, signedInAt + SIGN_IN_SECONDS);
-  return sign(SESSION_PREFIX, secret, { v: 1, s: stage, a: account, i: Math.floor(now), o: Math.floor(signedInAt), e: Math.floor(expires) });
+  return sign(SESSION_PREFIX, secret, {
+    v: 1, s: stage, a: account, i: Math.floor(now), o: Math.floor(signedInAt), e: Math.floor(expires), ...(signIn ? { d: signIn } : {}),
+  });
 }
 
 export async function readSession(secrets: unknown[], stage: string, value: unknown, now: number): Promise<Session | null> {
   const claims = await verify(SESSION_PREFIX, secrets, value);
   if (!claims || claims.v !== 1 || claims.s !== stage) return null;
-  const { a, i, o, e } = claims;
+  const { a, i, o, e, d } = claims;
   if (typeof a !== "string" || !a || !whole(i) || !whole(o) || !whole(e)) return null;
   if (e <= now || i > now + 60 || o > i || now > o + SIGN_IN_SECONDS) return null;
-  return { account: a, issuedAt: i, signedInAt: o };
+  return { account: a, issuedAt: i, signedInAt: o, signIn: typeof d === "string" && /^[0-9a-f]{32}$/.test(d) ? d : null };
 }
 
 export const shouldReissue = (session: Session, now: number) => now - session.issuedAt > REISSUE_AFTER_SECONDS;

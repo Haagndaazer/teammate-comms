@@ -2,6 +2,7 @@ import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, type JWTVerifyG
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp, METADATA_PATH } from "../src/app";
 import { bearer, identify, uuidv5 } from "../src/auth";
+import { signInId } from "../src/signin";
 import { mintTicket } from "../src/ticket";
 
 const ISSUER = "https://auth.staging.example.app";
@@ -33,7 +34,14 @@ describe("identify", () => {
   it("accepts this stage's token and derives a stable account id", async () => {
     const a = await identify(await sign({}), config());
     const b = await identify(await sign({}), config());
-    expect(a).toEqual({ accountId: await uuidv5(`${ISSUER}|user_1`), subject: "user_1" });
+    expect(a).toEqual({ accountId: await uuidv5(`${ISSUER}|user_1`), subject: "user_1", signIn: await signInId("", ""), client: "" });
+    const first = await identify(await sign({ client_id: "client_a", sid: "consent_1", jti: "t1" }), config());
+    const refreshed = await identify(await sign({ client_id: "client_a", sid: "consent_1", jti: "t2" }), config());
+    const other = await identify(await sign({ client_id: "client_a", sid: "consent_2" }), config());
+    expect(first).toMatchObject({ client: "client_a", signIn: expect.stringMatching(/^[0-9a-f]{32}$/) });
+    expect(refreshed?.signIn).toBe(first?.signIn);
+    expect(other?.signIn).not.toBe(first?.signIn);
+    expect(other?.accountId).toBe(a?.accountId);
     expect(b?.accountId).toBe(a?.accountId);
     expect(a?.accountId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
