@@ -240,6 +240,7 @@ function renderApprovals(approvals) {
     el("div", {}, [
       el("strong", { text: a.sentence }),
       el("small", { text: `Asked by ${a.requested_by}. Expires in ${Math.max(0, Math.ceil((a.expires - Date.now()) / 60000))} min.` }),
+      ...(a.details || []).map((d) => el("small", { class: d.strong ? "strong" : "", text: ` ${d.label}: ${d.value}.` })),
       el("small", { text: ` ${a.consequence || ""}` }),
     ]),
     el("div", { class: "row-actions" }, [
@@ -251,7 +252,6 @@ function renderApprovals(approvals) {
         }
       } } }),
       el("button", { type: "button", class: "danger", text: "Deny", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
-      el("a", { class: "button", href: `/approve/${a.id}`, text: "Details" }),
     ]),
   ])));
 }

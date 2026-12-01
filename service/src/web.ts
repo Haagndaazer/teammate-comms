@@ -153,10 +153,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const approve = /^\/approve\/([0-9a-f]{32})$/.exec(path);
   if (approve && request.method === "GET") {
     if (!found) return redirect(`/auth/login?next=${encodeURIComponent(path)}`);
-    const page = await parts.asset(env, request, "/approve");
-    const headers = new Headers(page.headers);
-    for (const [key, value] of Object.entries({ ...HTML_HEADERS, ...extra })) headers.set(key, value);
-    return new Response(page.body, { status: page.status, headers });
+    return redirect("/app#approvals", found.cookie ? [found.cookie] : []);
   }
 
   if (!path.startsWith("/api/")) return json({ error: "not found" }, 404);

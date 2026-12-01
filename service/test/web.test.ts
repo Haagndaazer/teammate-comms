@@ -203,13 +203,12 @@ describe("dashboard requests", () => {
     expect(await refused.json()).toEqual({ error: "a project name is needed" });
   });
 
-  it("serves the approve page and one approval to a signed-in person, and the same answer for a missing or foreign id", async () => {
+  it("sends an approval link to the dashboard and serves one approval to a signed-in person, and the same answer for a missing or foreign id", async () => {
     const { call, calls } = build();
     const cookie = await sessionCookie("acct-2");
     const page = await call("/approve/" + "a".repeat(32), { headers: { cookie } });
-    expect(page.status).toBe(200);
-    expect(await page.text()).toBe("asset /approve");
-    expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(page.status).toBe(302);
+    expect(page.headers.get("location")).toBe("/app#approvals");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(await (await call("/api/approval/" + "a".repeat(32), { headers: { cookie } })).json()).toMatchObject({ sentence: "s", account: "acct-2" });
     const missing = await call("/api/approval/" + "c".repeat(32), { headers: { cookie } });
