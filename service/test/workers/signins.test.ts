@@ -129,7 +129,7 @@ describe("removing a sign-in", () => {
     await account.seeSignIn({ id: B, kind: "dashboard", subject: "user_01ABC" });
     const ada = await join(account, "ada", A);
     const asked: { url: string; method: string }[] = [];
-    await setEnv(account, { WORKOS_API_KEY: "sk_test" });
+    await setEnv(account, { WORKOS_API_KEY: "sk_test", EMAIL: undefined });
     await runInDurableObject(account, async (instance) => {
       instance.fetcher = async (url, init) => {
         asked.push({ url, method: String(init.method) });

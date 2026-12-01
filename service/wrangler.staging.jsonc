@@ -73,6 +73,11 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "worker_loaders": [
     {
       "binding": "LOADER"

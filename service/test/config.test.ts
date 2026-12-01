@@ -37,7 +37,7 @@ describe("wrangler configs", () => {
     if (staging.vars.AUTH_ISSUER !== "") expect(staging.vars.AUTH_ISSUER).not.toBe(production.vars.AUTH_ISSUER);
     const ids = (config: Record<string, unknown>) =>
       Object.entries(config)
-        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations", "assets", "worker_loaders"].includes(key))
+        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations", "assets", "worker_loaders", "send_email"].includes(key))
         .flatMap(([, value]) => leaves(value));
     const shared = ids(staging).filter((id) => ids(production).includes(id));
     expect(shared).toEqual([]);
@@ -57,6 +57,7 @@ describe("wrangler configs", () => {
     expect(configs.staging.vars.MCP_MODE).toBe("both");
     expect(configs.production.vars.MCP_MODE).toBe("plain");
     for (const stage of STAGES) expect(configs[stage].worker_loaders).toEqual([{ binding: "LOADER" }]);
+    for (const stage of STAGES) expect(configs[stage].send_email).toEqual([{ name: "EMAIL" }]);
   });
 
   it("keeps one-time file addresses out of the request logs", () => {

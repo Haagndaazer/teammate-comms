@@ -309,6 +309,7 @@ describe("sending", () => {
   it("refuses outside recipients until the stage can send, then sends, and gives everything back on failure", async () => {
     const { account, keys, addresses } = await setup();
     await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: ["pat@example.com"], send_per_day: 2 } });
+    await runInDurableObject(account, async (instance) => { delete (instance as unknown as { env: Record<string, unknown> }).env.EMAIL; });
     expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: "pat@example.com", subject: "Hi", body: "x" })).toMatchObject({ error: expect.stringContaining("not set up") });
     const sent: object[] = [];
     let fail = true;
