@@ -176,19 +176,23 @@ function renderEmail(email, agents) {
     const senders = listBox("Approved senders", a.senders, "One per line: a full address, or @domain for everyone at that domain.");
     const trusted = listBox("Trusted for attachments", a.attachments_from.filter((x) => !a.agents_from.includes(x)), "Files from these senders can be saved to your computer without asking you each time.");
     const sendTo = listBox("May write to", a.can_send_to, "Full addresses only. Empty means this address cannot send.");
+    const agentsFrom = listBox("Your other agents' addresses, treated as approved and trusted", a.agents_from, "Full addresses of this account only.");
+    const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
     const counts = a.counts || {};
     const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
     return el("div", { class: "item" }, [
       el("div", {}, [
         el("strong", { text: a.address }),
         el("small", { text: `${a.active ? `Agent ${a.agent}.` : `Agent ${a.agent} is gone; this address no longer accepts mail.`} ${a.waiting} waiting${a.full ? ", FULL: new mail is turned away" : ""}. Delivered ${counts.delivered || 0}, refused ${refusedTotal}, sent ${counts.sent || 0}. ${a.sends_left_today} of ${a.sends_per_day} sends left today.` }),
-        el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node]),
+        el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node, agentsFrom.node, el("label", {}, [document.createTextNode("Emails it may send a day"), perDay])]),
       ]),
       el("div", { class: "row-actions" }, [
         el("button", { type: "button", text: "Save lists", on: { click: async () => {
           const done = await act("/api/email/settings", { address: a.address, settings: {
             senders: lines(senders.box.value), attachments_from: lines(trusted.box.value), send_to: lines(sendTo.box.value),
-            agents_from: a.agents_from, send_per_day: a.sends_per_day, attachment_mb: a.attachment_mb,
+            agents_from: lines(agentsFrom.box.value), send_per_day: Number(perDay.value) || a.sends_per_day,
+            attachment_mb: Object.fromEntries(Object.entries(a.attachment_mb || {}).filter(([who]) =>
+              [...lines(senders.box.value), ...lines(trusted.box.value), ...lines(agentsFrom.box.value)].includes(who))),
           } });
           if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
         } } }),

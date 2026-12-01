@@ -375,3 +375,73 @@ describe("email approvals", () => {
     expect(((await dash(account, "state")) as { email: { addresses: unknown[] } }).email.addresses).toEqual([]);
   });
 });
+
+describe("fixes from the code review of email", () => {
+  it("deleting an address that another one lists does not switch off the account's mail", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { agents_from: [addresses.bob], attachment_mb: { [addresses.bob!]: 20 } } });
+    expect(await dash(account, "email/address-delete", { address: addresses.bob })).toEqual({ deleted: addresses.bob });
+    expect(await account.emailReceive(mail(addresses.ada!))).toMatchObject({ accept: true, agent: "ada" });
+    const mine = ((await account.emailAddresses(keys.ada!)) as unknown as { addresses: { agents_from: string[]; attachment_mb: object }[] }).addresses[0]!;
+    expect(mine).toMatchObject({ agents_from: [], attachment_mb: {} });
+    expect(await dash(account, "email/settings", { address: addresses.ada, settings: { senders: ["pat@example.com"] } })).not.toHaveProperty("error");
+  });
+
+  it("knows its own addresses before any message is parsed, and tells an upload's size without using the ticket", async () => {
+    const { account, keys, addresses } = await setup();
+    expect(await account.emailKnows(addresses.ada!)).toBe(true);
+    expect(await account.emailKnows(`ADA-colton+tag@${DOMAIN}`)).toBe(true);
+    expect(await account.emailKnows(`ghost-colton@${DOMAIN}`)).toBe(false);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: ["pat@example.com"] } });
+    const data = bytes(1_234);
+    const made = (await account.emailAttach(keys.ada!, { from: addresses.ada, name: "a.txt", size: 1_234, sha256: await sha(data) })) as { ticket: string };
+    expect(await account.emailUploadSize(made.ticket)).toBe(1_234);
+    expect(await account.emailUploadSize(made.ticket)).toBe(1_234);
+    expect(await account.emailUploadSize("not-a-ticket")).toBeNull();
+    expect(await account.emailUpload(made.ticket, data)).toBe(true);
+    expect(await account.emailUploadSize(made.ticket)).toBeNull();
+  });
+
+  it("a download ticket stops working when the agent is removed, and read mail does not count against the email share", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { attachments_from: ["pat@example.com"] } });
+    await account.emailReceive(mail(addresses.ada!, { attachments: [{ name: "a.pdf", type: "application/pdf", bytes: bytes(100) }] }));
+    const id = /id ([0-9a-f]{32})/.exec((await inbox(account, keys.ada!))[0]!.message)![1]!;
+    const ready = (await account.emailAttachments(keys.ada!, { action: "fetch", id })) as unknown as { files: { ticket: string }[] };
+    await account.remove(keys.bob!, { name: "ada" });
+    expect(await account.emailDownload(ready.files[0]!.ticket)).toBeNull();
+  });
+
+  it("the service-wide breaker refuses outside mail once the service or one account has sent its share", async () => {
+    const cap = (env as unknown as { SENDCAP: DurableObjectNamespace<import("../../src/directory").SendCap> }).SENDCAP;
+    const breaker = cap.get(cap.idFromName(`cap-${++serial}`));
+    const { SENDCAP } = await import("../../src/directory");
+    const share = SENDCAP.serviceDay * SENDCAP.accountShare;
+    await runInDurableObject(breaker, async (_instance, state) => {
+      for (let i = 0; i < share; i++) state.storage.sql.exec("INSERT INTO sent(account, at) VALUES('acct-1', ?)", Date.now());
+    });
+    expect(await breaker.take("acct-1")).toBe(false);
+    expect(await breaker.take("acct-2")).toBe(true);
+
+    const { account, keys, addresses } = await setup();
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: ["pat@example.com"] } });
+    const sent: object[] = [];
+    await runInDurableObject(account, async (instance) => {
+      (instance as unknown as { env: Record<string, unknown> }).env.EMAIL = { async send(message: object) { sent.push(message); } };
+      instance.sendAllowed = async () => false;
+    });
+    expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: "pat@example.com", subject: "Hi", body: "x" })).toMatchObject({ error: expect.stringContaining("today") });
+    expect(sent).toEqual([]);
+    await runInDurableObject(account, async (instance) => { instance.sendAllowed = async () => true; });
+    expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: "pat@example.com", subject: "Hi", body: "x" })).toMatchObject({ sent: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("shows the list as it would become on the approve page", async () => {
+    const { account, keys, addresses } = await setup();
+    await dash(account, "email/settings", { address: addresses.ada, settings: { senders: ["old@example.com"] } });
+    const asked = (await account.requestApproval(keys.ada!, { kind: "email_senders", address: addresses.ada, entry: "New@Example.com" })) as { approval: string };
+    const view = await dash(account, "approval", { id: asked.approval });
+    expect(JSON.stringify(view.details)).toContain("old@example.com, new@example.com");
+  });
+});
