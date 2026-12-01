@@ -44,8 +44,9 @@ export function checkAddress(value: unknown): { address: string; host: string } 
   return { address: url.toString(), host };
 }
 
-// A receiver's own key, for one that cannot answer a signed check. null when it is not usable.
-export function checkKey(value: unknown): string | null {
+// A receiver's own key, for one that cannot answer a signed check, as pasted: with or without "Authorization: Bearer". null when it is not usable.
+export function checkKey(given: unknown): string | null {
+  const value = typeof given === "string" ? given.trim().replace(/^authorization\s*:\s*/i, "").replace(/^bearer\s+/i, "").trim() : given;
   return typeof value === "string" && value.length >= 8 && value.length <= WEBHOOK.keyChars && /^[\x21-\x7e]+$/.test(value) ? value : null;
 }
 

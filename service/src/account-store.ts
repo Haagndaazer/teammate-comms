@@ -1483,9 +1483,16 @@ export class AccountStore {
       const target = this.agent(input.target === undefined || input.target === null ? who.name : input.target);
       if (!target) return { error: NO_RECIPIENT };
       if (target.kind !== "cloud") return { error: `${target.name} is not a hosted agent. Only an agent registered with kind cloud can have a wake address` };
+      const existing = this.wakeRow(target.name);
+      if (input.address === undefined || input.address === null || input.address === "") {
+        if (input.wake_key !== undefined && input.wake_key !== null) return { error: "wake_key needs the address it belongs to" };
+        const ask: CloudWakePayload = {
+          agent: target.name, born: target.born, address: "", host: "", previous: existing ? String(existing.address) : null, supply: true,
+        };
+        return this.addApproval(who.name, "cloud_wake", ask, id);
+      }
       const checked = checkAddress(input.address);
       if ("error" in checked) return checked;
-      const existing = this.wakeRow(target.name);
       const key = input.wake_key === undefined || input.wake_key === null ? null : checkKey(input.wake_key);
       if (input.wake_key !== undefined && input.wake_key !== null && !key) {
         return { error: `wake_key must be the receiver's key: 8 to ${WEBHOOK.keyChars} characters with no spaces` };
@@ -1541,6 +1548,11 @@ export class AccountStore {
       .map((row) => this.approvalView(row)).filter((view) => view !== null);
   }
 
+  // true when approving this request needs the person to supply the receiver's address and key.
+  needsSupply(id: unknown): boolean {
+    return (this.approval(id) as { supply?: boolean } | null)?.supply === true;
+  }
+
   approval(id: unknown) {
     if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return null;
     const row = this.rows("SELECT * FROM approvals WHERE id = ? AND state = 'pending' AND expires > ?", id, this.now())[0];
@@ -1553,6 +1565,7 @@ export class AccountStore {
   decide(
     id: unknown, approve: boolean, make: () => { secret: string; token: string },
     other: (kind: string, payload: unknown) => Refusal | null = () => ({ error: "this kind of request cannot be applied here" }),
+    given: { address: string; key: string } | null = null,
   ) {
     return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string; bearer: boolean } } | Refusal => {
       const now = this.now();
@@ -1578,9 +1591,12 @@ export class AccountStore {
       let wake: { agent: string; address: string; secret: string; token: string; bearer: boolean } | undefined;
       let failure: Refusal | null = null;
       if (kind === "cloud_wake") {
-        const wanted = payload as CloudWakePayload;
+        const stored = payload as CloudWakePayload;
+        const wanted = stored.supply && given ? { ...stored, address: given.address, key: given.key } : stored;
         const made = make();
-        const set = wanted.key
+        const set = wanted.supply && !given
+          ? { error: "the address and key were not given" }
+          : wanted.key
           ? this.setWake(wanted.agent, wanted.address, wanted.key, "", { born: wanted.born, previous: wanted.previous }, true)
           : this.setWake(wanted.agent, wanted.address, made.secret, made.token, { born: wanted.born, previous: wanted.previous });
         if (refused(set)) failure = set;

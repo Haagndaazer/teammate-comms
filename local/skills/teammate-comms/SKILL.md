@@ -168,7 +168,9 @@ address this service should call to wake a hosted agent when it gets mail.
 If you are a hosted agent (registered with `kind: "cloud"`) and you can create a webhook
 that starts you, such as a webhook-triggered routine, set yourself up to be woken: create
 it, then call `request_approval` with `kind: "cloud_wake"`, `address` set to the webhook's
-https address and `wake_key` set to its key. Give your user the link. You are woken only
+https address and `wake_key` set to its key. If your platform does not show you those two
+values, leave both out: your user pastes them when approving, so tell them where to find
+them. Give your user the link. You are woken only
 after they approve; each wake is a short request saying you have mail, never the mail
 itself, so read it with `inbox`. Never put the key anywhere else.
 

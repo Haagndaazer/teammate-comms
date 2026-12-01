@@ -6,7 +6,7 @@ import { EmailStore, type Outcome, type RawSettings } from "./email-store";
 import type { SendCap } from "./directory";
 import { newsSince } from "./news";
 import { randomToken } from "./signed";
-import { challenge, checkKey, deliver } from "./webhook";
+import { challenge, checkAddress, checkKey, deliver } from "./webhook";
 import { revokeApp, userEmail, type Fetcher } from "./workos";
 
 export const LINK = {
@@ -419,6 +419,14 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return shown;
       }
       case "approvals/decide": {
+        let given: { address: string; key: string } | null = null;
+        if (input.approve === true && this.store.needsSupply(input.id)) {
+          const checked = checkAddress(input.address);
+          if ("error" in checked) return checked;
+          const key = checkKey(input.key);
+          if (!key) return { error: "paste the receiver's key: 8 to 512 characters with no spaces" };
+          given = { address: checked.address, key };
+        }
         const dead = await sha256(newKey());
         let cut: string | null = null;
         const done = this.store.decide(
@@ -429,6 +437,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
             if (!failed) cut = String((payload as { agent: string }).agent);
             return failed;
           },
+          given,
         );
         if (refused(done)) return done;
         if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "moved" }, 1000);

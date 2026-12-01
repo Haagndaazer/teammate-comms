@@ -414,5 +414,19 @@ describe("a hosted agent whose receiver takes its own key", () => {
     expect(await dash(account, "wake/test", { agent: "rak" })).toEqual({ agent: "rak", verified: true });
     expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0 });
     expect(await account.register({ name: "rak" })).toMatchObject({ hosted: { woken: true } });
+
+    const quill = await join(account, "quill", { kind: "cloud" });
+    expect(await account.requestApproval(quill, { kind: "cloud_wake", wake_key: KEY })).toHaveProperty("error");
+    const blank = (await account.requestApproval(quill, { kind: "cloud_wake" })) as { approval: string };
+    expect(await dash(account, "approval", { id: blank.approval })).toMatchObject({ sentence: "Set up waking for the hosted agent quill", supply: true });
+    expect(await dash(account, "approvals/decide", { id: blank.approval, approve: true })).toHaveProperty("error");
+    expect(await dash(account, "approvals/decide", { id: blank.approval, approve: true, address: "http://x.example/", key: KEY })).toHaveProperty("error");
+    expect(await dash(account, "approvals/decide", { id: blank.approval, approve: true, address: "https://app.example.com/hook", key: "short" })).toHaveProperty("error");
+    expect((await dash(account, "state")).approvals).toHaveLength(1);
+    expect(await dash(account, "approvals/decide", { id: blank.approval, approve: true, address: "https://app.example.com/hook", key: `Authorization: Bearer ${KEY}` }))
+      .toEqual({ decided: "approved", agent: "quill", verified: true });
+    await account.send(ada, { to: "quill", message: "hello" });
+    await runDurableObjectAlarm(account);
+    expect(seen.at(-1)).toMatchObject({ url: "https://app.example.com/hook", headers: { authorization: `Bearer ${KEY}` }, body: { agent: "quill" } });
   });
 });

@@ -249,16 +249,20 @@ function renderApprovals(approvals) {
   setTimeout(() => {
     for (const button of $("approval-list").querySelectorAll("button")) button.disabled = false;
   }, 700);
-  replace($("approval-list"), approvals.map((a) => el("div", { class: "item" }, [
+  replace($("approval-list"), approvals.map((a) => {
+    const address = el("input", { type: "url", maxlength: "500", placeholder: "https:// webhook address" });
+    const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "its key, as copied" });
+    return el("div", { class: "item" }, [
     el("div", {}, [
       el("strong", { text: a.sentence }),
       el("small", { id: `expires-${a.id}`, text: expiry(a) }),
       ...(a.details || []).map((d) => el("small", { class: d.strong ? "strong" : "", text: ` ${d.label}: ${d.value}.` })),
       el("small", { text: ` ${a.consequence || ""}` }),
+      ...(a.supply ? [el("div", { class: "stack" }, [address, key])] : []),
     ]),
     el("div", { class: "row-actions" }, [
       el("button", { type: "button", class: "primary", text: "Approve", disabled: "", on: { click: async () => {
-        const done = await act("/api/approvals/decide", { id: a.id, approve: true });
+        const done = await act("/api/approvals/decide", a.supply ? { id: a.id, approve: true, address: address.value.trim(), key: key.value } : { id: a.id, approve: true });
         if (done && done.secret) {
           $("wake-secret").textContent = `Signing secret for ${done.agent}, shown once: ${done.secret} . Not verified yet: put this secret in your receiver, then press "Send test".`;
           $("wake-secret").hidden = false;
@@ -266,7 +270,8 @@ function renderApprovals(approvals) {
       } } }),
       el("button", { type: "button", class: "danger", text: "Deny", disabled: "", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
     ]),
-  ])));
+    ]);
+  }));
 }
 
 function render() {

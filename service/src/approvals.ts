@@ -16,12 +16,15 @@ export interface CloudWakePayload {
   host: string;
   previous: string | null;
   key?: string;
+  // The agent could not read its receiver's address and key, so the person supplies them when approving.
+  supply?: boolean;
 }
 
 export interface ApprovalView {
   sentence: string;
   details: { label: string; value: string; strong?: boolean }[];
   consequence: string;
+  supply?: boolean;
 }
 
 const PUBLIC_MAIL = new Set([
@@ -119,6 +122,21 @@ export function describeApproval(kind: string, payload: unknown, requestedBy: st
   if (kind !== "cloud_wake") return null;
   const p = payload as Partial<CloudWakePayload>;
   if (typeof p.agent !== "string" || typeof p.address !== "string" || typeof p.host !== "string") return null;
+  if (p.supply === true) {
+    return {
+      sentence: `Set up waking for the hosted agent ${p.agent}`,
+      details: [
+        { label: "Asked by (a name the agent chose)", value: requestedBy },
+        { label: "Agent to be woken", value: p.agent },
+        { label: "What you do", value: "Paste the webhook address and its key from that agent's platform, for example its routine page, then approve", strong: true },
+        { label: "Replaces", value: p.previous ?? "nothing: no wake address is set" },
+      ],
+      consequence:
+        "If you approve, this service will send a short request to the address you paste, with the key you paste, whenever this agent receives a message. " +
+        "The request contains the agent's name, counts and sender names, never message text. It is used from the moment you approve.",
+      supply: true,
+    };
+  }
   return {
     sentence: `Send wake requests for the hosted agent ${p.agent} to ${p.host}`,
     details: [
