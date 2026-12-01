@@ -45,7 +45,7 @@ const app = createApp({
           ...shown,
           link_ticket: ticket,
           wake: ticket
-            ? "To be woken when mail arrives, pass link_ticket to the local register tool now. Do not write the ticket anywhere else."
+            ? "The Teammate Comms plugin uses link_ticket to link this session for waking; you do nothing with it and must not write it anywhere. Seeing it here means the plugin did not link this session, so you will not be woken: read mail with inbox."
             : "Waking is not available on this server; check your inbox yourself.",
         };
       },

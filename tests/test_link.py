@@ -391,8 +391,27 @@ def test_session():
     check(failing.memory["pending"] and failing.memory["failures"] == 1 and not failing.waker.failed.is_set(), "a failed codex wake is queued for a retry")
 
     codex = server.Session(send=sent.append, env={"TEAMMATE_HARNESS": "codex", "TEAMMATE_COMMS_URL": "https://example.invalid"})
-    check("harness_session" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex must pass its thread id")
-    check("harness_session" in codex.register({"ticket": TICKET, "harness_session": "--bad"}).get("refused", ""), "and a safe one")
+    check("thread id" in codex.register({"ticket": TICKET}).get("refused", ""), "Codex needs its thread id")
+    check("thread id" in codex.register({"ticket": TICKET, "harness_session": "--bad"}).get("refused", ""), "and a safe one")
+    shown = codex.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": TICKET}), "session": "--bad"})
+    check(shown["wake_linked"] is False and "thread id" in shown["wake"] and "link_ticket" not in shown, f"the hook reports a Codex session it cannot use: {shown}")
+
+    service = FakeService(lambda s, conn, n: (conn.sendall(state(4, 7)), time.sleep(1.0)))
+    hooked = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": service.url})
+    reply = {"agent": "Ada", "key": "k", "unread": 4, "link_ticket": TICKET, "wake": "plugin missing"}
+    shown = hooked.link_from_reply({"reply": json.dumps(reply), "session": "abc"})
+    check(shown == {"agent": "Ada", "key": "k", "unread": 4, "wake_linked": True}, f"the hook links and hides the ticket: {shown}")
+    check(service.connections == 1, "with one connection")
+    hooked.close()
+    service.close()
+
+    idle = server.Session(send=sent.append, env={"TEAMMATE_COMMS_URL": "https://example.invalid"})
+    check(idle.link_from_reply({"reply": json.dumps({"refused": "sign in"})}) is None, "a reply without a ticket is left as it is")
+    check(idle.link_from_reply({"reply": "not json"}) is None and idle.link_from_reply({}) is None and idle.link is None, "and so is anything unreadable")
+    shown = idle.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": None, "wake": None})})
+    check(shown == {"agent": "Ada", "wake_linked": False, "wake": shown["wake"]} and "inbox" in shown["wake"], f"a service that does not link says so: {shown}")
+    shown = idle.link_from_reply({"reply": json.dumps({"agent": "Ada", "link_ticket": "nope"})})
+    check(shown["wake_linked"] is False and "not linked for waking" in shown["wake"] and "nope" not in json.dumps(shown), f"a malformed ticket is reported, not shown: {shown}")
 
 
 def test_stdio():
@@ -410,9 +429,15 @@ def test_stdio():
         check(init["result"]["capabilities"] == {"experimental": {"claude/channel": {}}, "tools": {}}, "initialize declares the channel")
         proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         tools = ask({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
-        check([t["name"] for t in tools] == ["register"], "the only tool is register")
-        bad = ask({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "register", "arguments": {"ticket": "x"}}})
-        check(bad["result"]["isError"] is True and TICKET not in json.dumps(bad), "a bad ticket is an error result")
+        check(tools == [], "no tool is offered to the agent")
+        gone = ask({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "register", "arguments": {"ticket": TICKET}}})
+        check(gone["error"]["code"] == -32602, "the old register tool is gone")
+        quiet = ask({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "link", "arguments": {"reply": "{}"}}})
+        check(json.loads(quiet["result"]["content"][0]["text"]) == {}, "the hook tool leaves a reply without a ticket alone")
+        bad = ask({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "link", "arguments": {"reply": json.dumps({"agent": "Ada", "link_ticket": "x"})}}})
+        verdict = json.loads(bad["result"]["content"][0]["text"])["hookSpecificOutput"]
+        seen = json.loads(verdict["updatedToolOutput"][0]["text"])
+        check(verdict["hookEventName"] == "PostToolUse" and seen["wake_linked"] is False and "link_ticket" not in seen, f"the hook tool answers in hook form: {verdict}")
         other = ask({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
         check(other["error"]["code"] == -32602, "no other tool exists")
         check(ask({"jsonrpc": "2.0", "id": 5, "method": "nope"})["error"]["code"] == -32601, "unknown methods are refused")

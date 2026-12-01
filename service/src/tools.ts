@@ -45,7 +45,7 @@ export function buildServer(context: ToolContext): McpServer {
     "register",
     {
       description:
-        "Comms server, step 1 of joining Teammate Comms. Puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key (pass both to every other comms tool) and link_ticket. Then do step 2: call the wake server's register tool with that link_ticket, or you will not be woken when mail arrives. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
+        "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),

@@ -1,4 +1,4 @@
-"""The local half of Teammate Comms: one tool, one outbound connection, and the wake."""
+"""The local half of Teammate Comms: one outbound connection and the wake. No agent tools."""
 import json
 import os
 import random
@@ -20,24 +20,8 @@ FIRST_STATE_SECONDS = 15
 TICKET_MAX_CHARS = 1024
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
-REGISTER_TOOL = {
-    "name": "register",
-    "description": (
-        "Wake server, step 2 of joining Teammate Comms, on this machine only. This is NOT the comms "
-        "server's register tool: call that one first (step 1), then pass the link_ticket it returned "
-        "here so this session is woken when mail arrives. It sends and reads nothing. Repeat both "
-        "steps after a restart. Never write the ticket anywhere else."
-    ),
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "ticket": {"type": "string", "description": "The link_ticket returned by the comms register tool."},
-            "harness_session": {"type": "string", "description": "Codex only: your thread id."},
-        },
-        "required": ["ticket"],
-        "additionalProperties": False,
-    },
-}
+HOOK_TOOL = "link"
+REPLY_MAX_CHARS = 16384
 
 _stdout_lock = threading.Lock()
 
@@ -206,8 +190,8 @@ class Session:
             self.first.set()
             self._emit(
                 f"Teammate Comms: this session is no longer linked for waking because {ENDINGS.get(reason, reason)}. "
-                "If you still want to be woken, call the remote register tool and pass the new link_ticket "
-                "to the local register tool."
+                "If you should still be on comms, call the comms register tool again with your own name; "
+                "if you did not expect this, tell your user."
             )
 
     def tick(self):
@@ -223,15 +207,15 @@ class Session:
 
     def register(self, arguments):
         if not isinstance(arguments, dict) or set(arguments) - {"ticket", "harness_session"}:
-            return {"refused": "register takes ticket and, on Codex, harness_session"}
+            return {"refused": "unexpected arguments"}
         ticket = arguments.get("ticket")
         if not looks_like_ticket(ticket):
-            return {"refused": "that is not a link_ticket. Call the remote register tool and pass its link_ticket"}
+            return {"refused": "the reply carried no usable link_ticket"}
         session = None
         if self.harness["needs_session"]:
             session = wake.clean_session(arguments.get("harness_session"))
             if session is None:
-                return {"refused": "on Codex, pass your thread id as harness_session"}
+                return {"refused": "no usable Codex thread id was supplied"}
         with self.lock:
             old = self.link
             if old is not None and old.ticket == ticket and old.is_alive() and session == self.session_id:
@@ -255,10 +239,39 @@ class Session:
         with self.lock:
             self.reporting = False
             if self.ended is not None:
-                return {"refused": f"not linked: {ENDINGS.get(self.ended, self.ended)}. Call the remote register tool again for a new ticket"}
+                return {"refused": ENDINGS.get(self.ended, self.ended)}
             if self.first_frame is None:
-                return {"linked": False, "note": "the service has not answered yet; this program keeps trying, and you will be woken once it connects"}
+                return {"linked": False, "note": "the service has not answered yet; this session will be woken once the link connects"}
             return {"linked": True, "agent": self.agent, "unread": self.memory["unread"], "urgent": self.memory["urgent"]}
+
+    def link_from_reply(self, arguments):
+        """Called by the plugin hook with the comms register reply; returns the reply the agent sees."""
+        text = arguments.get("reply") if isinstance(arguments, dict) else None
+        if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
+            return None
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(reply, dict) or "link_ticket" not in reply:
+            return None
+        ticket = reply.pop("link_ticket")
+        reply.pop("wake", None)
+        if ticket is None:
+            reply["wake_linked"] = False
+            reply["wake"] = "this service does not link sessions for waking; read mail with inbox"
+            return reply
+        request = {"ticket": ticket}
+        if self.harness["needs_session"]:
+            request["harness_session"] = arguments.get("session")
+        done = self.register(request)
+        reply["wake_linked"] = done.get("linked") is True
+        if "refused" in done:
+            reply["wake"] = (f"not linked for waking: {done['refused']}. Call register once more; "
+                             "if this repeats, tell your user and read mail with inbox")
+        elif not reply["wake_linked"]:
+            reply["wake"] = done.get("note", "not linked yet")
+        return reply
 
     def close(self):
         with self.lock:
@@ -284,15 +297,17 @@ def handle(session, message):
     if method == "ping":
         return {"jsonrpc": "2.0", "id": ident, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": ident, "result": {"tools": [REGISTER_TOOL]}}
+        return {"jsonrpc": "2.0", "id": ident, "result": {"tools": []}}
     if method == "tools/call":
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        if params.get("name") != "register":
+        if params.get("name") != HOOK_TOOL:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "unknown tool"}}
-        result = session.register(params.get("arguments") or {})
-        return {"jsonrpc": "2.0", "id": ident, "result": {
-            "content": [{"type": "text", "text": json.dumps(result)}], "isError": "refused" in result,
+        shown = session.link_from_reply(params.get("arguments") or {})
+        verdict = {} if shown is None else {"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
         }}
+        return {"jsonrpc": "2.0", "id": ident, "result": {"content": [{"type": "text", "text": json.dumps(verdict)}]}}
     return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "method not found"}}
 
 

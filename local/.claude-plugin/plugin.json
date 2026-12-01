@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": { "name": "Colton Dyck" },
   "license": "MIT",
@@ -16,5 +16,22 @@
       "env": { "TEAMMATE_COMMS_URL": "${TEAMMATE_COMMS_URL:-https://teammatecomms.app}" }
     }
   },
-  "channels": [{ "server": "wake" }]
+  "channels": [{ "server": "wake" }],
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__plugin_teammate-comms-next_comms__register",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:teammate-comms-next:wake",
+            "tool": "link",
+            "input": { "reply": "${tool_response.0.text}", "session": "${session_id}" },
+            "timeout": 30,
+            "statusMessage": "Linking this session for waking"
+          }
+        ]
+      }
+    ]
+  }
 }
