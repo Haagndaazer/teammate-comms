@@ -11,6 +11,7 @@ export { Account };
 
 export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;
+  ASSETS?: { fetch(request: Request): Promise<Response> };
 }
 
 const keySets = new Map<string, JWTVerifyGetKey>();
@@ -60,9 +61,27 @@ const app = createApp({
       deleteMessage: (caller, input) => stub.deleteMessage(caller, input),
       userAvailability: (caller, input) => stub.userAvailability(caller, input),
       projects: (caller, input) => stub.projects(caller, input),
+      async requestApproval(caller, input) {
+        const done = (await stub.requestApproval(caller, input)) as { approval?: string; expires_in_minutes?: number; error?: string };
+        if (!done.approval) return done;
+        return {
+          ...done,
+          link: `${stage.origin}/approve/${done.approval}`,
+          next: "Give this link to your user. Nothing changes until they open it, signed in, and approve. You are told the outcome in your inbox.",
+        };
+      },
     };
     const build = () => buildServer({ accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account });
     return createMcpHandler(build, { route: MCP_PATH })(request, env, ctx);
+  },
+  web: {
+    dashboard: (env, accountId, action, input) => accountOf(env, accountId).dashboard(action, input),
+    validAfter: (env, accountId) => accountOf(env, accountId).sessionsValidAfter(),
+    async asset(env, request, path) {
+      const assets = (env as Env).ASSETS;
+      if (!assets) return new Response("not found", { status: 404 });
+      return assets.fetch(new Request(new URL(path, request.url), { method: "GET" }));
+    },
   },
   async serveLink(env, claims) {
     return accountOf(env, claims.account).fetch("https://account/link", {

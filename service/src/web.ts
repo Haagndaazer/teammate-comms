@@ -1,0 +1,154 @@
+import { uuidv5 } from "./auth";
+import {
+  clearCookie, mintSession, mintState, pkce, readCookie, readSession, readState, safeNext, setCookie, shouldReissue,
+  SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
+} from "./session";
+import { sameText, usable } from "./signed";
+import type { Stage, StageEnv } from "./stage";
+import { authorizeUrl, exchange, type Fetcher } from "./workos";
+
+export const HTML_HEADERS: Record<string, string> = {
+  "content-security-policy": "default-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+};
+
+const ACTIONS = new Set([
+  "user", "agents/remove", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
+  "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke",
+]);
+const BODY_BYTES = 16_384;
+
+export interface WebParts {
+  dashboard(env: StageEnv, accountId: string, action: string, input: Record<string, unknown>): Promise<unknown>;
+  validAfter(env: StageEnv, accountId: string): Promise<number>;
+  asset(env: StageEnv, request: Request, path: string): Promise<Response>;
+  fetcher?: Fetcher;
+  version: string;
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", ...headers },
+  });
+}
+
+function redirect(to: string, cookies: string[] = []): Response {
+  const headers = new Headers({ location: to, ...HTML_HEADERS });
+  for (const cookie of cookies) headers.append("set-cookie", cookie);
+  return new Response(null, { status: 302, headers });
+}
+
+// Why a state-changing request is refused, or null when it may proceed.
+export function refuseWrite(request: Request, stage: Stage): string | null {
+  if (request.method !== "POST") return "use POST";
+  if (request.headers.get("origin") !== stage.origin) return "this request did not come from the dashboard";
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin") return "this request did not come from the dashboard";
+  if (request.headers.get("x-teammate-comms") !== "1") return "this request did not come from the dashboard";
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return "send JSON";
+  return null;
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown> | null> {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (!Number.isFinite(length) || length > BODY_BYTES) return null;
+  try {
+    const text = await request.text();
+    if (text.length > BODY_BYTES) return null;
+    const body = text ? (JSON.parse(text) as unknown) : {};
+    return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: WebParts, now: number): Promise<{ session: Session; cookie: string | null } | null> {
+  const value = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
+  const session = await readSession([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, value, now);
+  if (!session) return null;
+  if (session.issuedAt < (await parts.validAfter(env, session.account))) return null;
+  if (!shouldReissue(session, now)) return { session, cookie: null };
+  const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now);
+  return { session, cookie: fresh ? setCookie(SESSION_COOKIE, fresh, SESSION_SECONDS) : null };
+}
+
+// Handles the dashboard's routes. null means the path is not one of them.
+export async function serveWeb(request: Request, env: StageEnv, stage: Stage, parts: WebParts): Promise<Response | null> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const web = path.startsWith("/auth/") || path.startsWith("/api/") || path.startsWith("/approve/");
+  if (!web) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const ready = stage.issuer !== null && (await usable(env.SESSION_KEY)) && Boolean(env.WORKOS_CLIENT_ID) && Boolean(env.WORKOS_API_KEY);
+  if (!ready) return json({ error: "the dashboard is not set up on this stage" }, 503);
+
+  if (path === "/auth/login" && request.method === "GET") {
+    const made = await pkce();
+    const state = await mintState(env.SESSION_KEY, stage.name, { state: made.state, verifier: made.verifier, next: safeNext(url.searchParams.get("next")) }, now);
+    if (!state) return json({ error: "the dashboard is not set up on this stage" }, 503);
+    return redirect(
+      authorizeUrl({ clientId: env.WORKOS_CLIENT_ID!, redirectUri: `${stage.origin}/auth/callback`, state: made.state, challenge: made.challenge }),
+      [setCookie(STATE_COOKIE, state, STATE_SECONDS)],
+    );
+  }
+
+  if (path === "/auth/callback" && request.method === "GET") {
+    const failed = redirect("/?signin=failed", [clearCookie(STATE_COOKIE)]);
+    const saved = await readState([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, readCookie(request.headers.get("cookie"), STATE_COOKIE), now);
+    const given = url.searchParams.get("state") ?? "";
+    const code = url.searchParams.get("code") ?? "";
+    if (!saved || url.searchParams.has("error") || !given || !sameText(given, saved.state)) return failed;
+    const user = await exchange({ clientId: env.WORKOS_CLIENT_ID!, apiKey: env.WORKOS_API_KEY!, code, verifier: saved.verifier }, parts.fetcher);
+    if (!user) return failed;
+    const account = await uuidv5(`${stage.issuer}|${user}`);
+    const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now);
+    if (!session) return failed;
+    return redirect(saved.next, [clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+  }
+
+  if (path === "/auth/logout") {
+    const refusal = refuseWrite(request, stage);
+    if (refusal) return json({ error: refusal }, 403);
+    return json({ ok: true }, 200, { "set-cookie": clearCookie(SESSION_COOKIE) });
+  }
+
+  const found = await sessionOf(request, env, stage, parts, now);
+  const extra: Record<string, string> = found?.cookie ? { "set-cookie": found.cookie } : {};
+
+  const approve = /^\/approve\/([0-9a-f]{32})$/.exec(path);
+  if (approve && request.method === "GET") {
+    if (!found) return redirect(`/auth/login?next=${encodeURIComponent(path)}`);
+    const page = await parts.asset(env, request, "/approve.html");
+    const headers = new Headers(page.headers);
+    for (const [key, value] of Object.entries({ ...HTML_HEADERS, ...extra })) headers.set(key, value);
+    return new Response(page.body, { status: page.status, headers });
+  }
+
+  if (!path.startsWith("/api/")) return json({ error: "not found" }, 404);
+  if (!found) return json({ error: "sign in to use the dashboard" }, 401);
+  const account = found.session.account;
+  const about = { account, stage: stage.name, version: parts.version };
+
+  if (request.method === "GET" && path === "/api/state") {
+    return json({ ...about, ...((await parts.dashboard(env, account, "state", {})) as object) }, 200, extra);
+  }
+  const one = /^\/api\/approval\/([0-9a-f]{32})$/.exec(path);
+  if (request.method === "GET" && one) {
+    const view = (await parts.dashboard(env, account, "approval", { id: one[1] })) as { error?: string };
+    return view.error ? json({ error: view.error }, 404, extra) : json({ ...about, ...view }, 200, extra);
+  }
+
+  const action = path.slice("/api/".length);
+  if (!ACTIONS.has(action)) return json({ error: "not found" }, 404, extra);
+  const refusal = refuseWrite(request, stage);
+  if (refusal) return json({ error: refusal }, 403, extra);
+  const body = await readBody(request);
+  if (!body) return json({ error: "send a JSON object of at most 16 KB" }, 400, extra);
+  const done = (await parts.dashboard(env, account, action, body)) as { error?: string };
+  if (action === "sessions/revoke" && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
+  return done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
+}

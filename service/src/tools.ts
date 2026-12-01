@@ -18,6 +18,7 @@ export interface AccountApi {
   deleteMessage(caller: Caller, input: In): Promise<unknown>;
   userAvailability(caller: Caller, input: In): Promise<unknown>;
   projects(caller: Caller, input: In): Promise<unknown>;
+  requestApproval(caller: Caller, input: In): Promise<unknown>;
 }
 
 export interface ToolContext {
@@ -203,6 +204,21 @@ export function buildServer(context: ToolContext): McpServer {
       }),
     },
     async ({ agent, key, ...input }) => reply(await account.projects({ agent, key }, input)),
+  );
+
+  server.registerTool(
+    "request_approval",
+    {
+      description:
+        "Asks your user to approve a change you are not allowed to make yourself. It returns a link: give it to your user. Nothing changes until they open it, signed in to the dashboard, and approve; the link works once and for 15 minutes, and you are told the outcome in your inbox. kind is one of: cloud_wake (address: the https address this service should call to wake a hosted agent when it gets mail; target: that agent's name, default yourself).",
+      inputSchema: z.object({
+        ...me,
+        kind: z.string().describe("cloud_wake."),
+        target: z.string().optional().describe("cloud_wake: the hosted agent to wake. Default yourself."),
+        address: z.string().optional().describe("cloud_wake: the https address to call."),
+      }),
+    },
+    async ({ agent, key, ...input }) => reply(await account.requestApproval({ agent, key }, input)),
   );
 
   return server;

@@ -1,3 +1,7 @@
+import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER, describeApproval, type CloudWakePayload } from "./approvals";
+import { NEWS } from "./news";
+import { WEBHOOK, checkAddress, type WakeBody } from "./webhook";
+
 export const LIMITS = {
   agents: 200,
   messages: 20_000,
@@ -30,7 +34,7 @@ export const LIMITS = {
 } as const;
 
 export const STATUS_SENDER = "comms-status";
-export const RESERVED = [STATUS_SENDER, "comms-email", "compact-broker", "system", "user"];
+export const RESERVED = [STATUS_SENDER, APPROVAL_SENDER, WAKE_SENDER, "comms-email", "compact-broker", "system", "user"];
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 export const KINDS = ["local", "cloud"] as const;
@@ -157,6 +161,17 @@ const MIGRATIONS: string[][] = [
     `ALTER TABLE agents ADD COLUMN news TEXT`,
     `INSERT INTO meta(key, value) SELECT 'messages_total', COUNT(*) FROM deliveries WHERE 1 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     `INSERT INTO meta(key, value) SELECT 'posts_total', COUNT(*) FROM posts WHERE 1 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ],
+  [
+    `CREATE TABLE approvals(
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, requested_by TEXT NOT NULL,
+      created INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, decided INTEGER)`,
+    `CREATE TABLE wakes(
+      agent TEXT PRIMARY KEY COLLATE NOCASE, born INTEGER NOT NULL, address TEXT NOT NULL, host TEXT NOT NULL,
+      secret TEXT NOT NULL, token TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0,
+      last_at INTEGER, last_ok INTEGER, sent_latest INTEGER NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0,
+      due_at INTEGER NOT NULL DEFAULT 0, event TEXT, tries INTEGER NOT NULL DEFAULT 0,
+      day INTEGER NOT NULL DEFAULT 0, day_count INTEGER NOT NULL DEFAULT 0)`,
   ],
 ];
 
@@ -813,6 +828,7 @@ export class AccountStore {
       this.sql.exec("DELETE FROM rates WHERE agent IN (?, ?, ?)", who.name, `g|${who.name}`, `r|${who.name}`);
       this.sql.exec("DELETE FROM members WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM reactions WHERE agent = ?", who.name);
+      this.sql.exec("DELETE FROM wakes WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM agents WHERE name = ?", who.name);
       return { removed: who.name };
     });
@@ -884,9 +900,10 @@ export class AccountStore {
     return `Your user leaves in ${u.minutes_until} minute(s)${why}, at ${new Date(u.leave_at!).toISOString()}. Ask anything you need from them before then. ${then}`;
   }
 
-  setUser(agent: string, input: { status?: unknown; leave_at?: unknown; in_minutes?: unknown; reason?: unknown; away_behaviour?: unknown }) {
+  // agent null means the person themselves, on the dashboard.
+  setUser(agent: string | null, input: { status?: unknown; leave_at?: unknown; in_minutes?: unknown; reason?: unknown; away_behaviour?: unknown }) {
     return this.transaction((): (UserState & { told: string[] }) | Refusal => {
-      const who = this.agent(agent);
+      const who = agent === null ? { name: "you, on the dashboard" } : this.agent(agent);
       if (!who) return { error: BAD_KEY };
       const now = this.now();
       const s = this.stored();
@@ -1016,6 +1033,291 @@ export class AccountStore {
     return { error: "action must be one of list, set, delete" };
   }
 
+  // One post from a service sender to the named agents. Used for approval outcomes and wake trouble.
+  private tellAgents(kind: string, sender: string, body: string, names: string[]): string[] {
+    const live = names.filter((name) => this.agent(name));
+    if (!live.length || this.posts() >= LIMITS.posts) return [];
+    const n = this.insertPost({ id: crypto.randomUUID(), kind, sender, born: 0, priority: "normal", body });
+    const told: string[] = [];
+    for (const name of live) {
+      if (this.total() >= LIMITS.messages) break;
+      this.deliver(n, name, false);
+      told.push(name);
+    }
+    return told;
+  }
+
+  sessionsValidAfter(): number {
+    return this.meta("sessions_valid_after");
+  }
+
+  revokeSessions(): number {
+    const at = Math.floor(this.now() / 1000);
+    this.setMeta("sessions_valid_after", at);
+    return at;
+  }
+
+  private wakeRow(agent: string): Row | null {
+    return this.rows("SELECT * FROM wakes WHERE agent = ?", agent)[0] ?? null;
+  }
+
+  private wakeView(row: Row) {
+    return {
+      address: String(row.address), host: String(row.host), verified: Number(row.verified) === 1, off: Number(row.off) === 1,
+      last_at: row.last_at === null ? null : Number(row.last_at), last_ok: row.last_ok === null ? null : Number(row.last_ok) === 1,
+      fails: Number(row.fails),
+    };
+  }
+
+  // Sets or replaces a hosted agent's wake address. It starts unverified, with a new secret and challenge token.
+  setWake(agentName: unknown, address: unknown, secret: string, token: string, expect?: { born: number; previous: string | null }) {
+    return this.transaction((): { agent: string; address: string; host: string; secret: string; token: string } | Refusal => {
+      const who = this.agent(agentName);
+      if (!who) return { error: NO_RECIPIENT };
+      if (who.kind !== "cloud") return { error: `${who.name} is not a hosted agent. Only an agent registered with kind cloud can have a wake address` };
+      const checked = checkAddress(address);
+      if ("error" in checked) return checked;
+      const existing = this.wakeRow(who.name);
+      if (expect) {
+        const current = existing ? String(existing.address) : null;
+        if (who.born !== expect.born || current !== expect.previous) {
+          return { error: "this agent or its wake address changed after the request was made. Ask the agent to request it again" };
+        }
+      }
+      if (!existing && this.count("SELECT COUNT(*) AS n FROM wakes") >= WEBHOOK.perAccount) {
+        return { error: `at most ${WEBHOOK.perAccount} agents of an account can have a wake address. Clear one first` };
+      }
+      this.sql.exec(
+        `INSERT INTO wakes(agent, born, address, host, secret, token) VALUES(?, ?, ?, ?, ?, ?)
+          ON CONFLICT(agent) DO UPDATE SET born = excluded.born, address = excluded.address, host = excluded.host, secret = excluded.secret,
+            token = excluded.token, verified = 0, off = 0, fails = 0, due_at = 0, event = NULL, tries = 0, last_at = NULL, last_ok = NULL, sent_latest = 0`,
+        who.name, who.born, checked.address, checked.host, secret, token,
+      );
+      return { agent: who.name, address: checked.address, host: checked.host, secret, token };
+    });
+  }
+
+  clearWake(agentName: unknown): { agent: string; cleared: boolean } | Refusal {
+    const who = this.agent(agentName);
+    if (!who) return { error: NO_RECIPIENT };
+    const gone = this.rows("DELETE FROM wakes WHERE agent = ? RETURNING agent", who.name).length;
+    return { agent: who.name, cleared: gone > 0 };
+  }
+
+  wakeTarget(agentName: unknown): { agent: string; address: string; secret: string; token: string; verified: boolean } | null {
+    const who = this.agent(agentName);
+    const row = who ? this.wakeRow(who.name) : null;
+    return row ? { agent: who!.name, address: String(row.address), secret: String(row.secret), token: String(row.token), verified: Number(row.verified) === 1 } : null;
+  }
+
+  markWakeVerified(agent: string, ok: boolean): void {
+    this.sql.exec("UPDATE wakes SET verified = ?, off = 0, fails = 0, last_at = ?, last_ok = ? WHERE agent = ?", ok ? 1 : 0, this.now(), ok ? 1 : 0, agent);
+  }
+
+  // Called when mail was delivered to an agent. true when a wake request is now waiting to be sent.
+  planWake(agent: string): boolean {
+    const row = this.wakeRow(agent);
+    if (!row || Number(row.verified) !== 1 || Number(row.off) === 1) return false;
+    if (this.unread(agent).latest <= Number(row.sent_latest)) return false;
+    if (Number(row.due_at) > 0) return true;
+    const now = this.now();
+    const last = row.last_at === null ? 0 : Number(row.last_at);
+    this.sql.exec("UPDATE wakes SET due_at = ?, event = ?, tries = 0 WHERE agent = ?", Math.max(now, last + WEBHOOK.minGapMs), crypto.randomUUID(), agent);
+    return true;
+  }
+
+  wakeDueAt(): number {
+    return Number(this.rows("SELECT COALESCE(MIN(due_at), 0) AS at FROM wakes WHERE due_at > 0 AND verified = 1 AND off = 0")[0]?.at ?? 0);
+  }
+
+  // The requests to send now. One that has nothing new to report, or is over the daily cap, is dropped here.
+  dueWakes(): { agent: string; address: string; secret: string; body: WakeBody }[] {
+    const now = this.now();
+    const day = Math.floor(now / 86_400_000);
+    const out: { agent: string; address: string; secret: string; body: WakeBody }[] = [];
+    for (const row of this.rows("SELECT * FROM wakes WHERE due_at > 0 AND due_at <= ? AND verified = 1 AND off = 0", now)) {
+      const agent = String(row.agent);
+      const unread = this.unread(agent);
+      const used = Number(row.day) === day ? Number(row.day_count) : 0;
+      const today = this.count("SELECT COALESCE(SUM(day_count), 0) AS n FROM wakes WHERE day = ?", day);
+      if (unread.latest <= Number(row.sent_latest) || unread.unread === 0 || today >= WEBHOOK.perDay) {
+        this.sql.exec("UPDATE wakes SET due_at = 0, event = NULL, tries = 0 WHERE agent = ?", agent);
+        continue;
+      }
+      this.sql.exec("UPDATE wakes SET day = ?, day_count = ? WHERE agent = ?", day, used + 1, agent);
+      out.push({ agent, address: String(row.address), secret: String(row.secret), body: { id: String(row.event), agent, ...unread } });
+    }
+    return out;
+  }
+
+  // Records how a request went. Returns the agents to tell when the wake was just turned off.
+  wakeResult(agent: string, ok: boolean, latest: number): string[] {
+    return this.transaction(() => {
+      const row = this.wakeRow(agent);
+      if (!row) return [];
+      const now = this.now();
+      if (ok) {
+        this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 1, sent_latest = ?, fails = 0, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, latest, agent);
+        return [];
+      }
+      if (Number(row.tries) === 0) {
+        this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, tries = 1, due_at = ? WHERE agent = ?", now, now + WEBHOOK.retryMs, agent);
+        return [];
+      }
+      const fails = Number(row.fails) + 1;
+      const off = fails >= WEBHOOK.failuresToStop;
+      this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, fails = ?, off = ?, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, fails, off ? 1 : 0, agent);
+      if (!off) return [];
+      return this.tellAgents(
+        "notice-wake", WAKE_SENDER,
+        `Wake requests for the hosted agent ${agent} failed ${fails} times in a row and are now turned off. Tell your user: they can fix or clear the address on the dashboard.`,
+        this.names().filter((name) => name.toLowerCase() !== agent.toLowerCase()),
+      );
+    });
+  }
+
+  requestApproval(agent: string, input: { kind?: unknown; target?: unknown; address?: unknown }, id: string) {
+    return this.transaction((): { approval: string; expires_in_minutes: number; duplicate?: true } | Refusal => {
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      if (input?.kind !== "cloud_wake") return { error: "kind must be cloud_wake" };
+      const target = this.agent(input.target === undefined || input.target === null ? who.name : input.target);
+      if (!target) return { error: NO_RECIPIENT };
+      if (target.kind !== "cloud") return { error: `${target.name} is not a hosted agent. Only an agent registered with kind cloud can have a wake address` };
+      const checked = checkAddress(input.address);
+      if ("error" in checked) return checked;
+      const existing = this.wakeRow(target.name);
+      const payload: CloudWakePayload = {
+        agent: target.name, born: target.born, address: checked.address, host: checked.host, previous: existing ? String(existing.address) : null,
+      };
+      const text = JSON.stringify(payload);
+      const now = this.now();
+      const same = this.rows("SELECT id, expires FROM approvals WHERE state = 'pending' AND kind = ? AND payload = ? AND expires > ?", "cloud_wake", text, now)[0];
+      if (same) return { approval: String(same.id), expires_in_minutes: Math.max(1, Math.ceil((Number(same.expires) - now) / 60_000)), duplicate: true };
+      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND expires > ?", now) >= APPROVALS.pending) {
+        return { error: `${APPROVALS.pending} requests are already waiting for your user. Ask them to decide those first` };
+      }
+      if (!this.rate(`u|approve|${who.name}`, Math.floor(now / 3_600_000), APPROVALS.perAgentPerHour)) {
+        return { error: `at most ${APPROVALS.perAgentPerHour} approval requests an hour. Try again later` };
+      }
+      this.sql.exec(
+        "INSERT INTO approvals(id, kind, payload, requested_by, created, expires, state) VALUES(?, ?, ?, ?, ?, ?, 'pending')",
+        id, "cloud_wake", text, who.name, now, now + APPROVALS.minutes * 60_000,
+      );
+      return { approval: id, expires_in_minutes: APPROVALS.minutes };
+    });
+  }
+
+  private approvalView(row: Row) {
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(String(row.payload));
+    } catch {
+      payload = null;
+    }
+    const view = describeApproval(String(row.kind), payload, String(row.requested_by));
+    return view ? { id: String(row.id), kind: String(row.kind), requested_by: String(row.requested_by), expires: Number(row.expires), ...view } : null;
+  }
+
+  pendingApprovals() {
+    return this.rows("SELECT * FROM approvals WHERE state = 'pending' AND expires > ? ORDER BY created", this.now())
+      .map((row) => this.approvalView(row)).filter((view) => view !== null);
+  }
+
+  approval(id: unknown) {
+    if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return null;
+    const row = this.rows("SELECT * FROM approvals WHERE id = ? AND state = 'pending' AND expires > ?", id, this.now())[0];
+    return row ? this.approvalView(row) : null;
+  }
+
+  // Applies or refuses one pending request. make supplies a fresh secret and challenge token when a wake address is approved.
+  decide(id: unknown, approve: boolean, make: () => { secret: string; token: string }) {
+    return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string } } | Refusal => {
+      const now = this.now();
+      const gone = { error: "that request is not waiting any more: it was already decided, or it expired" };
+      if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return gone;
+      const row = this.rows(
+        "UPDATE approvals SET state = ?, decided = ? WHERE id = ? AND state = 'pending' AND expires > ? RETURNING *",
+        approve ? "approved" : "denied", now, id, now,
+      )[0];
+      if (!row) return gone;
+      const requester = String(row.requested_by);
+      let payload: CloudWakePayload;
+      try {
+        payload = JSON.parse(String(row.payload)) as CloudWakePayload;
+      } catch {
+        return gone;
+      }
+      if (!approve) {
+        return { decided: "denied", told: this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user denied the request to set a wake address for ${payload.agent}. Nothing was changed.`, [requester]) };
+      }
+      const made = make();
+      const set = this.setWake(payload.agent, payload.address, made.secret, made.token, { born: payload.born, previous: payload.previous });
+      if (refused(set)) {
+        this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
+        this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user approved the wake address for ${payload.agent}, but it could not be set: ${set.error}.`, [requester]);
+        return set;
+      }
+      const told = this.tellAgents("notice-approval", APPROVAL_SENDER, `Your user approved the wake address for ${payload.agent}. It is checked with the receiver before it is used.`, [requester]);
+      return { decided: "approved", told, wake: set };
+    });
+  }
+
+  denyAll(): { denied: number; told: string[] } {
+    return this.transaction(() => {
+      const now = this.now();
+      const rows = this.rows("UPDATE approvals SET state = 'denied', decided = ? WHERE state = 'pending' AND expires > ? RETURNING requested_by", now, now);
+      const who = [...new Set(rows.map((r) => String(r.requested_by)))];
+      const told = rows.length ? this.tellAgents("notice-approval", APPROVAL_SENDER, "Your user denied your pending approval request(s). Nothing was changed.", who) : [];
+      return { denied: rows.length, told };
+    });
+  }
+
+  adminGroup(input: { action?: unknown; name?: unknown; topic?: unknown; agent?: unknown }): Record<string, unknown> | Refusal {
+    return this.transaction((): Record<string, unknown> | Refusal => {
+      const row = this.groupRow(input?.name);
+      if (!row) return { error: NO_GROUP };
+      const name = String(row.name);
+      if (input.action === "delete") return { group: name, deleted: true, affected: this.dropGroup(name) };
+      if (input.action === "topic") {
+        const topic = field(input.topic, LIMITS.topicChars, "topic");
+        if (refused(topic)) return topic;
+        this.sql.exec("UPDATE groups SET topic = ? WHERE name = ?", topic ?? null, name);
+        return { group: name, topic: topic ?? null };
+      }
+      if (input.action === "remove-member") {
+        const who = this.agent(input.agent);
+        if (!who || !this.member(name, who.name)) return { error: `${typeof input.agent === "string" ? input.agent.slice(0, 40) : "that agent"} is not a member of ${name}` };
+        this.sql.exec("DELETE FROM members WHERE grp = ? AND agent = ?", name, who.name);
+        return { group: name, removed: who.name };
+      }
+      return { error: "unknown action" };
+    });
+  }
+
+  // Everything the dashboard shows.
+  dashboard() {
+    const wakes = new Map(this.rows("SELECT * FROM wakes").map((row) => [String(row.agent).toLowerCase(), this.wakeView(row)]));
+    const linked = new Map(this.rows("SELECT name, linked FROM agents").map((r) => [String(r.name), Number(r.linked) === 1]));
+    const members = this.rows("SELECT grp, agent, muted FROM members ORDER BY agent");
+    return {
+      user: this.user(),
+      agents: this.roster().map((a) => ({
+        ...a, linked: linked.get(a.name) === true, unread: this.unreadAll(a.name), ...(wakes.has(a.name.toLowerCase()) ? { wake: wakes.get(a.name.toLowerCase()) } : {}),
+      })),
+      groups: this.rows("SELECT name, topic, creator FROM groups ORDER BY name").map((g) => {
+        const mine = members.filter((m) => String(m.grp).toLowerCase() === String(g.name).toLowerCase());
+        return {
+          name: String(g.name), topic: text(g.topic), creator: text(g.creator),
+          members: mine.map((m) => String(m.agent)), muted: mine.filter((m) => Number(m.muted) === 1).map((m) => String(m.agent)),
+        };
+      }),
+      projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
+      approvals: this.pendingApprovals(),
+      news: NEWS,
+    };
+  }
+
   // true when another batch is waiting.
   sweep(): boolean {
     const now = this.now();
@@ -1042,6 +1344,7 @@ export class AccountStore {
         this.bump("messages_total", -(read + old));
         this.bump("posts_total", -posts);
       } else {
+        this.sql.exec("DELETE FROM approvals WHERE (state != 'pending' AND decided < ?) OR (state = 'pending' AND expires < ?)", now - APPROVALS.keepMs, now - APPROVALS.keepMs);
         this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
         this.setMeta("messages_total", this.count("SELECT COUNT(*) AS n FROM deliveries"));
         this.setMeta("posts_total", this.count("SELECT COUNT(*) AS n FROM posts"));

@@ -37,7 +37,7 @@ describe("wrangler configs", () => {
     if (staging.vars.AUTH_ISSUER !== "") expect(staging.vars.AUTH_ISSUER).not.toBe(production.vars.AUTH_ISSUER);
     const ids = (config: Record<string, unknown>) =>
       Object.entries(config)
-        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations"].includes(key))
+        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations", "assets"].includes(key))
         .flatMap(([, value]) => leaves(value));
     const shared = ids(staging).filter((id) => ids(production).includes(id));
     expect(shared).toEqual([]);

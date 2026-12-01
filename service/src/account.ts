@@ -1,6 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
 import { newsSince } from "./news";
+import { randomToken } from "./signed";
+import { challenge, deliver } from "./webhook";
+import type { Fetcher } from "./workos";
 
 export const LINK = {
   sockets: 50,
@@ -32,8 +35,11 @@ function newKey(): string {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
+const hexId = () => crypto.randomUUID().replaceAll("-", "");
+
 export class Account extends DurableObject<Record<string, unknown>> {
   private store: AccountStore;
+  fetcher: Fetcher = (url, init) => fetch(url, init);
 
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, env);
@@ -51,7 +57,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   // One alarm serves every timed job: it is set to the earliest thing due.
   private async arm(): Promise<void> {
-    const due = [this.store.sweepAt(), this.store.userDueAt()].filter((at) => at > 0);
+    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt()].filter((at) => at > 0);
     if (due.length) await this.ctx.storage.setAlarm(Math.max(Math.min(...due), Date.now()));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -98,6 +104,97 @@ export class Account extends DurableObject<Record<string, unknown>> {
       } catch {
         // already gone
       }
+    }
+    if (this.store.planWake(agent)) this.ctx.waitUntil(this.arm());
+  }
+
+  private async verifyWake(agent: string): Promise<boolean> {
+    const target = this.store.wakeTarget(agent);
+    if (!target) return false;
+    const ok = await challenge(this.fetcher, target.address, target.secret, target.token, Date.now());
+    this.store.markWakeVerified(target.agent, ok);
+    if (ok) this.tell(target.agent);
+    return ok;
+  }
+
+  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    return this.store.requestApproval(who.agent, input ?? {}, hexId());
+  }
+
+  async sessionsValidAfter(): Promise<number> {
+    return this.store.sessionsValidAfter();
+  }
+
+  // Reached only from the Worker, for a person signed in to the dashboard of this account.
+  async dashboard(action: string, input: Record<string, unknown> = {}): Promise<unknown> {
+    switch (action) {
+      case "state":
+        return this.store.dashboard();
+      case "approval":
+        return this.store.approval(input.id) ?? { error: "there is nothing to approve here: the request was already decided, or it expired" };
+      case "user": {
+        const done = this.store.setUser(null, input);
+        if (refused(done)) return done;
+        const { told, ...state } = done;
+        for (const name of told) this.tell(name);
+        await this.arm();
+        return state;
+      }
+      case "agents/remove": {
+        const sockets = typeof input.name === "string" ? this.socketsOf(input.name) : [];
+        const done = this.store.remove(input.name);
+        if (refused(done)) return done;
+        for (const { socket } of sockets) this.drop(socket, { t: "refused", why: "this agent was removed" }, 1000);
+        return done;
+      }
+      case "projects/set":
+        return this.store.projectsFor({ action: "set", name: input.name, summary: input.summary });
+      case "projects/delete":
+        return this.store.projectsFor({ action: "delete", name: input.name });
+      case "groups/delete":
+      case "groups/topic":
+      case "groups/remove-member": {
+        const done = this.store.adminGroup({ ...input, action: action.slice("groups/".length) });
+        if (refused(done)) return done;
+        const { affected, ...shown } = done as { affected?: string[] };
+        for (const name of affected ?? []) this.tell(name);
+        return shown;
+      }
+      case "approvals/decide": {
+        const done = this.store.decide(input.id, input.approve === true, () => ({ secret: randomToken(32), token: randomToken(24) }));
+        if (refused(done)) return done;
+        for (const name of done.told) this.tell(name);
+        if (!done.wake) return { decided: done.decided };
+        const verified = await this.verifyWake(done.wake.agent);
+        return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified };
+      }
+      case "approvals/deny-all": {
+        const done = this.store.denyAll();
+        for (const name of done.told) this.tell(name);
+        return { denied: done.denied };
+      }
+      case "wake/set": {
+        const done = this.store.setWake(input.agent, input.address, randomToken(32), randomToken(24));
+        if (refused(done)) return done;
+        const verified = await this.verifyWake(done.agent);
+        return { agent: done.agent, address: done.address, secret: done.secret, verified };
+      }
+      case "wake/clear": {
+        const done = this.store.clearWake(input.agent);
+        if (!refused(done)) await this.arm();
+        return done;
+      }
+      case "wake/test": {
+        const target = this.store.wakeTarget(input.agent);
+        if (!target) return { error: "that agent has no wake address" };
+        return { agent: target.agent, verified: await this.verifyWake(target.agent) };
+      }
+      case "sessions/revoke":
+        return { valid_after: this.store.revokeSessions() };
+      default:
+        return { error: "unknown action" };
     }
   }
 
@@ -272,6 +369,15 @@ export class Account extends DurableObject<Record<string, unknown>> {
     } catch (e) {
       failed = true;
       console.error("status notice failed", e instanceof Error ? e.name : "error");
+    }
+    try {
+      for (const wake of this.store.dueWakes()) {
+        const ok = await deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now());
+        for (const name of this.store.wakeResult(wake.agent, ok, wake.body.latest)) this.tell(name);
+      }
+    } catch (e) {
+      failed = true;
+      console.error("wake request failed", e instanceof Error ? e.name : "error");
     }
     try {
       const due = this.store.sweepAt();

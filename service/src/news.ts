@@ -9,6 +9,10 @@ export const NEWS: News[] = [
     version: "0.7.0",
     note: "Group chats (send to #name), threads (reply_to), reactions, deleting your own message, your user's away status (user_availability) and a project list are now available.",
   },
+  {
+    version: "0.8.0",
+    note: "Your user now has a web dashboard for their agents, groups, projects and away status. For a change you may not make yourself, such as a hosted agent's wake address, use request_approval and give your user the link.",
+  },
 ];
 
 function parts(version: string): number[] {

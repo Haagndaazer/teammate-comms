@@ -2,8 +2,9 @@ import type { JWTVerifyGetKey } from "jose";
 import { bearer, identify, type Identity } from "./auth";
 import { readStage, type Stage, type StageEnv } from "./stage";
 import { canIssue, readTicket, type TicketClaims } from "./ticket";
+import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.7.0";
+export const SERVICE_VERSION = "0.8.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
@@ -12,6 +13,7 @@ export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
   serveMcp(request: Request, env: StageEnv, ctx: ExecutionContext, who: { identity: Identity; stage: Stage }): Promise<Response>;
   serveLink(env: StageEnv, claims: TicketClaims): Promise<Response>;
+  web?: Omit<WebParts, "version">;
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -65,6 +67,11 @@ export function createApp(parts: AppParts) {
       });
       if (!identity) return refuse();
       return parts.serveMcp(request, env, ctx, { identity, stage });
+    }
+
+    if (parts.web) {
+      const answered = await serveWeb(request, env, stage, { ...parts.web, version: SERVICE_VERSION });
+      if (answered) return answered;
     }
 
     return json({ error: "not found" }, 404);

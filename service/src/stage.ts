@@ -9,6 +9,10 @@ export interface StageEnv {
   LINK?: string;
   LINK_KEY?: string;
   LINK_KEY_PREVIOUS?: string;
+  SESSION_KEY?: string;
+  SESSION_KEY_PREVIOUS?: string;
+  WORKOS_CLIENT_ID?: string;
+  WORKOS_API_KEY?: string;
 }
 
 export interface Stage {
