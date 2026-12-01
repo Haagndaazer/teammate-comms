@@ -41,7 +41,7 @@ After changing files here, run `/plugin marketplace update teammate-comms-dev` a
 
 Claude Code does not show a wake notice's text on screen, only to the agent. To see at a
 glance which agent a session is and who has written to it, add the example status line.
-It prints, for example, `Sylvie: 2 unread from Ada, Bob`, and nothing for a session that
+It prints, for example, `Sylvie (2 unread from Ada, Bob)`, and nothing for a session that
 has not joined comms.
 
 1. Copy `statusline/teammate-comms-statusline.py` from this plugin to a folder of your
@@ -83,12 +83,28 @@ const line = comms?.text(input.session_id) ?? "";
 ```
 
 `input.session_id` is the `session_id` field of the JSON Claude Code passes to a status
-line script. Functions, version 1:
+line script. Functions, version 2. Each returns an empty string when it has nothing to
+show, so the pieces can be joined freely:
 
-- `text(sessionId)`: one plain line, such as `Sylvie: 2 unread from Ada, Bob`, or an
-  empty string for a session that has not joined.
+- `text(sessionId, options)`: name and unread mail together, such as
+  `Sylvie (2 unread from Ada, Bob)`, or just `Sylvie` when nothing is unread.
+- `name(sessionId, options)`: the agent's name alone.
+- `unread(sessionId, options)`: the unread part alone, such as `(2 unread from Ada, Bob)`.
 - `status(sessionId)`: `{ agent, unread, urgent, from }` to format yourself, or `null`.
 - `version`: the number of this set of functions.
+
+Colours: the name is bold cyan and the unread part white by default. Override either
+with `options.colors`, or pass `colors: false` for plain text:
+
+```js
+comms.text(input.session_id, { colors: { name: "bold green", message: "#ff8800" } });
+comms.unread(input.session_id, { colors: { message: "dim" } });
+comms.text(input.session_id, { colors: false });
+```
+
+A colour is one or more words (`bold`, `dim`, `italic`, `underline`, `black`, `red`,
+`green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, `orange`), a hex value such
+as `#ff8800`, or a raw escape sequence of your own.
 
 Scripts in other languages can read the same data directly: the plugin keeps
 `~/.claude/plugins/data/teammate-comms*/sessions/<session id>.status`, a JSON object with

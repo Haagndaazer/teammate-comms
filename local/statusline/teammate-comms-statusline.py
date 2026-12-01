@@ -1,8 +1,8 @@
 """Example Claude Code status line for Teammate Comms.
 
 Prints this session's comms name and unread mail, for example:
-    Sylvie: 2 unread from Ada, Bob
-    Sylvie: no unread
+    Sylvie (2 unread from Ada, Bob)
+    Sylvie
 It prints nothing for a session that has not joined comms. Setup: see the plugin README.
 """
 import json
@@ -26,10 +26,10 @@ def line(event, home=None):
         agent = status.get("agent") or "comms"
         unread = status.get("unread") if isinstance(status.get("unread"), int) else 0
         if unread <= 0:
-            return f"{agent}: no unread"
+            return agent
         names = [n for n in status.get("from") or [] if isinstance(n, str)]
         who = f" from {', '.join(names)}" if names else ""
-        return f"{agent}: {unread} unread{who}{' (urgent)' if status.get('urgent') is True else ''}"
+        return f"{agent} ({unread} unread{who}{', urgent' if status.get('urgent') is True else ''})"
     return ""
 
 

@@ -277,9 +277,9 @@ def test_status_line():
         store = hooks.Store({"CLAUDE_PLUGIN_DATA": str(data)})
         check(statusline.line({"session_id": "s1"}, home) == "", "the status line is empty for a session that has not joined")
         store.save_status("s1", "Ada", {"unread": 0, "from": []})
-        check(statusline.line({"session_id": "s1"}, home) == "Ada: no unread", "it names the agent once joined")
+        check(statusline.line({"session_id": "s1"}, home) == "Ada", "it names the agent once joined")
         store.save_status("s1", "Ada", {"unread": 2, "urgent": True, "from": ["Bob", 'x"; rm', "Cy"]})
-        check(statusline.line({"session_id": "s1"}, home) == "Ada: 2 unread from Bob, Cy (urgent)", f"and shows unread mail and who sent it: {statusline.line({'session_id': 's1'}, home)!r}")
+        check(statusline.line({"session_id": "s1"}, home) == "Ada (2 unread from Bob, Cy, urgent)", f"and shows unread mail and who sent it: {statusline.line({'session_id': 's1'}, home)!r}")
         check(statusline.line({"session_id": "../s1"}, home) == "" and statusline.line([], home) == "", "an unsafe or missing session id shows nothing")
         store.forget("s1")
         check(statusline.line({"session_id": "s1"}, home) == "", "and it clears when the agent leaves")
@@ -469,10 +469,18 @@ def test_command():
         hooks.Store(env).save_status("s1", "Ada", {"unread": 2, "urgent": True, "from": ["Bob", 'x"; rm', "Cy"]})
         script = ("import { pathToFileURL } from 'node:url'; import { join } from 'node:path';"
                   "const api = (await import(pathToFileURL(join(process.argv[1], 'statusline', 'api.mjs')).href)).connect(process.argv[2]);"
-                  "console.log(JSON.stringify([api.version, api.text('s1'), api.status('s1'), api.text('nobody'), api.status('../s1')]));")
+                  "const plain = { colors: false };"
+                  "console.log(JSON.stringify([api.version, api.text('s1', plain), api.status('s1'), api.text('nobody'), api.status('../s1'),"
+                  " api.text('s1'), api.text('s1', { colors: { name: 'green', message: '#ff8800' } }), api.name('s1', plain), api.unread('s1', plain),"
+                  " api.name('s1', { colors: { name: 'nonsense' } }), api.unread('s1', { colors: { message: 'bold underline red' } })]));")
         try:
             got = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, where["root"], folder], capture_output=True, timeout=30).stdout)
-            check(got == [1, "Ada: 2 unread from Bob, Cy (urgent)", {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"]}, "", None], f"a status line script can import them: {got}")
+            message = "(2 unread from Bob, Cy, urgent)"
+            check(got[:5] == [2, "Ada " + message, {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"]}, "", None], f"a status line script can import them: {got[:5]}")
+            check(got[5] == f"\x1b[1;36mAda\x1b[0m \x1b[97m{message}\x1b[0m", f"text comes in the default colours: {got[5]!r}")
+            check(got[6] == f"\x1b[32mAda\x1b[0m \x1b[38;2;255;136;0m{message}\x1b[0m", f"each colour can be overridden by name or hex: {got[6]!r}")
+            check(got[7:9] == ["Ada", message], f"name and unread are also offered on their own, and plain: {got[7:9]}")
+            check(got[9] == "Ada" and got[10] == f"\x1b[1;4;31m{message}\x1b[0m", f"an unknown colour falls back to plain text and styles combine: {got[9:]!r}")
         except FileNotFoundError:
             print("SKIP node is not installed; the status line functions were not exercised")
         check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
