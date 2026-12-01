@@ -40,8 +40,7 @@ export function codeParts(loader: unknown, allow: Allow): CodeParts {
     shape(value, maxChars) {
       const shaped = truncateResult(value, { maxChars });
       if (typeof shaped === "string") return shaped;
-      const pretty = JSON.stringify(shaped, null, 2) ?? "undefined";
-      return pretty.length <= maxChars ? pretty : JSON.stringify(shaped) ?? "undefined";
+      return JSON.stringify(shaped) ?? "undefined";
     },
   };
 }

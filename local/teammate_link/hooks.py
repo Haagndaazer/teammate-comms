@@ -20,6 +20,7 @@ LEAVE_TOTAL_SECONDS = 10
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
+HOLD_SECONDS = 3
 RENUDGES = 3
 STALE_SECONDS = 8 * 86400
 TICKET_MAX_CHARS = 1024
@@ -358,6 +359,7 @@ def after_register(event, env, connect=None):
     if not isinstance(reply, dict) or "link_ticket" not in reply:
         return None
     ticket = reply.pop("link_ticket")
+    announced = reply.pop("latest", 0)
     reply.pop("wake", None)
     reply["wake_linked"] = False
     if ticket is None:
@@ -374,7 +376,7 @@ def after_register(event, env, connect=None):
         reply["wake"] = "not linked for waking: this plugin could not use the service's reply. Tell your user and read mail with inbox"
         return reply
     agent = reply.get("agent") if isinstance(reply.get("agent"), str) and AGENT_RE.match(reply["agent"]) else None
-    latest = reply.get("latest") if isinstance(reply.get("latest"), int) else 0
+    latest = announced if isinstance(announced, int) else 0
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
     Store(env).tidy(time.time())
     if subagent:
@@ -525,13 +527,20 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             ticket = data["ticket"]
             ended = None
             connection = None
+            state = None
+            held = None
+
+            def wake_now():
+                named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
+                tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
+                return WAKE_EXIT
+
             try:
                 connection = connect(data["url"], LINK_PATH, ticket)
                 last_heard = last_ping = time.monotonic()
-                state = None
                 while ended is None:
                     try:
-                        text = connection.receive(POLL_SECONDS)
+                        text = connection.receive(POLL_SECONDS if held is None else max(0.1, held - time.monotonic()))
                     except ws.Idle:
                         text = None
                     now = time.monotonic()
@@ -539,6 +548,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                     if data is None:
                         return 0
                     if data["ticket"] != ticket:
+                        held = None
                         break
                     if text is not None:
                         last_heard = now
@@ -560,9 +570,13 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                         wake, changed = due(seen, state, clock())
                         if changed:
                             store.save_seen(session, seen)
-                        if wake:
-                            tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
-                            return WAKE_EXIT
+                        unread = state.get("unread") if isinstance(state.get("unread"), int) else 0
+                        if unread <= 0:
+                            held = None
+                        elif wake and held is None:
+                            held = now + HOLD_SECONDS
+                        if held is not None and now >= held:
+                            return wake_now()
                     if now - last_heard > SILENCE_SECONDS:
                         break
                     if now - last_ping >= PING_SECONDS:
@@ -577,6 +591,8 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             finally:
                 if connection is not None:
                     connection.close()
+            if held is not None and state is not None and ended is None:
+                return wake_now()
             if ended is not None:
                 newer = settled(ticket)
                 if newer is not None:

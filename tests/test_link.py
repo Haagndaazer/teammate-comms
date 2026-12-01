@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "local"))
 
 from teammate_link import attachments, hooks, ws  # noqa: E402
+hooks.HOLD_SECONDS = 0
 
 failures = []
 TICKET = "tcl1.payload.signature"
@@ -435,7 +436,7 @@ def test_register_hook():
         env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
         reply = {"agent": "Ada", "key": "k", "unread": 2, "latest": 7, "link_ticket": TICKET, "wake": "plugin missing"}
         shown = hooks.after_register(event("s1", reply), env)
-        check(shown == {"agent": "Ada", "key": "k", "unread": 2, "latest": 7, "wake_linked": True}, f"register links and hides the ticket: {shown}")
+        check(shown == {"agent": "Ada", "key": "k", "unread": 2, "wake_linked": True}, f"register links and hides the ticket: {shown}")
         saved = hooks.Store(env).load("s1")
         check(saved == {"ticket": TICKET, "url": service.url, "agent": "Ada"}, f"and remembers the link for this session: {saved}")
         seen = hooks.Store(env).seen("s1")
@@ -497,6 +498,36 @@ def test_listen_hook():
         first.join(5)
         check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue() and "Ada" in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
         check(store.seen("s1")["announced"] == 6 and store.load("s1")["ticket"] == TICKET, "and is remembered as announced, without touching the link")
+        service.close()
+
+        def read_in_time(service, conn, n):
+            conn.sendall(state(1, 7))
+            time.sleep(0.2)
+            conn.sendall(state(0, 7))
+            time.sleep(2)
+
+        service = FakeService(read_in_time)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        out, result = io.StringIO(), []
+        hooks.HOLD_SECONDS = 1
+        held = threading.Thread(target=lambda: result.append(hooks.listen(event("s1"), env, out=out)))
+        held.start()
+        time.sleep(1.6)
+        check(held.is_alive() and out.getvalue() == "" and store.seen("s1")["announced"] == 7, f"mail the agent reads within the short hold is not announced again: {out.getvalue()!r}")
+        store.pause("s1", True)
+        held.join(8)
+        service.close()
+
+        def dropped(service, conn, n):
+            conn.sendall(state(1, 8))
+            time.sleep(0.2)
+
+        service = FakeService(dropped)
+        store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.pause("s1", False)
+        out = io.StringIO()
+        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "1 unread" in out.getvalue(), "a link that drops during the hold still announces the mail")
+        hooks.HOLD_SECONDS = 0
         service.close()
 
         def quiet(service, conn, n):
@@ -591,7 +622,7 @@ def test_command():
         done = run("register", event("s1", {"agent": "Ada", "key": "k", "latest": 1, "link_ticket": TICKET}))
         verdict = json.loads(done.stdout)["hookSpecificOutput"]
         seen = json.loads(verdict["updatedToolOutput"][0]["text"])
-        check(done.returncode == 0 and verdict["hookEventName"] == "PostToolUse" and seen == {"agent": "Ada", "key": "k", "latest": 1, "wake_linked": True}, f"the register hook answers in hook form: {seen}")
+        check(done.returncode == 0 and verdict["hookEventName"] == "PostToolUse" and seen == {"agent": "Ada", "key": "k", "wake_linked": True}, f"the register hook answers in hook form: {seen}")
         check(TICKET not in done.stdout.decode() and TICKET not in done.stderr.decode(), "and never prints the ticket")
         quiet = run("register", event("s1", {"refused": "x"}))
         check(quiet.returncode == 0 and quiet.stdout == b"", "it prints nothing when there is nothing to change")
