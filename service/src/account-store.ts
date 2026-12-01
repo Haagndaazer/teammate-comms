@@ -9,6 +9,7 @@ export const LIMITS = {
   readKeepMs: 7 * 86_400_000,
   unreadKeepMs: 90 * 86_400_000,
   sweepBatch: 500,
+  wakeSenders: 3,
 } as const;
 
 export const RESERVED = ["comms-status", "comms-email", "compact-broker", "system", "user"];
@@ -36,6 +37,7 @@ export interface Unread {
   unread: number;
   latest: number;
   urgent: boolean;
+  from: string[];
 }
 
 export interface Message {
@@ -233,7 +235,11 @@ export class AccountStore {
       "SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS latest, COALESCE(MAX(priority = 'urgent'), 0) AS urgent FROM messages WHERE recipient = ? AND read_at IS NULL",
       agent,
     )[0]!;
-    return { unread: Number(row.n), latest: Number(row.latest), urgent: Number(row.urgent) === 1 };
+    const from = Number(row.n) === 0 ? [] : this.rows(
+      "SELECT sender FROM messages WHERE recipient = ? AND read_at IS NULL GROUP BY sender ORDER BY MAX(seq) DESC LIMIT ?",
+      agent, LIMITS.wakeSenders,
+    ).map((r) => String(r.sender));
+    return { unread: Number(row.n), latest: Number(row.latest), urgent: Number(row.urgent) === 1, from };
   }
 
   send(sender: string, to: unknown, body: unknown, priority: unknown, id: string): { id: string; to: string } | Refusal {

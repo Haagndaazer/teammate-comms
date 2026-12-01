@@ -281,20 +281,21 @@ describe("link socket", () => {
     expect(await account.roster(again)).toMatchObject({ wake_linked: false });
   });
 
-  it("arrives bound, reports unread mail at once, and never carries message text or sender", async () => {
+  it("arrives bound, reports unread mail and who sent it at once, and never carries message text", async () => {
     const account = fresh();
     const ada = await join(account, "ada");
     const bob = await join(account, "bob");
     await account.send(ada, { to: "bob", message: "before connect" });
     const link = await open(account, "bob");
-    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 1, latest: 1, urgent: false });
+    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 1, latest: 1, urgent: false, from: ["ada"] });
     expect(await account.roster(bob)).toMatchObject({ wake_linked: true });
     expect(await account.roster(ada)).toMatchObject({ wake_linked: false });
     await account.send(ada, { to: "bob", message: "secret text", priority: "urgent" });
     const frame = await link.next();
-    expect(JSON.parse(frame)).toEqual({ t: "state", agent: "bob", unread: 2, latest: 2, urgent: true });
+    expect(JSON.parse(frame)).toEqual({ t: "state", agent: "bob", unread: 2, latest: 2, urgent: true, from: ["ada"] });
     expect(frame).not.toContain("secret");
-    expect(frame).not.toContain("ada");
+    await account.inbox(bob, {});
+    expect(await link.json()).toEqual({ t: "state", agent: "bob", unread: 0, latest: 0, urgent: false, from: [] });
   });
 
   it("tells every socket of the agent about new mail and about the inbox being read", async () => {

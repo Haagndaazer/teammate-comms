@@ -51,8 +51,10 @@ def origin_for(ticket, env):
     return ORIGINS.get(stage) if isinstance(stage, str) else None
 
 
-def wake_text(agent, unread, urgent):
-    return (f"\U0001F4EC This is a notice, not an error: {unread} unread message(s) on Teammate Comms for {agent}."
+def wake_text(agent, unread, urgent, senders=None):
+    names = [s for s in senders if isinstance(s, str) and AGENT_RE.match(s)][:3] if isinstance(senders, list) else []
+    who = f" from {', '.join(names)}" if names else ""
+    return (f"\U0001F4EC This is a notice, not an error: {unread} unread message(s) on Teammate Comms for {agent}{who}."
             f"{' Urgent.' if urgent else ''} Read them with the comms inbox tool.")
 
 
@@ -310,7 +312,7 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                             store.save(session, data)
                         if wake:
                             named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
-                            tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True), out)
+                            tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
                             return WAKE_EXIT
                     if now - last_heard > SILENCE_SECONDS:
                         break

@@ -261,6 +261,12 @@ def test_rules():
     check("3 unread" in hooks.wake_text("Ada", 3, True) and "Urgent." in hooks.wake_text("Ada", 3, True) and "Urgent" not in hooks.wake_text("Ada", 1, False), "the wake line counts and flags urgent mail")
 
 
+def test_senders():
+    line = hooks.wake_text("Ada", 2, False, ["Bob", 'x"; rm -rf', "Cy", "Di", "Ed"])
+    check("for Ada from Bob, Cy, Di." in line and "rm -rf" not in line and "Ed" not in line, f"the wake line names up to three safe senders: {line!r}")
+    check("for Ada." in hooks.wake_text("Ada", 1, False, "Bob") and "for Ada." in hooks.wake_text("Ada", 1, False, []), "and none when the service gives none")
+
+
 def test_register_hook():
     with tempfile.TemporaryDirectory() as folder:
         service = FakeService(lambda s, conn, n: (conn.sendall(state(2, 7)), time.sleep(0.3)))
@@ -406,6 +412,7 @@ if __name__ == "__main__":
     hooks.POLL_SECONDS = 0.2
     hooks.PROBE_SECONDS = 2
     test_rules()
+    test_senders()
     test_websocket_client()
     test_register_hook()
     test_listen_hook()
