@@ -380,6 +380,8 @@ describe("a hosted agent whose receiver takes its own key", () => {
     const bot = await join(account, "rak", { kind: "cloud" });
     const seen = await receiver(account);
     const KEY = "rk_live_0123456789abcdef";
+    expect(await account.register({ name: "probe", kind: "cloud" })).toMatchObject({ hosted: { woken: false } });
+    expect(await account.register({ name: "ada2" })).not.toHaveProperty("hosted");
     expect(await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: "short" })).toHaveProperty("error");
     expect(await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: "has a space in it" })).toHaveProperty("error");
     const asked = (await account.requestApproval(bot, { kind: "cloud_wake", address: ADDRESS, wake_key: KEY })) as { approval: string };
@@ -411,5 +413,6 @@ describe("a hosted agent whose receiver takes its own key", () => {
     expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: KEY })).toEqual({ agent: "rak", address: ADDRESS, verified: true });
     expect(await dash(account, "wake/test", { agent: "rak" })).toEqual({ agent: "rak", verified: true });
     expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0 });
+    expect(await account.register({ name: "rak" })).toMatchObject({ hosted: { woken: true } });
   });
 });

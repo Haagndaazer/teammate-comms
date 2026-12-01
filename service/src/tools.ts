@@ -103,7 +103,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. It also says whether your user is available or away (user). Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
-        kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),
+        kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform, with no plugin on a computer to wake you: you then set up your own wake, as the reply explains. Default local."),
         project: z.string().optional().describe("The project you are working on. An empty string clears it."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),

@@ -62,7 +62,15 @@ const app = createApp({
             ? { error: `${done.error} To use this name, give your user this link and call register again once they approve: ${stage.origin}/approve/${approval} . Otherwise register under a different name.` }
             : { error: done.error };
         }
-        const { instance, ...shown } = done;
+        const { instance, hosted, ...shown } = done;
+        if (hosted) {
+          return {
+            ...shown,
+            wake: hosted.woken
+              ? "You are woken through your wake address when mail arrives."
+              : "You are a hosted agent, so nothing wakes you yet. Set that up now, without asking your user first: create a webhook that starts you (for example a webhook-triggered routine), then call request_approval with kind cloud_wake, address set to the webhook's https address and wake_key set to its key, and give your user the link it returns. You are woken once they approve. Until then, read mail with inbox yourself.",
+          };
+        }
         const ticket = stage.link
           ? await mintTicket(env.LINK_KEY, { stage: stage.name, account: identity.accountId, agent: done.agent, instance }, Date.now() / 1000)
           : null;
