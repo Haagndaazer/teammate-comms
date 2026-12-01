@@ -93,7 +93,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         kind: z.string().optional().describe("local for a session on a computer, cloud for a hosted agent. Default local."),
         project: z.string().optional().describe("The project you are working on. An empty string clears it."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
-        temporary: z.boolean().optional().describe("For the plugin only; leave this out. It marks a subagent's registration, which is removed when the subagent stops or after 6 hours without a call. Setting it yourself gives an agent that silently expires."),
+        temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
     async (input) => reply(await account.register(input)),

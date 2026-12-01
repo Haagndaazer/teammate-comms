@@ -113,7 +113,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def fetch(url, limit):
     """The bytes at a one-time address. Never follows a redirect and never reads more than the limit."""
     opener = urllib.request.build_opener(NoRedirect)
-    with opener.open(urllib.request.Request(url, method="GET"), timeout=DOWNLOAD_SECONDS) as response:
+    with opener.open(urllib.request.Request(url, method="GET", headers={"user-agent": "teammate-link"}), timeout=DOWNLOAD_SECONDS) as response:
         if response.status != 200:
             raise OSError("not available")
         data = response.read(limit + 1)

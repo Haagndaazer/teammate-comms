@@ -188,7 +188,9 @@ of your own so that a retry cannot send twice.
 ## If you are a subagent
 
 A subagent can use comms like any agent when its lead gives it a name. Call `register`
-with that name. Your registration is temporary: it is removed when you finish, together
+with that name and `temporary: true`. The plugin adds `temporary` if you leave it out,
+but some permission modes then refuse the call and ask you to send it again with the
+input they show: do that once. Your registration is removed when you finish, together
 with any mail you have not read. If the name is refused as belonging to a lasting agent,
 choose another. Nothing wakes a subagent, so call `inbox` at sensible points and before
 you finish. Never call `remove_agent` on your lead or on any other agent, and not on

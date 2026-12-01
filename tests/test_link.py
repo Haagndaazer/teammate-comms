@@ -406,6 +406,7 @@ def test_subagents():
 
         def opener(request, timeout=0):
             called.append((request.full_url, request.get_header("Authorization"), request.get_method()))
+            check(request.get_header("User-agent") == "teammate-link", "the leave call names itself, since the service's front door refuses Python's default client name")
             return Reply()
 
         check(hooks.forget_subagents({"session_id": "s1"}, env, only="a1b2", opener=opener) == 1 and called == [("http://127.0.0.1:9/link/leave", "Bearer " + other, "POST")],

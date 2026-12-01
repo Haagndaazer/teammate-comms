@@ -310,7 +310,7 @@ def leave(url, ticket, opener=None):
     if not (parsed.scheme == "https" or local) or not parsed.hostname or parsed.username or parsed.password:
         return False
     request = urllib.request.Request(url.rstrip("/") + "/link/leave", data=b"{}", method="POST",
-                                     headers={"authorization": f"Bearer {ticket}", "content-type": "application/json"})
+                                     headers={"authorization": f"Bearer {ticket}", "content-type": "application/json", "user-agent": "teammate-link"})
     try:
         with (opener or urllib.request.build_opener(NoRedirect).open)(request, timeout=LEAVE_SECONDS) as response:
             return response.status == 200
