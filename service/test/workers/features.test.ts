@@ -687,3 +687,26 @@ describe("temporary agents", () => {
     expect(await account.roster(lead)).toMatchObject({ agents: [{ name: "lead" }] });
   });
 });
+
+describe("send says who is offline", () => {
+  it("names a recipient with no listener, no recent call and no wake address, and nobody else", async () => {
+    const account = fresh();
+    const ada = await join(account, "Ada");
+    await join(account, "Bob");
+    await join(account, "Cy");
+    await account.group(ada, { action: "create", name: "team" });
+    await account.group(ada, { action: "add", name: "team", members: ["Bob", "Cy"] });
+    expect(await account.send(ada, { to: "Bob", message: "hi" })).not.toHaveProperty("offline");
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE agents SET seen = ? WHERE name = 'Bob'", Date.now() - 600_000);
+    });
+    expect(await account.send(ada, { to: "Bob", message: "hi" })).toMatchObject({ sent: true, offline: ["Bob"] });
+    expect(await account.send(ada, { to: "#team", message: "hi" })).toMatchObject({ delivered: ["Bob", "Cy"], offline: ["Bob"] });
+    await runInDurableObject(account, async (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO wakes(agent, born, address, host, secret, token, verified) VALUES('Bob', 1, 'https://x.example/w', 'x.example', 's', 't', 1)",
+      );
+    });
+    expect(await account.send(ada, { to: "Bob", message: "hi" })).not.toHaveProperty("offline");
+  });
+});

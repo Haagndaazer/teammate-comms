@@ -14,6 +14,7 @@ export const LINK = {
   socketsPerAgent: 3,
   sweepEveryMs: 86_400_000,
   retryMs: 60_000,
+  onlineMs: 180_000,
   agentHeader: "x-link-agent",
   instanceHeader: "x-link-instance",
 } as const;
@@ -97,6 +98,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
   // True once this registration's session has connected for waking; a listener is not held open during a turn.
+  // Whether mail would reach this agent soon: a listener is connected, it was active moments ago, or it has a working wake address.
+  private reachable(agent: string): boolean {
+    return this.socketsOf(agent).length > 0 || this.store.activeSince(agent, LINK.onlineMs) || this.store.wakeReady(agent);
+  }
+
   private linked(agent: string): boolean {
     return this.store.hasLinked(agent);
   }
@@ -445,8 +451,9 @@ export class Account extends DurableObject<Record<string, unknown>> {
     if (refused(who)) return who;
     const sent = this.store.send(who.agent, input?.to, input?.message, input?.priority, crypto.randomUUID(), input?.reply_to);
     if (refused(sent)) return sent;
+    const offline = sent.delivered.filter((name) => !this.reachable(name));
     for (const name of sent.delivered) this.tell(name);
-    return { sent: true, ...sent };
+    return { sent: true, ...sent, ...(offline.length ? { offline } : {}) };
   }
 
   async thread(caller: Caller, input: { message?: unknown; next?: unknown; limit?: unknown }) {
@@ -549,6 +556,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ at, agent, instance } satisfies Bound);
     this.store.markLinked(agent, instance);
+    this.store.touch(agent, instance);
     pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent), user: this.short() }));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -558,6 +566,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
   async webSocketClose(socket: WebSocket, code: number): Promise<void> {
+    const bound = socket.deserializeAttachment() as Bound | null;
+    if (bound) this.store.touch(bound.agent, bound.instance);
     try {
       socket.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
     } catch {

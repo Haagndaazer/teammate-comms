@@ -415,6 +415,19 @@ export class AccountStore {
     this.sql.exec("UPDATE agents SET linked = 1 WHERE name = ? AND instance = ?", name, instance);
   }
 
+  // A session's listener connecting or closing counts as a sign of life, like a call.
+  touch(name: string, instance: string): void {
+    this.sql.exec("UPDATE agents SET seen = ? WHERE name = ? AND instance = ?", this.now(), name, instance);
+  }
+
+  activeSince(name: string, ms: number): boolean {
+    return Number(this.rows("SELECT seen FROM agents WHERE name = ?", name)[0]?.seen ?? 0) >= this.now() - ms;
+  }
+
+  wakeReady(name: string): boolean {
+    return this.rows("SELECT agent FROM wakes WHERE agent = ? AND verified = 1 AND off = 0", name).length > 0;
+  }
+
   hasLinked(name: string): boolean {
     return Number(this.rows("SELECT linked FROM agents WHERE name = ?", name)[0]?.linked ?? 0) === 1;
   }

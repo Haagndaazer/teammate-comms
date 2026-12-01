@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lean, leanSend } from "../src/lean";
+import { lean } from "../src/lean";
 
 const NOW = 1_800_000_000_000;
 
@@ -41,14 +41,5 @@ describe("trimming a tool reply", () => {
     const leaving = { state: "leaving", leave_at: NOW + 60_000, minutes_until: 1, reason: null, behaviour: "wait", set_by: "Ada", now: NOW };
     expect(lean({ user: leaving })).toEqual({ user: { state: "leaving", leave_at: NOW + 60_000, minutes_until: 1, behaviour: "wait", set_by: "Ada" } });
     expect(lean({ agent: "Ada", latest: 9, link_ticket: null, replaced: false }, { keep: ["latest"] })).toEqual({ agent: "Ada", latest: 9, link_ticket: null });
-  });
-
-  it("does not repeat where a direct message went", () => {
-    expect(leanSend({ sent: true, id: "m", to: "Bob", delivered: ["Bob"] }, { to: "Bob" })).toEqual({ sent: true, id: "m" });
-    expect(leanSend({ sent: true, id: "m", to: "Bob", thread: "t", delivered: ["Bob"] }, {})).toEqual({ sent: true, id: "m", to: "Bob", thread: "t" });
-    expect(leanSend({ sent: true, id: "m", to: "#team", delivered: ["Bob", "Cy"], skipped: ["Di"] }, { to: "#team" }))
-      .toEqual({ sent: true, id: "m", delivered: ["Bob", "Cy"], skipped: ["Di"] });
-    expect(leanSend({ sent: true, id: "m", to: "#solo", delivered: [] }, { to: "#solo" })).toEqual({ sent: true, id: "m", delivered: [] });
-    expect(leanSend({ error: "no" }, { to: "Bob" })).toEqual({ error: "no" });
   });
 });

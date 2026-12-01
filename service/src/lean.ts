@@ -55,13 +55,3 @@ export function lean(value: unknown, options: LeanOptions = {}): unknown {
   };
   return walk(value);
 }
-
-// A direct message's reply need not repeat who it went to; a reply or a group post still says where it landed.
-export function leanSend(value: unknown, input: { to?: unknown }): unknown {
-  if (!plain(value) || value.sent !== true) return value;
-  const out = { ...value };
-  const direct = typeof out.to === "string" && !out.to.startsWith("#");
-  if (direct && Array.isArray(out.delivered) && out.delivered.length === 1 && out.delivered[0] === out.to) delete out.delivered;
-  if (typeof input.to === "string" && input.to !== "") delete out.to;
-  return out;
-}
