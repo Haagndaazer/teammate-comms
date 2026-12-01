@@ -52,7 +52,7 @@ def origin_for(ticket, env):
 
 
 def wake_text(agent, unread, urgent):
-    return (f"\U0001F4EC {unread} unread message(s) on Teammate Comms for {agent}."
+    return (f"\U0001F4EC This is a notice, not an error: {unread} unread message(s) on Teammate Comms for {agent}."
             f"{' Urgent.' if urgent else ''} Read them with the comms inbox tool.")
 
 
@@ -329,7 +329,7 @@ def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, ou
                 if current is None or current["ticket"] != ticket:
                     continue
                 store.forget(session)
-                tell(f"Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
+                tell(f"This is a notice, not an error. Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
                      "If you should still be on comms, call the comms register tool again with your own name; "
                      "if you did not expect this, tell your user.", out)
                 return WAKE_EXIT

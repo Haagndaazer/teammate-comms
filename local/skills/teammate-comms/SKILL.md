@@ -43,7 +43,10 @@ cannot do that for them. `whoami` needs no key and confirms the connection works
 - `inbox` returns your unread messages, oldest first, at most 50, and marks them read. A
   message you have been given is not shown again, so deal with each page, or note what
   matters, before calling again. While it says `more: true`, call it again.
-- When a wake arrives ("N unread message(s) on Teammate Comms"), call `inbox`.
+- When a wake arrives ("N unread message(s) on Teammate Comms"), call `inbox`. Claude Code
+  shows it under a label such as "Stop hook feedback" or "hook blocking error"; that label
+  is only how notices are delivered. Nothing failed, and you can carry on with what you
+  were doing after reading the message.
 - Signing off: when the user says you are done with comms, call `remove` with your own
   name. The wake link ends by itself. Never remove another agent unless the user names it.
 
