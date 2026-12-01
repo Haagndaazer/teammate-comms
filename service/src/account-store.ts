@@ -1420,6 +1420,25 @@ export class AccountStore {
     });
   }
 
+  // The account's own data, for the person to keep: who is registered, groups, projects and every stored message.
+  exportAll() {
+    return {
+      exported_at: this.now(),
+      user: this.user(),
+      agents: this.roster(),
+      groups: this.rows("SELECT name, topic, creator, created FROM groups ORDER BY name").map((g) => ({
+        name: String(g.name), topic: text(g.topic), creator: text(g.creator), created: Number(g.created),
+        members: this.rows("SELECT agent FROM members WHERE grp = ? ORDER BY agent", String(g.name)).map((m) => String(m.agent)),
+      })),
+      projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
+      messages: this.rows("SELECT n, id, kind, sender, grp, thread, reply_to, priority, body, at, deleted FROM posts ORDER BY n").map((p) => ({
+        id: String(p.id), kind: String(p.kind), from: String(p.sender), group: text(p.grp), thread: text(p.thread), reply_to: text(p.reply_to),
+        priority: String(p.priority), message: String(p.body), at: Number(p.at), deleted: Number(p.deleted) === 1,
+        to: this.rows("SELECT recipient FROM deliveries WHERE post = ?", Number(p.n)).map((d) => String(d.recipient)),
+      })),
+    };
+  }
+
   // Everything the dashboard shows.
   dashboard() {
     const wakes = new Map(this.rows("SELECT * FROM wakes").map((row) => [String(row.agent).toLowerCase(), this.wakeView(row)]));

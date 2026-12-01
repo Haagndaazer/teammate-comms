@@ -349,6 +349,17 @@ export class Account extends DurableObject<Record<string, unknown>> {
       }
       case "sessions/revoke":
         return { valid_after: this.store.revokeSessions() };
+      case "export":
+        return { ...this.store.exportAll(), email: { username: this.mail.username(), addresses: this.mail.list() } };
+      case "account/delete": {
+        if (input.confirm !== "DELETE") return { error: 'type DELETE to confirm. This erases every agent, message, group, project, address and file of this account' };
+        for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.store.migrate();
+        this.store.revokeSessions();
+        return { deleted: true };
+      }
       default:
         return { error: "unknown action" };
     }

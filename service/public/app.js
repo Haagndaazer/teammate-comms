@@ -276,6 +276,11 @@ $("deny-all").addEventListener("click", () => act("/api/approvals/deny-all", {},
 $("revoke").addEventListener("click", async () => {
   if (await act("/api/sessions/revoke", {}, "Sign out of the dashboard on every device?")) location.href = "/";
 });
+$("delete-account").addEventListener("click", async () => {
+  const typed = window.prompt("This erases every agent, message, group, project, email address and held file of this account, and cannot be undone. Type DELETE to confirm.", "");
+  if (typed === null) return;
+  if (await act("/api/account/delete", { confirm: typed })) location.href = "/";
+});
 $("sign-out").addEventListener("click", async () => {
   try {
     await call("/auth/logout", {});

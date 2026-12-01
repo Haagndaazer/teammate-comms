@@ -115,6 +115,11 @@ const app = createApp({
   },
   web: {
     async dashboard(env, accountId, action, input) {
+      if (action === "account/delete") {
+        const done = (await accountOf(env, accountId).dashboard(action, input)) as { deleted?: boolean };
+        if (done.deleted) await directoryOf(env).release(accountId);
+        return done;
+      }
       if (action !== "email/username") return accountOf(env, accountId).dashboard(action, input);
       const claimed = await directoryOf(env).claim(accountId, input.username);
       return "error" in claimed ? claimed : accountOf(env, accountId).dashboard(action, { username: claimed.username });

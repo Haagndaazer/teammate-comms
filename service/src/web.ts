@@ -18,7 +18,7 @@ export const HTML_HEADERS: Record<string, string> = {
 const ACTIONS = new Set([
   "user", "agents/remove", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
   "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke",
-  "email/username", "email/address-create", "email/address-delete", "email/settings",
+  "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete",
 ]);
 const BODY_BYTES = 16_384;
 
@@ -152,6 +152,10 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const account = found.session.account;
   const about = { account, stage: stage.name, version: parts.version };
 
+  if (request.method === "GET" && path === "/api/export") {
+    const data = await parts.dashboard(env, account, "export", {});
+    return json({ ...about, ...(data as object) }, 200, { ...extra, "content-disposition": 'attachment; filename="teammate-comms-export.json"' });
+  }
   if (request.method === "GET" && path === "/api/state") {
     return json({ ...about, ...((await parts.dashboard(env, account, "state", {})) as object) }, 200, extra);
   }
@@ -168,6 +172,6 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const body = await readBody(request);
   if (!body) return json({ error: "send a JSON object of at most 16 KB" }, 400, extra);
   const done = (await parts.dashboard(env, account, action, body)) as { error?: string };
-  if (action === "sessions/revoke" && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
+  if ((action === "sessions/revoke" || action === "account/delete") && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
   return done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
 }
