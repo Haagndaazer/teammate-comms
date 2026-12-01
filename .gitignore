@@ -26,3 +26,6 @@ cloud-mailbox-worker/node_modules/
 service/node_modules/
 service/.wrangler/
 service/.dev.vars
+
+.mcp.json
+.claude/settings.json
