@@ -1,8 +1,10 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
-  "author": { "name": "Colton Dyck" },
+  "author": {
+    "name": "Colton Dyck"
+  },
   "license": "MIT",
   "repository": "https://github.com/Haagndaazer/teammate-comms",
   "hooks": {
@@ -10,24 +12,81 @@
       {
         "matcher": "mcp__plugin_teammate-comms-next_comms__register",
         "hooks": [
-          { "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" register", "timeout": 30, "statusMessage": "Linking this session for waking" }
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" register",
+            "timeout": 30,
+            "statusMessage": "Linking this session for waking"
+          }
         ]
       },
       {
         "matcher": "mcp__plugin_teammate-comms-next_comms__remove",
         "hooks": [
-          { "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" remove", "timeout": 15 }
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" remove",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "asyncRewake": true,
+            "timeout": 604800
+          }
         ]
       }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen", "asyncRewake": true, "timeout": 604800 }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "asyncRewake": true,
+            "timeout": 604800
+          }
+        ]
+      }
     ],
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen", "asyncRewake": true, "timeout": 604800 }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "asyncRewake": true,
+            "timeout": 604800
+          }
+        ]
+      }
     ],
     "SessionEnd": [
-      { "hooks": [{ "type": "command", "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" pause", "timeout": 15 }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" pause",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "asyncRewake": true,
+            "timeout": 604800
+          }
+        ]
+      }
     ]
   }
 }

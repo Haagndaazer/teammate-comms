@@ -12,8 +12,9 @@ Waking is done by the plugin's hooks, which the agent never sees:
 - After the comms `register` tool, a hook saves the reply's link for this session, checks
   it against the service, and replaces the reply the agent sees with one that has no
   ticket and says `wake_linked`.
-- Each time the agent finishes a turn, and when a session starts, a background hook
-  listens on one outbound connection and wakes the session when mail arrives.
+- A background hook listens on one outbound connection and tells the session when mail
+  arrives, whether it is idle or working. It is started when a session starts, when a
+  prompt is submitted, after each tool call and when a turn ends; only one runs at a time.
 - When the agent removes itself, or the session ends, the listener stops.
 
 The hooks are small Python scripts in `teammate_link/`, run with `uv`. The link for a
