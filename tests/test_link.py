@@ -460,6 +460,21 @@ def test_command():
         check(wait_for(lambda: not hooks.Store(env).paused("s1"), 15) and listener.poll() is None, "and the next listener clears the mark and keeps listening")
         listener.kill()
         listener.wait(10)
+        pointer = Path(folder) / "plugin.json"
+        check(not pointer.exists(), "no pointer is published without a plugin folder")
+        env["CLAUDE_PLUGIN_ROOT"] = str(ROOT / "local")
+        run("listen-start", event("nobody"))
+        where = json.loads(pointer.read_text(encoding="utf-8"))
+        check(where["root"] == str(ROOT / "local") and (Path(where["root"]) / "statusline" / "api.mjs").is_file(), f"a session start publishes where the status line functions live: {where}")
+        hooks.Store(env).save_status("s1", "Ada", {"unread": 2, "urgent": True, "from": ["Bob", 'x"; rm', "Cy"]})
+        script = ("import { pathToFileURL } from 'node:url'; import { join } from 'node:path';"
+                  "const api = (await import(pathToFileURL(join(process.argv[1], 'statusline', 'api.mjs')).href)).connect(process.argv[2]);"
+                  "console.log(JSON.stringify([api.version, api.text('s1'), api.status('s1'), api.text('nobody'), api.status('../s1')]));")
+        try:
+            got = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, where["root"], folder], capture_output=True, timeout=30).stdout)
+            check(got == [1, "Ada: 2 unread from Bob, Cy (urgent)", {"agent": "Ada", "unread": 2, "urgent": True, "from": ["Bob", "Cy"]}, "", None], f"a status line script can import them: {got}")
+        except FileNotFoundError:
+            print("SKIP node is not installed; the status line functions were not exercised")
         check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
         service.close()
 

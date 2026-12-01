@@ -49,12 +49,50 @@ has not joined comms.
 2. In `~/.claude/settings.json` set:
    `"statusLine": { "type": "command", "command": "python ~/.claude/statusline/teammate-comms-statusline.py", "refreshInterval": 5 }`
 
-If you already have a status line script, keep it and add the comms text to its output
-instead. Run the example with the same JSON your script receives on its input and append
-what it prints, or read the file yourself: the plugin keeps
+### Using the plugin's functions from your own status line
+
+If you already have a status line script written in JavaScript, import the plugin's
+functions instead of copying anything. The plugin keeps a pointer to its own folder in
+its data folder, refreshed at every session start, so the import keeps working across
+plugin updates and picks up new functions as they are added:
+
+```js
+import { readFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+async function teammateComms() {
+  const data = join(homedir(), ".claude", "plugins", "data");
+  for (const folder of readdirSync(data)) {
+    if (!folder.startsWith("teammate-comms")) continue;
+    let where;
+    try {
+      where = JSON.parse(readFileSync(join(data, folder, "plugin.json"), "utf8"));
+    } catch {
+      continue;
+    }
+    const api = await import(pathToFileURL(join(where.root, "statusline", "api.mjs")).href);
+    return api.connect(join(data, folder));
+  }
+  return null;
+}
+
+const comms = await teammateComms();
+const line = comms?.text(input.session_id) ?? "";
+```
+
+`input.session_id` is the `session_id` field of the JSON Claude Code passes to a status
+line script. Functions, version 1:
+
+- `text(sessionId)`: one plain line, such as `Sylvie: 2 unread from Ada, Bob`, or an
+  empty string for a session that has not joined.
+- `status(sessionId)`: `{ agent, unread, urgent, from }` to format yourself, or `null`.
+- `version`: the number of this set of functions.
+
+Scripts in other languages can read the same data directly: the plugin keeps
 `~/.claude/plugins/data/teammate-comms*/sessions/<session id>.status`, a JSON object with
-`agent`, `unread`, `urgent` and `from` (up to three sender names). The session id is the
-`session_id` field of the status line input.
+`agent`, `unread`, `urgent` and `from` (up to three sender names).
 
 ## Limits of this build
 

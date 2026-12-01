@@ -444,10 +444,32 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
         lock.close()
 
 
+def publish(env):
+    """Keeps a pointer to this plugin's folder in its data folder, so a status line script can import statusline/api.mjs."""
+    data, root = env.get("CLAUDE_PLUGIN_DATA"), env.get("CLAUDE_PLUGIN_ROOT")
+    if not data or not root:
+        return
+    from . import __version__
+    wanted = {"root": str(Path(root)), "version": __version__}
+    path = Path(data) / "plugin.json"
+    try:
+        if json.loads(path.read_text(encoding="utf-8")) == wanted:
+            return
+    except (OSError, ValueError):
+        pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(wanted), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main(argv=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     mode = argv[0] if argv else ""
+    if mode in ("register", "listen-start"):
+        publish(env)
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
     except ValueError:
