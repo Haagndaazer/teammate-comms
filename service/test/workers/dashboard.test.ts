@@ -406,13 +406,13 @@ describe("a hosted agent whose receiver takes its own key", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(seen[0]!.headers["x-teammate-comms-signature"]).toBeUndefined();
-    expect(seen[0]!.body).toMatchObject({ type: "wake", agent: "rak", urgent: true, note: expect.stringContaining("inbox") });
+    expect(seen[0]!.body).toEqual({ unread: 3, from: ["ada", "comms-approvals"], urgent: true });
     expect(seen[0]!.raw).not.toContain("secret text");
 
     expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: "bad key" })).toHaveProperty("error");
     expect(await dash(account, "wake/set", { agent: "rak", address: ADDRESS, key: KEY })).toEqual({ agent: "rak", address: ADDRESS, verified: true });
     expect(await dash(account, "wake/test", { agent: "rak" })).toEqual({ agent: "rak", verified: true });
-    expect(seen.at(-1)!.body).toMatchObject({ type: "wake", id: "test", unread: 0, note: expect.stringContaining("test") });
+    expect(seen.at(-1)!.body).toEqual({ unread: 0, from: [] });
     await runInDurableObject(account, async (_instance, state) => {
       expect(JSON.stringify(state.storage.sql.exec("SELECT payload FROM approvals").toArray())).not.toContain(KEY);
     });
@@ -430,7 +430,8 @@ describe("a hosted agent whose receiver takes its own key", () => {
       .toEqual({ decided: "approved", agent: "quill", verified: true });
     await account.send(ada, { to: "quill", message: "hello" });
     await runDurableObjectAlarm(account);
-    expect(seen.at(-1)).toMatchObject({ url: "https://app.example.com/hook", headers: { authorization: `Bearer ${KEY}` }, body: { agent: "quill" } });
+    expect(seen.at(-1)).toMatchObject({ url: "https://app.example.com/hook", headers: { authorization: `Bearer ${KEY}` }, body: { from: ["ada", "comms-approvals"] } });
+    expect(Object.keys(seen.at(-1)!.body).sort()).toEqual(["from", "unread"]);
     expect(await account.inbox(quill, {})).toMatchObject({ wake_linked: true });
     expect(await account.roster(ada)).toMatchObject({ wake_linked: false });
   });
