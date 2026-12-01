@@ -2,6 +2,8 @@ import { randomToken, sha256Base64Url, sign, verify } from "./signed";
 
 export const SESSION_COOKIE = "__Host-tc_session";
 export const STATE_COOKIE = "__Host-tc_state";
+export const DEVICE_COOKIE = "__Host-tc_device";
+export const DEVICE_SECONDS = 400 * 86_400;
 export const SESSION_SECONDS = 86_400;
 export const REISSUE_AFTER_SECONDS = 3_600;
 export const SIGN_IN_SECONDS = 7 * 86_400;

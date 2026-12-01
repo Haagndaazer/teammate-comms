@@ -1,7 +1,7 @@
 import { uuidv5 } from "./auth";
 import {
   clearCookie, mintSession, mintState, pkce, readCookie, readSession, readState, safeNext, setCookie, shouldReissue,
-  SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
+  DEVICE_COOKIE, DEVICE_SECONDS, SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
 } from "./session";
 import { sameText, usable } from "./signed";
 import { describeRequest, newSignInId, type Seen } from "./signin";
@@ -26,7 +26,8 @@ const BODY_BYTES = 16_384;
 export interface WebParts {
   dashboard(env: StageEnv, accountId: string, action: string, input: Record<string, unknown>): Promise<unknown>;
   validAfter(env: StageEnv, accountId: string, signIn: string | null): Promise<number>;
-  signedIn?(env: StageEnv, accountId: string, about: Seen & { id: string; subject: string }): Promise<unknown>;
+  // Notes a dashboard sign-in. revoked: the person removed this browser, so it must be noted afresh.
+  signedIn?(env: StageEnv, accountId: string, about: Seen & { id: string; subject: string }): Promise<{ revoked: boolean }>;
   asset(env: StageEnv, request: Request, path: string): Promise<Response>;
   fetcher?: Fetcher;
   version: string;
@@ -126,11 +127,18 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     const user = await exchange({ clientId: env.WORKOS_CLIENT_ID!, apiKey: env.WORKOS_API_KEY!, code, verifier: saved.verifier }, parts.fetcher);
     if (!user) return failed;
     const account = await uuidv5(`${stage.issuer}|${user}`);
-    const signIn = newSignInId();
+    const known = readCookie(request.headers.get("cookie"), DEVICE_COOKIE);
+    const note = (id: string) => parts.signedIn?.(env, account, { id, subject: user, ...describeRequest(request) }).catch(() => undefined);
+    let signIn = known && /^[0-9a-f]{32}$/.test(known) ? known : newSignInId();
+    if ((await note(signIn))?.revoked) {
+      signIn = newSignInId();
+      await note(signIn);
+    }
     const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now, signIn);
     if (!session) return failed;
-    await parts.signedIn?.(env, account, { id: signIn, subject: user, ...describeRequest(request) }).catch(() => undefined);
-    return redirect(saved.next, [clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS)]);
+    return redirect(saved.next, [
+      clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS), setCookie(DEVICE_COOKIE, signIn, DEVICE_SECONDS),
+    ]);
   }
 
   if (path === "/auth/logout") {

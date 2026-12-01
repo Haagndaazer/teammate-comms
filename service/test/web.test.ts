@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { uuidv5 } from "../src/auth";
-import { mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
+import { DEVICE_COOKIE, mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
 import type { StageEnv } from "../src/stage";
 import type { Fetcher } from "../src/workos";
 
@@ -31,7 +31,10 @@ function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: st
         return { ok: true };
       },
       validAfter: async (_env, _account, signIn) => (signIn && overrides.revoked?.includes(signIn) ? Number.MAX_SAFE_INTEGER : overrides.validAfter ?? 0),
-      signedIn: async (_env, account, about) => { seen.push({ account, ...about }); },
+      signedIn: async (_env, account, about) => {
+        seen.push({ account, ...about });
+        return { revoked: overrides.revoked?.includes(about.id) === true };
+      },
       asset: async (_env, _request, path) => new Response(`asset ${path}`, { headers: { "content-type": "text/html" } }),
       fetcher: overrides.fetcher ?? (async () => new Response(JSON.stringify({ user: { id: "user_01ABC" }, access_token: token("user_01ABC") }))),
     },
@@ -96,8 +99,24 @@ describe("signing in to the dashboard", () => {
     expect(other.headers.get("set-cookie")).toBeNull();
     const own = await call("/api/signins/revoke", write(cookie, { id }));
     expect(own.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=;`);
-    const { call: later } = build({ revoked: [id] });
+    const { call: later, seen: after } = build({ revoked: [id] });
     expect((await later("/api/state", { headers: { cookie } })).status).toBe(401);
+
+    expect(valueOf(done, DEVICE_COOKIE)).toBe(id);
+    const again = async (with_: ReturnType<typeof build>, device: string) => {
+      const start = await with_.call("/auth/login");
+      const key = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      return with_.call(`/auth/callback?code=abc123&state=${key}`, { headers: { cookie: `${STATE_COOKIE}=${valueOf(start, STATE_COOKIE)}; ${DEVICE_COOKIE}=${device}` } });
+    };
+    const same = build();
+    expect(valueOf(await again(same, id), DEVICE_COOKIE)).toBe(id);
+    expect(same.seen.map((s) => s.id)).toEqual([id]);
+    const removed = { call: later, calls: [], seen: after };
+    const fresh = valueOf(await again(removed, id), DEVICE_COOKIE);
+    expect(fresh).toMatch(/^[0-9a-f]{32}$/);
+    expect(fresh).not.toBe(id);
+    expect(after.map((s) => s.id)).toEqual([id, fresh]);
+    expect(valueOf(await again(build(), "not-an-id"), DEVICE_COOKIE)).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("refuses a wrong state, a missing cookie, an error reply and a failed exchange, without a session", async () => {

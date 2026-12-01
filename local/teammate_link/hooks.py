@@ -45,6 +45,7 @@ ENDINGS = {
     "replaced": "this agent name was registered again in another session",
     "displaced": "more than three sessions were linked as this agent and this was the oldest",
     "refused": "this agent was removed",
+    "moved": "your user approved a session from another sign-in taking this agent name. If that session is this one, register again",
 }
 
 

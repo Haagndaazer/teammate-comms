@@ -420,7 +420,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
           },
         );
         if (refused(done)) return done;
-        if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "replaced" }, 1000);
+        if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "moved" }, 1000);
         for (const name of done.told) this.tell(name);
         if (!done.wake) return { decided: done.decided };
         return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified: false };
