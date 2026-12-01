@@ -69,9 +69,12 @@ describe("wrangler configs", () => {
     expect(configs.production.vars.LINK).toBe("off");
   });
 
-  it("names production nowhere in the staging config", () => {
+  // Until launch the zone's one catch-all feeds staging, so staging mail uses the apex domain.
+  it("names production nowhere in the staging config, apart from the mail domain", () => {
     const text = readFileSync(resolve(root, STAGE_RULES.staging.config), "utf8");
     expect(text).not.toContain('"teammate-comms"');
-    expect(text.replaceAll("staging.teammatecomms.app", "")).not.toContain("teammatecomms.app");
+    const mail = '"MAIL_DOMAIN": "teammatecomms.app"';
+    expect(text.split(mail)).toHaveLength(2);
+    expect(text.replaceAll("staging.teammatecomms.app", "").replace(mail, "")).not.toContain("teammatecomms.app");
   });
 });
