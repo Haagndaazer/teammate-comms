@@ -114,7 +114,9 @@ const app = createApp({
     };
     const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account };
     const loader = (env as Env).LOADER;
-    const scripts = (env.MCP_MODE === "code" || env.MCP_MODE === "both") && loader;
+    const wanted = env.MCP_MODE === "code" || env.MCP_MODE === "both";
+    if (wanted && !loader) console.warn("MCP_MODE asks for the code tool but this Worker has no LOADER binding; serving the plain tools");
+    const scripts = wanted && loader;
     const build = () => (scripts
       ? buildCodeServer(context, codeParts(loader, (caller) => stub.codeAllowed(caller)), env.MCP_MODE === "both")
       : buildServer(context));

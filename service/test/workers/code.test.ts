@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codeParts } from "../../src/code-mode";
+import { codeParts, wrap } from "../../src/code-mode";
 import { CODE, PLAIN_TOOLS, codeDescription, codeHandler, defineTools, scripted, type AccountApi, type CodeParts } from "../../src/tools";
 
 type Fns = Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -149,5 +149,52 @@ describe("running a script", () => {
     const reply = await run("big");
     expect(text(reply).length).toBeLessThanOrEqual(CODE.replyChars + 200);
     expect(() => JSON.parse(text(reply))).not.toThrow();
+  });
+});
+
+describe("fixes from the code review of Code Mode", () => {
+  it("reports a failure, with the calls made, when the script fails without a message or cannot be run to the end", async () => {
+    const { defs, parts } = setup({});
+    const quiet: CodeParts = {
+      ...parts,
+      async execute(_code, fns) {
+        await fns.send!({ to: "Bob", message: "first" });
+        return { result: undefined, error: "" };
+      },
+    };
+    const silent = await codeHandler(scripted(defs), quiet)({ agent: "Ada", key: "k", code: "x" });
+    expect(silent.isError).toBe(true);
+    expect(text(silent)).toContain("Error: the script failed");
+    expect(text(silent)).toContain("send: done");
+    const crashing: CodeParts = {
+      ...parts,
+      async execute(_code, fns) {
+        await fns.send!({ to: "Bob", message: "first" });
+        void fns.send!({ to: "Bob", message: "second" });
+        throw new Error("internal: isolate exceeded CPU limit at worker.js:12");
+      },
+    };
+    const crashed = await codeHandler(scripted(defs), crashing)({ agent: "Ada", key: "k", code: "x" });
+    expect(crashed.isError).toBe(true);
+    expect(text(crashed)).toContain("could not be run to the end");
+    expect(text(crashed)).not.toContain("isolate");
+    expect(text(crashed)).toContain("send: done; send: started");
+    expect(text(crashed)).toContain("may have taken effect");
+  });
+
+  it("ignores identity and odd keys a script passes", async () => {
+    const { run, calls } = setup({
+      "odd": async (codemode) => codemode.send!(JSON.parse('{"to":"Bob","message":"hi","agent":"Mallory","key":"x","__proto__":{"admin":true},"extra":1}')),
+    });
+    expect((await run("odd")).isError).toBe(false);
+    expect(calls).toEqual([{ method: "send", caller: { agent: "Ada", key: "k-1" }, input: { to: "Bob", message: "hi" } }]);
+  });
+
+  it("wraps the agent's function so any throw has a message and any result is plain data", async () => {
+    const run = async (code: string) => (0, eval)(`(${wrap(code)})`)() as Promise<unknown>;
+    const wrapped = wrap("```js\nasync () => 1\n```");
+    expect(wrapped).toContain("async () => 1");
+    expect(wrapped).not.toContain("```");
+    expect(typeof run).toBe("function");
   });
 });

@@ -53,6 +53,16 @@ describe("wrangler configs", () => {
     expect(JSON.stringify(staging.durable_objects)).not.toContain("script_name");
   });
 
+  it("offers the code tool on staging beside the plain tools, and only plain tools in production", () => {
+    expect(configs.staging.vars.MCP_MODE).toBe("both");
+    expect(configs.production.vars.MCP_MODE).toBe("plain");
+    for (const stage of STAGES) expect(configs[stage].worker_loaders).toEqual([{ binding: "LOADER" }]);
+  });
+
+  it("keeps one-time file addresses out of the request logs", () => {
+    for (const stage of STAGES) expect(configs[stage].observability.logs.invocation_logs).toBe(false);
+  });
+
   it("serves the link socket on staging only until PC linking exists", () => {
     expect(configs.staging.vars.LINK).toBe("on");
     expect(configs.production.vars.LINK).toBe("off");

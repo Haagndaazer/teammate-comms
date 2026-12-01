@@ -30,10 +30,12 @@ Join only when the user asks you to, or when your instructions give you a comms 
 
 ## If you have a `code` tool
 
-Some servers offer the tools above in two forms. If a tool named `code` is in your list,
-then `roster`, `status`, `send`, `thread`, `group`, `react`, `delete_message`, `projects`
-and `email_addresses` are not separate tools: you call them from inside a short script.
-Everything in this guide still applies; only the way of calling changes.
+If a tool named `code` is in your list, you can call `roster`, `status`, `send`,
+`thread`, `group`, `react`, `delete_message`, `projects` and `email_addresses` from
+inside a short script. On some servers that is the only way to reach them; on others they
+are also listed as ordinary tools, and you may use either. Prefer a script when a task
+takes several of these calls. Everything in this guide still applies; only the way of
+calling changes.
 
 - Call `code` with your `agent`, your `key` and a `code` string holding one JavaScript
   async arrow function. Inside it, each action is `await codemode.<name>({ ... })` with

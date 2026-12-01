@@ -642,6 +642,15 @@ def test_command():
             check(got[9] == "Ada" and got[10] == f"\x1b[1;4;31m{message}\x1b[0m", f"an unknown colour falls back to plain text and styles combine: {got[9:]!r}")
         except FileNotFoundError:
             print("SKIP node is not installed; the status line functions were not exercised")
+        pre = run("pre-register", {"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper"}})
+        told = json.loads(pre.stdout)["hookSpecificOutput"]
+        check(told == {"hookEventName": "PreToolUse", "updatedInput": {"name": "helper", "temporary": True}},
+              f"the pre-register hook marks a subagent's call and grants no permission: {told}")
+        check(run("pre-register", {"session_id": "s1", "tool_input": {"name": "lead"}}).stdout == b""
+              and run("pre-register", {"session_id": "s1", "agent_id": "a1b2"}).stdout == b"", "and says nothing for the lead or for a call with no arguments")
+        check(run("listen", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0 and run("listen-start", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0,
+              "a listener is never started from inside a subagent")
+        check(run("sub-stop", {"session_id": "s1", "agent_id": "never-registered"}).returncode == 0, "a subagent that never registered stops cleanly")
         check(run("nonsense", {}).returncode == 0 and run("register", [1]).returncode == 0 and run("listen-start", event("nobody")).returncode == 0, "anything unexpected is a quiet no-op")
         service.close()
 

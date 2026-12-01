@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app";
+import type { StageEnv } from "../src/stage";
+import { mintTicket, type TicketClaims } from "../src/ticket";
+
+const ORIGIN = "https://staging.teammatecomms.app";
+const KEY = "k".repeat(48);
+const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", LINK: "on", LINK_KEY: KEY };
+const claims: TicketClaims = { stage: "staging", account: "acct-1", agent: "helper", instance: "inst-1" };
+
+function build() {
+  const left: TicketClaims[] = [];
+  const app = createApp({
+    keysFor: () => { throw new Error("not used"); },
+    serveMcp: async () => new Response("mcp"),
+    serveLink: async () => new Response("link"),
+    leave: async (_env, who) => { left.push(who); },
+  });
+  const call = (init: RequestInit, with_: StageEnv = env) => app(new Request(`${ORIGIN}/link/leave`, init), with_, {} as ExecutionContext);
+  return { call, left };
+}
+
+describe("a temporary agent's plugin saying it has stopped", () => {
+  it("is passed on for a valid link ticket", async () => {
+    const { call, left } = build();
+    const ticket = (await mintTicket(KEY, claims, Date.now() / 1000))!;
+    const done = await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } });
+    expect(done.status).toBe(200);
+    expect(await done.json()).toEqual({ ok: true });
+    expect(left).toEqual([claims]);
+  });
+
+  it("answers the same way for a bad, missing or other stage's ticket, without acting", async () => {
+    const { call, left } = build();
+    const other = (await mintTicket(KEY, { ...claims, stage: "production" }, Date.now() / 1000))!;
+    const old = (await mintTicket(KEY, claims, Date.now() / 1000 - 8 * 86_400))!;
+    const attempts: Record<string, string>[] = [{}, { authorization: "Bearer nonsense" }, { authorization: `Bearer ${other}` }, { authorization: `Bearer ${old}` }];
+    for (const headers of attempts) {
+      const done = await call({ method: "POST", headers });
+      expect(done.status).toBe(200);
+      expect(await done.json()).toEqual({ ok: true });
+    }
+    expect(left).toEqual([]);
+  });
+
+  it("is refused from a web page, by another method, and when linking is off", async () => {
+    const { call, left } = build();
+    const ticket = (await mintTicket(KEY, claims, Date.now() / 1000))!;
+    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}`, origin: "https://evil.example" } })).status).toBe(403);
+    expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } })).status).toBe(405);
+    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" })).status).toBe(404);
+    expect(left).toEqual([]);
+  });
+});
