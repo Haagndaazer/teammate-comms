@@ -62,6 +62,7 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE rates(agent TEXT NOT NULL COLLATE NOCASE, minute INTEGER NOT NULL, count INTEGER NOT NULL,
       PRIMARY KEY(agent, minute))`,
   ],
+  [`ALTER TABLE agents ADD COLUMN linked INTEGER NOT NULL DEFAULT 0`],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -158,7 +159,7 @@ export class AccountStore {
       const existing = this.rows("SELECT name FROM agents WHERE name = ?", name)[0];
       if (existing) {
         this.sql.exec(
-          `UPDATE agents SET key_hash = ?, instance = ?, kind = COALESCE(?, kind),
+          `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, kind = COALESCE(?, kind),
             project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ? WHERE name = ?`,
           keyHash, instance, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, name,
         );
@@ -207,6 +208,14 @@ export class AccountStore {
   instanceOf(name: string): string | null {
     const row = this.rows("SELECT instance FROM agents WHERE name = ?", name)[0];
     return row ? String(row.instance) : null;
+  }
+
+  markLinked(name: string, instance: string): void {
+    this.sql.exec("UPDATE agents SET linked = 1 WHERE name = ? AND instance = ?", name, instance);
+  }
+
+  hasLinked(name: string): boolean {
+    return Number(this.rows("SELECT linked FROM agents WHERE name = ?", name)[0]?.linked ?? 0) === 1;
   }
 
   roster(): { name: string; kind: string; project: string | null; status: string | null; last_seen: number }[] {

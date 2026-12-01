@@ -226,8 +226,8 @@ describe("messages", () => {
     const account = fresh();
     const store = await storeOf(account, { now: 0 });
     await runInDurableObject(account, async () => {
-      expect(store.version()).toBe(1);
-      expect(store.migrate()).toBe(1);
+      expect(store.version()).toBe(2);
+      expect(store.migrate()).toBe(2);
     });
   });
 });
@@ -269,6 +269,17 @@ describe("link socket", () => {
     });
     return { socket, next, json: async () => JSON.parse(await next()), isClosed: () => closed };
   }
+
+  it("stays wake-linked after its listener disconnects, until the name is registered again", async () => {
+    const account = fresh();
+    const bob = await join(account, "bob");
+    const link = await open(account, "bob");
+    await link.json();
+    link.socket.close(1000, "turn started");
+    expect(await account.roster(bob)).toMatchObject({ wake_linked: true });
+    const again = await join(account, "bob");
+    expect(await account.roster(again)).toMatchObject({ wake_linked: false });
+  });
 
   it("arrives bound, reports unread mail at once, and never carries message text or sender", async () => {
     const account = fresh();

@@ -1,5 +1,6 @@
 """Plugin hooks for Teammate Comms: link after register, wake on mail. No server runs locally."""
 import base64
+import io
 import json
 import os
 import random
@@ -251,7 +252,7 @@ def due(data, state, now):
 
 def listen(event, env, connect=ws.connect, sleep=time.sleep, clock=time.time, out=None):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
-    out = sys.stderr if out is None else out
+    out = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", write_through=True) if out is None else out
     store = Store(env)
     session = event.get("session_id")
     lock_path = store.path(session, ".lock")

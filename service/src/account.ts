@@ -74,9 +74,9 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.open().filter(({ bound }) => bound.agent.toLowerCase() === wanted);
   }
 
+  // True once this registration's session has connected for waking; a listener is not held open during a turn.
   private linked(agent: string): boolean {
-    const instance = this.store.instanceOf(agent);
-    return this.socketsOf(agent).some(({ bound }) => bound.instance === instance);
+    return this.store.hasLinked(agent);
   }
 
   // Tells every live socket of the agent how much unread mail it has.
@@ -163,6 +163,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ at, agent, instance } satisfies Bound);
+    this.store.markLinked(agent, instance);
     pair[1].send(JSON.stringify({ t: "state", agent, ...this.store.unread(agent) }));
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
