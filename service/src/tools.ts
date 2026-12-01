@@ -282,7 +282,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "email_addresses",
     {
-      description: "Lists your own email addresses: who may write to each (senders), whom you may write to (can_send_to), sends left today, how much mail is waiting, and counters. Your user creates addresses and changes these lists on the dashboard; you can ask with request_approval. Mail to an address arrives in your inbox as an item of kind email from comms-email.",
+      description: "Lists your own email addresses: who may write to each (senders), whom you may write to (can_send_to; the addresses of this account's other agents are always allowed both ways and are not listed), sends left today, how much mail is waiting, and counters. Your user creates addresses and changes these lists on the dashboard; you can ask with request_approval. Mail to an address arrives in your inbox as an item of kind email from comms-email.",
       inputSchema: z.object(me),
     },
     async ({ agent, key }) => reply(await account.emailAddresses({ agent, key })),

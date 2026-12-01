@@ -52,7 +52,7 @@ function describeEmail(kind: string, p: Record<string, unknown>, requestedBy: st
     return {
       sentence: `Create the email address ${s("address")} for the agent ${s("agent")}`,
       details: [asked, { label: "Agent", value: s("agent") }, { label: "Address", value: s("address"), strong: true }],
-      consequence: "If you approve, this address will accept mail for that agent. At first nobody is on its sender list, so mail from anyone who proves who they are arrives marked as unapproved and does not wake the agent, and it cannot send.",
+      consequence: "If you approve, this address will accept mail for that agent. Your other agents can write to it, and it to them, straight away. At first nobody else is on its sender list, so mail from an outside sender who proves who they are arrives marked as unapproved and does not wake the agent, and it cannot write to anyone outside this account.",
     };
   }
   if (kind === "email_fetch") {

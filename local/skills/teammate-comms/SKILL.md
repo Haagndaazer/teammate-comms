@@ -170,7 +170,8 @@ this service should call to wake a hosted agent when it gets mail.
 Your user may give you an email address. `email_addresses` shows yours, who may write to
 it, and whom you may write to. You cannot create or change any of that yourself; ask with
 `request_approval` (`email_address`, `email_senders`, `email_send_to`,
-`email_attachments_from`) when your user's task needs it.
+`email_attachments_from`) when your user's task needs it. Agents of the same account can
+always email each other's addresses; those need no approval and count as approved senders.
 
 Receiving. Mail arrives in your inbox as an item of kind `email` from `comms-email`.
 

@@ -262,7 +262,11 @@ describe("attachments", () => {
 describe("sending", () => {
   it("sends between two agents of the account through the inbound rules, once per request id", async () => {
     const { account, keys, addresses } = await setup(["ada", "bob"]);
-    expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Hi", body: "Hello Bob" })).toMatchObject({ error: expect.stringContaining("from must be one of your own addresses") });
+    expect(await account.emailSend(keys.bob!, { from: addresses.bob, to: addresses.ada, subject: "First", body: "No setup needed" })).toMatchObject({ sent: true, delivered_to: "an agent of this account" });
+    const first = await inbox(account, keys.ada!);
+    expect(first).toHaveLength(1);
+    expect(first[0]!.message).toContain(`From: ${addresses.bob} (on your sender list)`);
+    expect(await account.emailSend(keys.bob!, { from: addresses.bob, to: "stranger@example.com", subject: "Hi", body: "x" })).toMatchObject({ error: expect.stringContaining("own agents") });
     await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: [addresses.bob] } });
     await dash(account, "email/settings", { address: addresses.bob, settings: { agents_from: [addresses.ada] } });
     expect(await account.emailSend(keys.bob!, { from: addresses.ada, to: addresses.bob, subject: "Hi", body: "x" })).toHaveProperty("error");

@@ -605,9 +605,9 @@ export class EmailStore {
     const key = typeof from === "string" ? from.trim().toLowerCase() : "";
     const owner = key ? this.owner(key) : null;
     const entry = this.entries()[key];
-    const own = this.list(agent).filter((a) => a.can_send_to.length).map((a) => a.address);
-    if (!who || !owner || !entry || owner.name.toLowerCase() !== who.name.toLowerCase() || !entry.sendTo.length) {
-      return { error: `from must be one of your own addresses that may send: ${own.length ? own.join(", ") : "you have none yet; your user sets that on the dashboard, or you can ask with request_approval"}` };
+    const own = this.list(agent).map((a) => a.address);
+    if (!who || !owner || !entry || owner.name.toLowerCase() !== who.name.toLowerCase()) {
+      return { error: `from must be one of your own addresses: ${own.length ? own.join(", ") : "you have none yet; your user creates one on the dashboard, or you can ask with request_approval"}` };
     }
     return { address: key, entry };
   }
@@ -712,8 +712,10 @@ export class EmailStore {
       const base = `${to.local.split("+")[0]}@${to.domain}`;
       const entries = this.entries();
       const internal = Object.hasOwn(entries, base);
-      const allowed = internal ? sender.entry.sendTo.includes(base) : sender.entry.sendTo.includes(to.address);
-      if (!allowed) return { error: `${sender.address} may only write to: ${sender.entry.sendTo.join(", ")}. Nothing was sent` };
+      if (!internal && !sender.entry.sendTo.includes(to.address)) {
+        const others = sender.entry.sendTo.length ? `${sender.entry.sendTo.join(", ")}, and` : "";
+        return { error: `${sender.address} may only write to: ${others} the addresses of this account's own agents. Ask your user for more with request_approval and kind email_send_to. Nothing was sent` };
+      }
       const subject = cleanLine(input.subject, EMAIL.subjectChars) as string;
       if (!subject) return { error: "subject is required" };
       if (typeof input.body !== "string" || !input.body.trim() || input.body.length > SEND.bodyChars) {
@@ -748,15 +750,15 @@ export class EmailStore {
       const total = uploads.reduce((n, u) => n + Number(u!.size), 0);
       const target = internal ? this.resolve(to.address) : null;
       if (internal && !target) return { error: `${base} cannot take mail right now. Nothing was sent` };
-      const listedThere = internal && target!.entry.agentsFrom.includes(sender.address);
-      const cap = internal ? (listedThere ? (attachmentLimit(target!.entry, sender.address) as number) : 10) * MIB : SEND.outsideBytes;
+      const trustedThere = internal && target!.entry.agentsFrom.includes(sender.address);
+      const cap = internal ? (trustedThere ? (attachmentLimit(target!.entry, sender.address) as number) : 10) * MIB : SEND.outsideBytes;
       if (total > cap) return { error: `those attachments are larger than this recipient may be sent (${Math.floor(cap / MIB)} MB). Nothing was sent` };
       if (!internal && !canSendOutside) return { error: "sending outside this account is not set up on this service yet. Nothing was sent" };
 
       const files = uploads.map((u) => ({ id: String(u!.id), name: String(u!.name), bytes: this.uploadBytes(String(u!.id)), sha256: String(u!.sha256) }));
       if (internal) {
         const done = this.admit(target!, {
-          from: sender.address, listed: listedThere, trusted: listedThere, internal: true, sent_by: cleanLine(agent, 80) as string,
+          from: sender.address, listed: true, trusted: trustedThere, internal: true, sent_by: cleanLine(agent, 80) as string,
           subject, text: input.body, html: "", automatic: false, id: keys.id, hash: null,
           files: files.map((f) => ({ name: f.name, type: "application/octet-stream", bytes: f.bytes, sha256: keys.hashes.get(f.id) ?? f.sha256 })),
         });

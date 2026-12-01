@@ -187,8 +187,8 @@ function renderEmail(email, agents) {
   replace($("addresses"), email.addresses.map((a) => {
     const senders = listBox("Approved senders", a.senders, "One per line: a full address, or @domain for everyone at that domain.");
     const trusted = listBox("Trusted for attachments", a.attachments_from.filter((x) => !a.agents_from.includes(x)), "Files from these senders can be saved to your computer without asking you each time.");
-    const sendTo = listBox("May write to", a.can_send_to, "Full addresses only. Empty means this address cannot send.");
-    const agentsFrom = listBox("Your other agents' addresses, treated as approved and trusted", a.agents_from, "Full addresses of this account only.");
+    const sendTo = listBox("May write to", a.can_send_to, "Full outside addresses only. Your own agents' addresses never need listing.");
+    const agentsFrom = listBox("Your other agents' addresses, trusted for attachments", a.agents_from, "Full addresses of this account only. Your agents can always email each other; this adds saving their files without asking you.");
     const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
     const counts = a.counts || {};
     const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
