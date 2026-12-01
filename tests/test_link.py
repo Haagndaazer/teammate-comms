@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "local"))
 
-from teammate_link import hooks, ws  # noqa: E402
+from teammate_link import attachments, hooks, ws  # noqa: E402
 
 failures = []
 TICKET = "tcl1.payload.signature"
@@ -285,6 +285,79 @@ def test_status_line():
         check(statusline.line({"session_id": "s1"}, home) == "", "and it clears when the agent leaves")
 
 
+def test_attachments():
+    check(attachments.safe_file_name("../../evil.exe") == "evil.exe.blocked", "a dangerous type is renamed so it cannot be opened by accident")
+    check(attachments.safe_file_name("CON.txt") == "_CON.txt" and attachments.safe_file_name("") == "file", "device names and empty names are made safe")
+    check(attachments.safe_file_name("a.pdf", ["A.PDF"]) == "a (2).pdf", "a repeated name gets a number")
+    check(attachments.safe_file_name("r\u00e9sum\u00e9 final.v2.PDF") == "r_sum_ final_v2.PDF", "odd characters and inner dots are replaced")
+    with tempfile.TemporaryDirectory() as folder:
+        origin = "https://staging.teammatecomms.app"
+        env = {"CLAUDE_PLUGIN_DATA": folder}
+        store = hooks.Store(env)
+        store.save("s1", {"ticket": TICKET, "url": origin, "agent": "Ada"})
+        good = b"%PDF-1.7 hello"
+        bad = b"MZ not what was declared"
+        email = "ab" * 16
+
+        def reply(**more):
+            base = {"email": email, "from": "pat@example.com", "approved_by": "your user", "files": [
+                {"n": 0, "name": "Quote.pdf", "size": len(good), "sha256": hashlib.sha256(good).hexdigest(), "url": origin + "/dl/acct.t1"},
+                {"n": 1, "name": "setup.exe", "size": len(good), "sha256": hashlib.sha256(good).hexdigest(), "url": origin + "/dl/acct.t2"},
+                {"n": 2, "name": "tampered.txt", "size": len(bad), "sha256": hashlib.sha256(good).hexdigest(), "url": origin + "/dl/acct.t3"},
+            ]}
+            base.update(more)
+            return base
+
+        def call(body, agent="ada", session="s1", fetcher=None):
+            fetched = []
+
+            def fake(url, limit):
+                fetched.append(url)
+                return bad if url.endswith("t3") else good
+
+            shown = hooks.after_attachments(
+                {"session_id": session, "tool_input": {"agent": agent, "action": "fetch"}, "tool_response": [{"type": "text", "text": json.dumps(body)}]},
+                env, fetcher=fetcher or fake)
+            return shown, fetched
+
+        shown, fetched = call(reply())
+        names = [f["name"] for f in shown["saved"]]
+        check(names == ["Quote.pdf", "setup.exe.blocked"] and shown["not_saved"] == ["tampered.txt"] and len(fetched) == 3,
+              f"approved files are saved, a mismatched one is not: {shown}")
+        saved = Path(shown["saved"][0]["path"])
+        check(saved.read_bytes() == good and saved.parent == Path(folder) / "attachments" / "Ada" / email, "under the plugin's own attachments folder")
+        check(not os.access(saved, os.W_OK), "saved files are read-only")
+        if os.name == "nt":
+            zone = open(str(saved) + ":Zone.Identifier", "rb").read()
+            check(b"ZoneId=3" in zone, "and marked as coming from the internet")
+        check("Do not run these files" in shown["note"] and "url" not in json.dumps(shown) and not list(saved.parent.glob("*.partial")), "the agent sees paths and the keep note, never the addresses")
+
+        for label, body, kwargs in [
+            ("another agent's name", reply(), {"agent": "Bob"}),
+            ("an unregistered session", reply(), {"session": "nobody"}),
+            ("a reply that is not marked approved", reply(approved_by="nobody"), {}),
+            ("a download address on another host", reply(files=[{"n": 0, "name": "a.pdf", "size": 3, "sha256": "ab" * 32, "url": "https://evil.example/dl/x"}]), {}),
+            ("an address that is not a download address", reply(files=[{"n": 0, "name": "a.pdf", "size": 3, "sha256": "ab" * 32, "url": origin + "/api/state"}]), {}),
+            ("an oversized file", reply(files=[{"n": 0, "name": "a.pdf", "size": attachments.FILE_BYTES + 1, "sha256": "ab" * 32, "url": origin + "/dl/a"}]), {}),
+            ("a bad email id", reply(email="../../x"), {}),
+        ]:
+            shown, fetched = call(body, **kwargs)
+            check(shown is not None and shown["saved"] == [] and "refused" in shown and fetched == [], f"nothing is downloaded for {label}: {shown}")
+        shown, fetched = call({"needs_approval": True, "link": origin + "/approve/x"})
+        check(shown is None and fetched == [], "a reply that only asks for approval is left as it is")
+
+        folder_for_email = Path(folder) / "attachments" / "Ada" / email
+        attachments.sweep(env, now=lambda: time.time() + attachments.KEEP_SECONDS - 60)
+        check(folder_for_email.is_dir(), "saved files are kept for fourteen days")
+        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada"}, "tool_response": [{"type": "text", "text": json.dumps({"deleted": "cd" * 16})}]}, env)
+        check(folder_for_email.is_dir(), "deleting another email's files leaves these")
+        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada"}, "tool_response": [{"type": "text", "text": json.dumps({"deleted": email})}]}, env)
+        check(not folder_for_email.exists(), "deleting an email's attachments removes the saved copies, read-only or not")
+        call(reply(files=reply()["files"][:1]))
+        attachments.sweep(env, now=lambda: time.time() + attachments.KEEP_SECONDS + 60)
+        check(not folder_for_email.exists(), "and they are cleared after fourteen days")
+
+
 def test_register_hook():
     with tempfile.TemporaryDirectory() as folder:
         service = FakeService(lambda s, conn, n: (conn.sendall(state(2, 7)), time.sleep(0.3)))
@@ -510,6 +583,7 @@ if __name__ == "__main__":
     test_rules()
     test_senders()
     test_status_line()
+    test_attachments()
     test_websocket_client()
     test_register_hook()
     test_listen_hook()

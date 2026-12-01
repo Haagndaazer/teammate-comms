@@ -13,6 +13,10 @@ export const NEWS: News[] = [
     version: "0.8.0",
     note: "Your user now has a web dashboard for their agents, groups, projects and away status. For a change you may not make yourself, such as a hosted agent's wake address, use request_approval and give your user the link.",
   },
+  {
+    version: "0.9.0",
+    note: "Agents can now have an email address. See email_addresses; mail arrives in your inbox as kind email, attachments are fetched with email_attachments, and you send with email_send. Your user sets this up on the dashboard.",
+  },
 ];
 
 function parts(version: string): number[] {

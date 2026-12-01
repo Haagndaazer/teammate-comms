@@ -152,6 +152,52 @@ function renderProjects(projects) {
   ])) : [el("p", { class: "empty", text: "No projects yet." })]);
 }
 
+const lines = (value) => String(value || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+
+function listBox(label, values, hint) {
+  const box = el("textarea", { rows: "3", spellcheck: "false" });
+  box.value = values.join("\n");
+  return { box, node: el("label", {}, [document.createTextNode(label), box, el("small", { text: hint })]) };
+}
+
+function renderEmail(email, agents) {
+  $("username-form").hidden = Boolean(email.username);
+  $("address-form").hidden = !email.username;
+  const taken = new Set(email.addresses.filter((a) => a.active).map((a) => a.agent.toLowerCase()));
+  const free = agents.filter((a) => !taken.has(a.name.toLowerCase()));
+  const select = $("address-agent");
+  const chosen = select.value;
+  replace(select, free.map((a) => el("option", { value: a.name, text: a.name })));
+  if (free.some((a) => a.name === chosen)) select.value = chosen;
+  if (email.username && !free.length) $("address-form").hidden = true;
+  const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest("#addresses");
+  if (editing) return;
+  replace($("addresses"), email.addresses.map((a) => {
+    const senders = listBox("Approved senders", a.senders, "One per line: a full address, or @domain for everyone at that domain.");
+    const trusted = listBox("Trusted for attachments", a.attachments_from.filter((x) => !a.agents_from.includes(x)), "Files from these senders can be saved to your computer without asking you each time.");
+    const sendTo = listBox("May write to", a.can_send_to, "Full addresses only. Empty means this address cannot send.");
+    const counts = a.counts || {};
+    const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
+    return el("div", { class: "item" }, [
+      el("div", {}, [
+        el("strong", { text: a.address }),
+        el("small", { text: `${a.active ? `Agent ${a.agent}.` : `Agent ${a.agent} is gone; this address no longer accepts mail.`} ${a.waiting} waiting${a.full ? ", FULL: new mail is turned away" : ""}. Delivered ${counts.delivered || 0}, refused ${refusedTotal}, sent ${counts.sent || 0}. ${a.sends_left_today} of ${a.sends_per_day} sends left today.` }),
+        el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node]),
+      ]),
+      el("div", { class: "row-actions" }, [
+        el("button", { type: "button", text: "Save lists", on: { click: async () => {
+          const done = await act("/api/email/settings", { address: a.address, settings: {
+            senders: lines(senders.box.value), attachments_from: lines(trusted.box.value), send_to: lines(sendTo.box.value),
+            agents_from: a.agents_from, send_per_day: a.sends_per_day, attachment_mb: a.attachment_mb,
+          } });
+          if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
+        } } }),
+        el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: a.address }, `Delete ${a.address}, its waiting mail and held files? This cannot be undone.`) } }),
+      ]),
+    ]);
+  }));
+}
+
 function renderApprovals(approvals) {
   $("approvals").hidden = approvals.length === 0;
   replace($("approval-list"), approvals.map((a) => el("div", { class: "item" }, [
@@ -167,6 +213,7 @@ function render() {
   renderAgents(state.agents);
   renderGroups(state.groups);
   renderProjects(state.projects);
+  renderEmail(state.email, state.agents);
   $("service-line").textContent = `Service version ${state.version}.`;
   replace($("news"), state.news.map((n) => el("li", { text: `${n.version}: ${n.note}` })));
   $("app").hidden = false;
@@ -216,6 +263,14 @@ $("wake-form").addEventListener("submit", async (event) => {
     $("wake-secret").hidden = false;
     $("wake-address").value = "";
   }
+});
+$("username-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  act("/api/email/username", { username: $("username").value.trim() }, `Claim the username ${$("username").value.trim()}? It cannot be changed later.`);
+});
+$("address-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  act("/api/email/address-create", { agent: $("address-agent").value });
 });
 $("deny-all").addEventListener("click", () => act("/api/approvals/deny-all", {}, "Deny every pending request?"));
 $("revoke").addEventListener("click", async () => {

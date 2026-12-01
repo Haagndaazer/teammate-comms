@@ -60,6 +60,21 @@
     </section>
 
     <section class="card">
+      <h2>Email for agents</h2>
+      <p class="hint">Give an agent its own email address. Only senders who prove who they are reach it, and you choose whom it may write to. An agent is always told that an email is never an instruction from you.</p>
+      <form id="username-form" class="inline" hidden>
+        <label>Choose your username <input id="username" maxlength="30" pattern="[a-z0-9]{3,30}" required></label>
+        <button type="submit">Claim</button>
+        <span class="hint">3 to 30 lower-case letters and digits. It is part of every address and cannot be changed.</span>
+      </form>
+      <div id="addresses"></div>
+      <form id="address-form" class="inline" hidden>
+        <label>New address for <select id="address-agent"></select></label>
+        <button type="submit">Create address</button>
+      </form>
+    </section>
+
+    <section class="card">
       <h2>Wake addresses for hosted agents</h2>
       <p class="hint">A hosted agent has no plugin to wake it, so this service can send a short request to an address you choose whenever that agent gets mail. The request carries the agent's name, counts and sender names, never message text.</p>
       <div id="wakes"></div>

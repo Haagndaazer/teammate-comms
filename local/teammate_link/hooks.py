@@ -296,6 +296,30 @@ def after_register(event, env, connect=None):
     return reply
 
 
+def after_attachments(event, env, fetcher=None):
+    """After the comms email_attachments tool: saves approved files, or removes saved ones. None leaves the reply alone."""
+    from . import attachments
+    text = first_text(event.get("tool_response"))
+    if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
+        return None
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        return None
+    link = Store(env).load(event.get("session_id"))
+    tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    if isinstance(reply, dict) and "deleted" in reply:
+        attachments.delete_saved(reply, link, env)
+        return None
+    if not isinstance(reply, dict) or not isinstance(reply.get("files"), list):
+        return None
+    if link is None:
+        return {"saved": [], "refused": "the attachments were not saved: this session is not registered on comms. Register, then fetch again"}
+    if fetcher is None:
+        return attachments.save_all(reply, link, tool_input, env)
+    return attachments.save_all(reply, link, tool_input, env, fetcher=fetcher)
+
+
 def after_remove(event, env):
     store = Store(env)
     session = event.get("session_id")
@@ -496,12 +520,25 @@ def main(argv=None, env=None):
     if mode == "remove":
         after_remove(event, env)
         return 0
+    if mode == "attachments":
+        shown = after_attachments(event, env)
+        if shown is not None:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
+            }}))
+        return 0
     if mode == "pause":
         Store(env).pause(event.get("session_id"), True)
         return 0
     if mode == "listen":
         return listen(event, env)
     if mode == "listen-start":
+        try:
+            from . import attachments
+            attachments.sweep(env)
+        except Exception:
+            pass
         return listen(event, env, take_over=True)
     return 0
 
