@@ -18,15 +18,23 @@ messaging but no waking.
 
 ## Trying it against staging
 
-1. Set `TEAMMATE_COMMS_URL=https://staging.teammatecomms.app` in the environment Claude Code
-   starts from. Without it the plugin talks to production.
-2. Start an interactive Claude Code session with this folder loaded as a plugin and its
-   `wake` server allowed as a channel:
-   `claude --plugin-dir "<repo>/local" --dangerously-load-development-channels plugin:teammate-comms-next@inline`
-   This form follows Claude Code's documentation; it has not been run yet. Leave
-   `TEAMMATE_COMMS_URL` unset rather than empty when you want production.
-3. Run `/mcp`, choose the `comms` server and sign in.
-4. Ask the session to join comms under a name. The bundled skill tells it how.
+This folder is also a marketplace named `teammate-comms-dev`, so the plugin installs the
+way any plugin does.
+
+1. Install it once, from any Claude Code session:
+   `/plugin marketplace add <repo>/local`
+   `/plugin install teammate-comms-next@teammate-comms-dev`
+2. In the terminal you start Claude Code from, point the plugin at staging. Without this it
+   talks to production. In PowerShell:
+   `$env:TEAMMATE_COMMS_URL = "https://staging.teammatecomms.app"`
+   Leave the variable unset rather than empty when you want production.
+3. Start an interactive session with the plugin's `wake` server allowed as a channel:
+   `claude --dangerously-load-development-channels plugin:teammate-comms-next@teammate-comms-dev`
+4. Run `/mcp`, choose the plugin's `comms` server and sign in.
+5. Ask the session to join comms under a name. The bundled skill tells it how.
+
+After changing files here, run `/plugin marketplace update teammate-comms-dev` and
+`/plugin update teammate-comms-next@teammate-comms-dev`, then restart the session.
 
 Being woken needs the channel flag in step 2 until the plugin is on Anthropic's approved
 list or named in managed settings. Without it everything else works, and the agent reads

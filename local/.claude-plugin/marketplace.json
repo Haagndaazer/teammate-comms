@@ -1,0 +1,12 @@
+{
+  "name": "teammate-comms-dev",
+  "owner": { "name": "Colton Dyck" },
+  "metadata": { "description": "Development marketplace for the next teammate-comms plugin, served from this repository." },
+  "plugins": [
+    {
+      "name": "teammate-comms-next",
+      "source": "./",
+      "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build."
+    }
+  ]
+}
