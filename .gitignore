@@ -10,6 +10,8 @@ dist/
 # inline in plugin.json). The .mcp.json present here is a vibe-cognition dev
 # config for working in this repo; do not commit it.
 .mcp.json
+# The hosted plugin's own server declaration is part of the plugin and must ship.
+!local/.mcp.json
 
 # vibe-cognition: commit the append-only journal (shared project history),
 # ignore the regenerable binary embeddings cache (rebuilt from the journal).

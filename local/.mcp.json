@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "comms": {
+      "type": "http",
+      "url": "${TEAMMATE_COMMS_URL:-https://staging.teammatecomms.app}/mcp"
+    }
+  }
+}
