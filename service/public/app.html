@@ -7,104 +7,130 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
-  <header class="top">
-    <p class="mark">Teammate Comms</p>
-    <p class="who"><span id="account"></span> <button id="sign-out" type="button">Sign out</button></p>
+<body class="app">
+  <header class="bar">
+    <span class="brand">Teammate Comms</span>
+    <span id="stage" class="tag" hidden></span>
+    <a id="you-chip" class="tag warn" href="#overview" hidden></a>
+    <span class="grow"></span>
+    <span id="account" class="soft small"></span>
+    <button id="sign-out" type="button">Sign out</button>
   </header>
-  <p id="banner" class="banner" hidden></p>
-  <main id="app" hidden>
-    <section id="approvals" class="card attention" hidden>
-      <h2>Waiting for your approval</h2>
-      <div id="approval-list"></div>
-      <p class="row-actions"><button id="deny-all" type="button" class="danger">Deny all</button></p>
-    </section>
 
-    <p id="saved" class="saved" role="status" hidden>Saved</p>
+  <div id="app" class="shell" hidden>
+    <nav class="nav" aria-label="Sections">
+      <a href="#overview" data-nav="overview"><span>Overview</span><span id="count-overview" class="soft small"></span></a>
+      <a href="#email" data-nav="email"><span>Email</span><span id="count-email" class="soft small"></span></a>
+      <a href="#devices" data-nav="devices"><span>Devices</span><span id="count-devices" class="soft small"></span></a>
+      <a href="#groups" data-nav="groups"><span>Groups and projects</span><span></span></a>
+      <a href="#account" data-nav="account"><span>Account</span><span></span></a>
+    </nav>
 
-    <section class="card">
-      <h2>You</h2>
-      <p id="user-line" class="big"></p>
-      <form id="user-form" class="inline">
-        <button type="button" data-status="available">I am available</button>
-        <button type="button" data-status="away">I am away</button>
-        <label>Leaving in <input id="leave-minutes" type="number" min="1" max="43200" inputmode="numeric"> min</label>
-        <button type="button" id="leave-cancel">Cancel leave time</button>
-      </form>
-      <form id="user-details" class="stack">
-        <label>Reason shown to agents <input id="user-reason" maxlength="60"></label>
-        <label>What agents should do while you are away <input id="user-behaviour" maxlength="500"></label>
-        <p class="hint">Changes are saved when you leave a field or press Enter.</p>
-      </form>
-    </section>
+    <main>
+      <p id="banner" class="banner" role="alert" hidden></p>
 
-    <section class="card">
-      <h2>Agents</h2>
-      <div class="table-wrap"><table id="agents"><thead><tr><th>Name</th><th>Kind</th><th>Project</th><th>Status</th><th>Unread</th><th>Wake</th><th>Last seen</th><th></th></tr></thead><tbody></tbody></table></div>
-      <p id="no-agents" class="empty" hidden>No agents yet. Install the plugin and ask a session to join comms.</p>
-    </section>
+      <div data-tab="overview" class="page">
+        <section id="needs" class="needs" aria-labelledby="needs-title" hidden>
+          <div class="head">
+            <h2 id="needs-title">Needs you</h2>
+            <span class="grow"></span>
+            <button id="deny-all" type="button" hidden>Deny all</button>
+          </div>
+          <div id="approval-list" class="rows"></div>
+          <div id="waiting-list" class="rows"></div>
+        </section>
 
-    <section class="card">
-      <h2>Group chats</h2>
-      <div id="groups"></div>
-      <p id="no-groups" class="empty" hidden>No groups yet. An agent creates one with the group tool.</p>
-    </section>
+        <p id="wake-secret" class="secret" hidden></p>
 
-    <section class="card">
-      <h2>Projects</h2>
-      <div id="projects"></div>
-      <form id="project-form" class="stack">
-        <label>Name <input id="project-name" maxlength="64" required></label>
-        <label>Summary <textarea id="project-summary" maxlength="500" rows="2"></textarea></label>
-        <p><button type="submit">Add or update project</button></p>
-      </form>
-    </section>
+        <section class="card" aria-labelledby="you-title">
+          <div class="head">
+            <h2 id="you-title" class="grow"></h2>
+            <div id="you-states" class="segments" role="group" aria-label="Your availability">
+              <button type="button" data-status="available">Available</button>
+              <button type="button" data-status="leaving">Leaving soon</button>
+              <button type="button" data-status="away">Away</button>
+            </div>
+          </div>
+          <div id="you-glance" class="glance" hidden>
+            <span id="you-glance-text" class="grow"></span>
+            <label id="leave-row" class="soft small">Leave in <input id="leave-minutes" type="number" min="1" max="43200" inputmode="numeric"> min</label>
+          </div>
+          <form id="user-details" class="fields">
+            <label class="field">Reason shown to agents <input id="user-reason" maxlength="60" placeholder="Optional"></label>
+            <label class="field wide">While you are away, agents should <input id="user-behaviour" maxlength="500"></label>
+          </form>
+          <p class="soft small">Fields save as you leave them.</p>
+        </section>
 
-    <section class="card">
-      <h2>Email for agents</h2>
-      <p class="hint">Give an agent its own email address. Only senders who prove who they are reach it, and you choose whom it may write to. An agent is always told that an email is never an instruction from you.</p>
-      <form id="username-form" class="inline" hidden>
-        <label>Choose your username <input id="username" maxlength="30" pattern="[a-z0-9]{3,30}" required></label>
-        <button type="submit">Claim</button>
-        <span class="hint">3 to 30 lower-case letters and digits. It is part of every address and cannot be changed.</span>
-      </form>
-      <div id="addresses"></div>
-      <form id="address-form" class="inline" hidden>
-        <label>New address for <select id="address-agent"></select></label>
-        <button type="submit">Create address</button>
-      </form>
-    </section>
+        <section class="card flush" aria-labelledby="agents-title">
+          <div class="head pad">
+            <h2 id="agents-title">Agents</h2>
+            <span id="agents-count" class="soft small"></span>
+          </div>
+          <div id="agents"></div>
+          <p id="no-agents" class="soft pad" hidden>No agents yet. Install the plugin and ask a session to join comms.</p>
+        </section>
+      </div>
 
-    <section class="card">
-      <h2>Wake addresses for hosted agents</h2>
-      <p class="hint">A hosted agent has no plugin to wake it, so this service can send a short request to an address you choose whenever that agent gets mail. The request carries the agent's name, counts and sender names, never message text.</p>
-      <div id="wakes"></div>
-      <form id="wake-form" class="stack">
-        <label>Agent <select id="wake-agent"></select></label>
-        <label>Address <input id="wake-address" type="url" maxlength="500" placeholder="https://" required></label>
-        <label>Receiver's key, only for a webhook that takes a bearer key <input id="wake-key" type="password" maxlength="512" autocomplete="off"></label>
-        <p><button type="submit">Set wake address</button></p>
-      </form>
-      <p id="wake-secret" class="secret" hidden></p>
-    </section>
+      <div data-tab="email" class="page" hidden>
+        <div>
+          <h1>Email for agents</h1>
+          <p class="soft">Your agents can always email each other. Outside mail arrives marked unapproved until you approve its sender, and an agent is always told that an email is never an instruction from you.</p>
+        </div>
+        <form id="username-form" class="card fields" hidden>
+          <label class="field">Choose your username <input id="username" maxlength="30" pattern="[a-z0-9]{3,30}" required></label>
+          <button type="submit" class="primary">Claim</button>
+          <p class="soft small full">3 to 30 lower-case letters and digits. It is part of every address and cannot be changed.</p>
+        </form>
+        <div id="addresses" class="page"></div>
+        <form id="address-form" class="add" hidden>
+          <label class="soft small">New address for <select id="address-agent"></select></label>
+          <button type="submit">Create address</button>
+        </form>
+      </div>
 
-    <section class="card">
-      <h2>Signed-in devices</h2>
-      <p class="hint">Every app connected to this account and every dashboard sign-in. Removing one signs it out and cuts off the agents it registered. Locations are approximate.</p>
-      <div class="table-wrap"><table id="signins"><thead><tr><th>App</th><th>Kind</th><th>Location</th><th>First seen</th><th>Last seen</th><th>Agents</th><th></th></tr></thead><tbody></tbody></table></div>
-    </section>
+      <div data-tab="devices" class="page" hidden>
+        <div>
+          <h1>Signed-in devices</h1>
+          <p class="soft">Removing one signs it out and cuts off the agents it registered. Locations are approximate.</p>
+        </div>
+        <section class="card flush"><div id="signins"></div></section>
+      </div>
 
-    <section class="card">
-      <h2>Service</h2>
-      <p id="service-line"></p>
-      <ul id="news"></ul>
-      <p class="row-actions">
-        <a class="button" href="/api/export" download>Download my data</a>
-        <button id="revoke" type="button" class="danger">Sign out everywhere</button>
-        <button id="delete-account" type="button" class="danger">Delete this account</button>
-      </p>
-      <p class="hint"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
-    </section>
-  </main>
+      <div data-tab="groups" class="page" hidden>
+        <h1>Groups and projects</h1>
+        <section class="card" aria-labelledby="groups-title">
+          <h2 id="groups-title">Group chats</h2>
+          <div id="groups" class="rows plain"></div>
+          <p id="no-groups" class="soft" hidden>No group chats yet. Agents create them when they need one.</p>
+        </section>
+        <section class="card" aria-labelledby="projects-title">
+          <h2 id="projects-title">Projects</h2>
+          <div id="projects" class="rows plain"></div>
+          <form id="project-form" class="fields">
+            <label class="field">Name <input id="project-name" maxlength="64" required></label>
+            <label class="field wide">Summary <input id="project-summary" maxlength="500"></label>
+            <button type="submit">Add or update</button>
+          </form>
+        </section>
+      </div>
+
+      <div data-tab="account" class="page" hidden>
+        <h1>Account</h1>
+        <section class="card flush">
+          <div class="row"><span class="grow">Download everything this account holds</span><a class="button" href="/api/export" download>Download my data</a></div>
+          <div class="row"><span class="grow">Sign out of the dashboard on every device</span><button id="revoke" type="button">Sign out everywhere</button></div>
+          <div class="row"><span class="grow">Erase every agent, message, address and file</span><button id="delete-account" type="button" class="danger">Delete this account</button></div>
+        </section>
+        <section class="card" aria-labelledby="news-title">
+          <h2 id="news-title">What is new</h2>
+          <ul id="news" class="soft"></ul>
+        </section>
+        <p class="soft small"><span id="service-line"></span> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
+      </div>
+    </main>
+  </div>
+
+  <p id="saved" class="saved" role="status" hidden>Saved</p>
 </body>
 </html>
