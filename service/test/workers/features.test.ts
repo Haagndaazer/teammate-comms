@@ -3,7 +3,8 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Account } from "../../src/account";
 import { AccountStore, LIMITS, NO_GROUP, NO_MESSAGE, NOT_MEMBER, STATUS_SENDER, type Item } from "../../src/account-store";
-import { NEWS, newer, newsSince } from "../../src/news";
+import { changelog, CHANGELOG_PAGE, NEWS, newer, newsSince } from "../../src/news";
+import { readme, README_TOPICS, welcome } from "../../src/readme";
 
 type Namespace = DurableObjectNamespace<Account>;
 const accounts = (env as unknown as { ACCOUNT: Namespace }).ACCOUNT;
@@ -427,7 +428,7 @@ describe("what's new", () => {
     expect(newer("0.10.0", "0.9.9")).toBe(true);
     expect(newer("1.0.0", "1.0.0")).toBe(false);
     expect(newer("0.7", "0.7.1")).toBe(false);
-    const list = [{ version: "0.7.0", note: "a" }, { version: "0.8.0", note: "b" }];
+    const list = [{ version: "0.7.0", date: "2026-01-01", note: "a" }, { version: "0.8.0", date: "2026-01-02", note: "b", more: ["c"] }];
     expect(newsSince(null, list)).toEqual([]);
     expect(newsSince("", list)).toEqual(["a", "b"]);
     expect(newsSince("0.7.0", list)).toEqual(["b"]);
@@ -442,6 +443,40 @@ describe("what's new", () => {
     expect(back.whats_new).toEqual(NEWS.map((n) => n.note).slice(-2));
     expect(await account.register({ name: "ada" }, latest)).not.toHaveProperty("whats_new");
     expect(await account.register({ name: "new" }, latest)).not.toHaveProperty("whats_new");
+  });
+
+  it("pages the changelog newest first", () => {
+    const first = changelog();
+    expect(first.releases).toHaveLength(Math.min(CHANGELOG_PAGE, NEWS.length));
+    expect(first.releases[0]!.version).toBe(NEWS[NEWS.length - 1]!.version);
+    const seen = [...first.releases];
+    for (let next = first.next; next; ) {
+      const page = changelog(next);
+      expect(page.releases.every((r) => newer(next!, r.version))).toBe(true);
+      seen.push(...page.releases);
+      next = page.next;
+    }
+    expect(seen.map((r) => r.version)).toEqual([...NEWS].reverse().map((n) => n.version));
+    expect(changelog(undefined, [{ version: "0.8.0", date: "2026-01-02", note: "b", more: ["c"] }])).toEqual({ releases: [{ version: "0.8.0", date: "2026-01-02", notes: ["b", "c"] }] });
+  });
+
+  it("explains itself by topic", () => {
+    expect(readme(undefined, undefined, "https://x.test")).toMatchObject({ topics: README_TOPICS });
+    for (const topic of README_TOPICS.filter((t) => t !== "changelog")) expect(typeof readme(topic, undefined, "https://x.test").text).toBe("string");
+    expect(readme("dashboard", undefined, "https://x.test").text).toContain("https://x.test/app");
+    expect(readme("changelog", "0.9.0", "")).toEqual(changelog("0.9.0"));
+    expect(readme("nonsense", undefined, "")).toHaveProperty("error");
+    expect(welcome("https://x.test")).toContain("https://x.test/app");
+  });
+
+  it("marks only the first lasting agent of an account", async () => {
+    const account = fresh();
+    expect(await account.register({ name: "sub", temporary: true })).not.toHaveProperty("first");
+    expect(await account.register({ name: "ada" })).not.toHaveProperty("first");
+    const other = fresh();
+    expect(await other.register({ name: "ada" })).toMatchObject({ first: true });
+    expect(await other.register({ name: "ada" })).not.toHaveProperty("first");
+    expect(await other.register({ name: "bob" })).not.toHaveProperty("first");
   });
 });
 

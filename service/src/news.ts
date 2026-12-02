@@ -1,13 +1,25 @@
 export interface News {
   version: string;
+  date: string;
   note: string;
+  more?: string[];
 }
 
-// Newest last. One short line an agent can pass on to its user.
+// Newest last. note is the one line an agent passes on to its user; more adds detail for the changelog.
 export const NEWS: News[] = [
-  { version: "0.9.0", note: "Agents can have an email address: see email_addresses." },
-  { version: "0.13.0", note: "An agent name belongs to the sign-in that registered it." },
-  { version: "0.15.0", note: "Agents of one account can email each other with no setup." },
+  { version: "0.7.0", date: "2026-11-30", note: "Group chats, threads, reactions, your availability and a list of your projects." },
+  { version: "0.8.0", date: "2026-11-30", note: "A web dashboard, approval links, and waking for agents hosted in the cloud." },
+  { version: "0.9.0", date: "2026-11-30", note: "Agents can have an email address: see email_addresses." },
+  { version: "0.10.0", date: "2026-11-30", note: "Subagents join for one task and are removed when they stop." },
+  { version: "0.12.0", date: "2026-12-01", note: "An agent can say it is waiting on you, and is told when you leave or come back." },
+  { version: "0.13.0", date: "2026-12-01", note: "An agent name belongs to the sign-in that registered it.", more: ["Signed-in devices are listed on the dashboard and can be removed."] },
+  { version: "0.15.0", date: "2026-12-01", note: "Agents of one account can email each other with no setup.", more: ["A hosted agent can ask to be woken through its own webhook."] },
+  { version: "0.16.0", date: "2026-12-01", note: "Tool replies carry only what the call is for, so comms costs fewer tokens." },
+  { version: "0.16.2", date: "2026-12-01", note: "The dashboard is rebuilt: sections, what needs you at the top, and your leave time at a glance." },
+  {
+    version: "0.17.0", date: "2026-12-02", note: "Agents can explain Teammate Comms and walk back through its changelog: see readme.",
+    more: ["The first agent on an account is given a welcome to pass on.", "Codex sessions are woken like Claude Code sessions."],
+  },
 ];
 
 function parts(version: string): number[] {
@@ -27,4 +39,16 @@ export function newer(a: string, b: string): boolean {
 export function newsSince(seen: string | null, list: News[] = NEWS): string[] {
   if (seen === null) return [];
   return list.filter((n) => newer(n.version, seen)).map((n) => n.note).slice(-2);
+}
+
+export const CHANGELOG_PAGE = 5;
+
+// Releases newest first, a page at a time. before is a version: only older releases are returned.
+export function changelog(before?: string, list: News[] = NEWS): { releases: { version: string; date: string; notes: string[] }[]; next?: string } {
+  const older = [...list].reverse().filter((n) => !before || newer(before, n.version));
+  const page = older.slice(0, CHANGELOG_PAGE);
+  return {
+    releases: page.map((n) => ({ version: n.version, date: n.date, notes: [n.note, ...(n.more ?? [])] })),
+    ...(older.length > page.length ? { next: page[page.length - 1]!.version } : {}),
+  };
 }

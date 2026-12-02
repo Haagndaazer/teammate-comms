@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Caller } from "./account";
 import { EMOJI, LIMITS, refused } from "./account-store";
 import { lean, type LeanOptions } from "./lean";
+import { readme, README_TOPICS } from "./readme";
 
 type In = Record<string, unknown>;
 
@@ -30,6 +31,7 @@ export interface ToolContext {
   accountId: string;
   stage: string;
   version: string;
+  origin?: string;
   account: AccountApi;
 }
 
@@ -68,7 +70,7 @@ export interface ToolDef {
 
 // The tools the plugin's hooks act on by name, plus the connection check. They stay ordinary tools in every mode.
 export const PLAIN_TOOLS = new Set([
-  "whoami", "register", "remove_agent", "inbox", "request_approval", "email_send", "email_attach", "email_attachments", "user_availability",
+  "whoami", "register", "remove_agent", "inbox", "request_approval", "email_send", "email_attach", "email_attachments", "user_availability", "readme",
 ]);
 
 export const CODE = {
@@ -97,6 +99,15 @@ export function defineTools(context: ToolContext): ToolDef[] {
   );
 
   server.registerTool(
+    "readme",
+    {
+      description: `Explains Teammate Comms so you can orient your user. With no topic: an overview and the topic list. topic is one of ${README_TOPICS.join(", ")}. changelog lists releases newest first, 5 a call; pass before (a version) to go further back. Needs no agent or key.`,
+      inputSchema: z.object({ topic: z.string().optional(), before: z.string().optional().describe("With changelog: a version; only older releases are returned.") }),
+    },
+    async ({ topic, before }) => reply(readme(topic, before, context.origin ?? "")),
+  );
+
+  server.registerTool(
     "register",
     {
       description:
@@ -109,7 +120,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
-    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "link_ticket", "wake_linked", "wake"] }),
+    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "welcome", "link_ticket", "wake_linked", "wake"] }),
   );
 
   server.registerTool(

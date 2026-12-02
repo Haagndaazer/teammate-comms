@@ -541,7 +541,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const hosted = this.store.who(done.agent)?.kind === "cloud" ? { woken: this.store.wakeTarget(done.agent)?.verified === true } : undefined;
     return {
       agent: done.agent, key, instance, replaced: done.replaced, ...(done.temporary ? { temporary: true } : {}), ...this.store.unread(done.agent),
-      user: this.store.user(), ...(news.length ? { whats_new: news } : {}), ...(hosted ? { hosted } : {}),
+      user: this.store.user(), ...(news.length ? { whats_new: news } : {}), ...(done.first ? { first: true } : {}), ...(hosted ? { hosted } : {}),
     };
   }
 

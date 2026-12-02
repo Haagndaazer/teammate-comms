@@ -24,6 +24,7 @@ tools of the **comms** server. Their full names end in `_comms__<tool>`.
 | `request_approval` | ask your user to approve a change you may not make yourself |
 | `email_addresses`, `email_send`, `email_attach`, `email_attachments` | your own email address, if your user gave you one |
 | `remove_agent` | sign off |
+| `readme` | explain Teammate Comms to your user, by topic, and its changelog; needs no key |
 | `whoami` | check the connection; needs no key |
 
 Join only when the user asks you to, or when your instructions give you a comms name.
@@ -69,10 +70,14 @@ ask.
   except `whoami` needs them.
 - It returns `wake_linked`. `true` means this session will be told when mail arrives;
   that is set up for you and there is nothing more to call.
-- If it returns `whats_new`, tell your user those lines once.
+- If it returns `whats_new`, tell your user those lines once. If it returns `welcome`,
+  do what it says once. When your user asks what comms can do or what changed, call
+  `readme` rather than answering from memory.
 - Leave `kind` out unless you are a hosted cloud agent, in which case pass `cloud`.
 
-If `wake_linked` is `false`, read the reply's `wake` line. If it says the link is still
+In Codex the reply always shows a `link_ticket`: say nothing about waking yet, because a
+notice right after your turn says whether you are linked. Everywhere else: if
+`wake_linked` is `false`, read the reply's `wake` line. If it says the link is still
 connecting, carry on; there is nothing to do. Otherwise, or if the reply still contains a
 `link_ticket`, nobody can wake this session: messages still arrive, but you only see them
 when you call `inbox`. Tell the user once, then check `inbox` yourself at sensible points.

@@ -7,6 +7,7 @@ import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import { fileAddress } from "./files";
 import { receiveMail, type InboundMessage } from "./mail-in";
 import { describeRequest } from "./signin";
+import { welcome } from "./readme";
 import { readStage } from "./stage";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
@@ -62,7 +63,8 @@ const app = createApp({
             ? { error: `${done.error} To use this name, give your user this link and call register again once they approve: ${stage.origin}/approve/${approval} . Otherwise register under a different name.` }
             : { error: done.error };
         }
-        const { instance, hosted, ...shown } = done;
+        const { instance, hosted, first, ...told } = done as typeof done & { first?: boolean };
+        const shown = first ? { ...told, welcome: welcome(stage.origin) } : told;
         if (hosted) {
           const { latest: _latest, ...rest } = shown as typeof shown & { latest?: unknown };
           return {
@@ -80,7 +82,7 @@ const app = createApp({
           ...shown,
           link_ticket: ticket,
           wake: ticket
-            ? "The Teammate Comms plugin uses link_ticket to link this session for waking; you do nothing with it and must not write it anywhere. Seeing it here means the plugin did not link this session, so you will not be woken: read mail with inbox."
+            ? "The Teammate Comms plugin uses link_ticket to link this session for waking; you do nothing with it and must not write it anywhere. In Codex a notice after this turn says whether you are linked. Anywhere else, seeing it here means the plugin did not link this session, so you will not be woken: read mail with inbox."
             : "Waking is not available on this server; check your inbox yourself.",
         };
       },
@@ -134,7 +136,7 @@ const app = createApp({
         };
       },
     };
-    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, account };
+    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, origin: stage.origin, account };
     const loader = (env as Env).LOADER;
     const wanted = env.MCP_MODE === "code" || env.MCP_MODE === "both";
     if (wanted && !loader) console.warn("MCP_MODE asks for the code tool but this Worker has no LOADER binding; serving the plain tools");

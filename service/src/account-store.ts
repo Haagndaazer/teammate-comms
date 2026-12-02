@@ -374,7 +374,7 @@ export class AccountStore {
     about: { kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown },
     version = "",
     signin: string | null = null,
-  ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string } | (Refusal & { takeover?: { agent: string; born: number } }) {
+  ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string; first?: boolean } | (Refusal & { takeover?: { agent: string; born: number } }) {
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       return { error: "name must be 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
     }
@@ -417,11 +417,12 @@ export class AccountStore {
       if (!evict && this.count("SELECT COUNT(*) AS n FROM agents") >= LIMITS.agents) {
         return { error: `this account already has ${LIMITS.agents} agents. Remove one that is no longer used` };
       }
+      const first = !temporary && this.count("SELECT COUNT(*) AS n FROM agents") === 0;
       this.sql.exec(
         "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news, temp, signin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version, temporary ? 1 : 0, signin,
       );
-      return { agent: name, replaced: false, news_from: null, temporary, ...(evict ? { evict } : {}) };
+      return { agent: name, replaced: false, news_from: null, temporary, ...(evict ? { evict } : {}), ...(first ? { first } : {}) };
     });
   }
 
