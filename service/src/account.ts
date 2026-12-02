@@ -622,6 +622,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return {
       agent: done.agent, key, instance, replaced: done.replaced, ...(done.temporary ? { temporary: true } : {}), ...this.store.unread(done.agent),
       user: this.store.user(), ...(news.length ? { whats_new: news } : {}), ...(done.first ? { first: true } : {}), ...(hosted ? { hosted } : {}),
+      ...this.store.projectSetup(done.agent),
     };
   }
 
@@ -713,7 +714,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return state;
   }
 
-  async projects(caller: Caller, input: { action?: unknown; name?: unknown; summary?: unknown }) {
+  async projects(caller: Caller, input: { action?: unknown; name?: unknown; summary?: unknown; location?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
     return this.store.projects(who.agent, input ?? {});

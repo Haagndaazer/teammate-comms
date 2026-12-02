@@ -255,15 +255,6 @@ function emailControls(a, mail) {
 }
 
 function agentPanel(a, mail, from) {
-  const project = el("select", { "aria-label": `Project for ${a.name}` }, [
-    el("option", { value: "", text: "No project" }),
-    ...state.projects.map((p) => el("option", { value: p.name, text: p.name })),
-  ]);
-  project.value = state.projects.some((p) => p.name === a.project) ? a.project : "";
-  project.addEventListener("change", () => {
-    project.blur();
-    act("/api/agents/move", { name: a.name, project: project.value || null });
-  });
   const where = [
     from ? `Registered from ${from.label || "an unknown app"}` : "No sign-in on record",
     from ? from.place || "location unknown" : null,
@@ -272,10 +263,6 @@ function agentPanel(a, mail, from) {
   ];
   return el("div", { class: "panel stack" }, [
     el("div", { class: "soft small", text: where.filter(Boolean).join(" · ") }),
-    el("div", { class: "fields" }, [
-      el("label", { class: "field narrow" }, [document.createTextNode("Project"), project]),
-      el("span", { class: "soft small grow", text: "You can also drag an agent onto a project. It stays where you put it." }),
-    ]),
     ...emailControls(a, mail),
     ...(a.kind === "cloud" ? wakeControls(a) : []),
     el("div", { class: "fields" }, [

@@ -25,7 +25,7 @@ const storeOf = (account: DurableObjectStub<Account>, clock: { now: number }) =>
 describe("registration", () => {
   it("registers, keeps first casing, and takes a name over with a new key", async () => {
     const account = fresh();
-    const first = await join(account, "Ada", { project: "demo", status: "testing" });
+    const first = await join(account, "Ada", { location: "github.com/x/demo", status: "testing" });
     expect(first).toMatchObject({ agent: "Ada", replaced: false });
     const again = await join(account, "ada");
     expect(again).toMatchObject({ agent: "Ada", replaced: true });
@@ -43,14 +43,14 @@ describe("registration", () => {
 
   it("keeps kind, project and status on a take-over unless told otherwise", async () => {
     const account = fresh();
-    await join(account, "canary", { kind: "cloud", project: "demo", status: "busy" });
+    await join(account, "canary", { kind: "cloud", location: "github.com/x/demo", status: "busy" });
     const back = await join(account, "canary", { status: "" });
     expect(await account.roster(back)).toMatchObject({ agents: [{ name: "canary", kind: "cloud", project: "demo", status: null }] });
   });
 
   it("updates status and project without a new key or ticket", async () => {
     const account = fresh();
-    const ada = await join(account, "ada", { project: "demo" });
+    const ada = await join(account, "ada", { location: "github.com/x/demo" });
     expect(await account.update(ada, { status: "reviewing" })).toMatchObject({ agent: "ada", project: "demo", status: "reviewing" });
     expect(await account.update(ada, { project: "", status: "done" })).toMatchObject({ agent: "ada", project: null, status: "done" });
     expect(await account.update(ada, {})).toHaveProperty("error");

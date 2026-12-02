@@ -111,17 +111,17 @@ export function defineTools(context: ToolContext): ToolDef[] {
     "register",
     {
       description:
-        "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
+        "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. If the reply has project_setup, do what it says before other work. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform with no plugin to wake you: the reply says how to set up your wake. Register once, then pass only your name. Default local."),
-        project: z.string().optional().describe("The project you are working on. An empty string clears it."),
-        location: z.string().optional().describe("Where that project lives: its repository address, or the folder path if it is not under version control. Agents are grouped by it. The Teammate Comms plugin fills this in for Claude Code: pass it only when you have no plugin."),
+        project: z.string().optional().describe("The name of your project, when it is already set up: see projects. An empty string takes you out of it."),
+        location: z.string().optional().describe("Where that project lives: its repository address, or the folder path if it is not under version control. You join the project at that location, and it is created if it is new. The Teammate Comms plugin fills this in for Claude Code: pass it only when you have no plugin."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
-    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "welcome", "link_ticket", "wake_linked", "wake"] }),
+    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "welcome", "link_ticket", "wake_linked", "wake", "project_setup"] }),
   );
 
   server.registerTool(
@@ -140,11 +140,11 @@ export function defineTools(context: ToolContext): ToolDef[] {
       inputSchema: z.object({
         ...me,
         status: z.string().optional().describe("What you are doing right now, in one line."),
-        project: z.string().optional().describe("The project you are working on."),
+        project: z.string().optional().describe("The name of a project that is set up: see projects. You join it."),
         needs_user: z.string().optional().describe(`Set when you cannot go on without your user: one line, at most ${LIMITS.needsChars} characters, on what you need from them. It is cleared when they next type to you; pass an empty string to clear it yourself. Not for subagents: tell the agent that started you instead.`),
       }),
     },
-    async ({ agent, key, ...input }) => done(await account.update({ agent, key }, input), ["user"]),
+    async ({ agent, key, ...input }) => done(await account.update({ agent, key }, input), ["user", "project_setup"]),
   );
 
   server.registerTool(
@@ -263,11 +263,12 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "projects",
     {
-      description: `Your user's list of projects, each a name and a short summary, shared by all their agents. action is one of: list; set (name, summary: adds one or updates its summary). Your user renames, moves and deletes projects on the dashboard. Use it to learn what a project named in the roster is, and keep a summary current when your user asks.`,
+      description: `Your user's projects, shared by all their agents: each has a name, a short summary and the location it lives at. action is one of: list; set (name, summary, location). set on a new name creates the project and puts you in it: location is then required, and you must have checked with list that the project is not already there under another name. set on an existing name updates its summary. Your user renames, moves and deletes projects on the dashboard.`,
       inputSchema: z.object({
         ...me,
-        action: z.string().describe("list, set or delete."),
+        action: z.string().describe("list or set."),
         name: z.string().optional(),
+        location: z.string().optional().describe("For a new project: its repository address, or the folder path when it is not under version control."),
         summary: z.string().optional().describe(`At most ${LIMITS.projectSummaryChars} characters.`),
       }),
     },

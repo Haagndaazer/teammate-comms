@@ -51,7 +51,7 @@ const ADDRESS = "https://hooks.example.com/wake";
 describe("dashboard state and actions", () => {
   it("shows the person, agents, groups and projects, and changes them", async () => {
     const account = fresh();
-    const ada = await join(account, "ada", { project: "demo", status: "busy" });
+    const ada = await join(account, "ada", { location: "github.com/x/demo", status: "busy" });
     const bob = await join(account, "bob");
     await account.group(ada, { action: "create", name: "team", topic: "old topic" });
     await account.group(bob, { action: "join", name: "team" });
@@ -122,27 +122,52 @@ describe("dashboard state and actions", () => {
 
   it("drops a project made for an agent once no agent is in it, but keeps one the person made or described", async () => {
     const account = fresh();
-    const ada = await join(account, "ada", { project: "one" });
+    await join(account, "ada", { location: "github.com/x/one" });
     const names = async () => ((await dash(account, "state")).projects as { name: string }[]).map((p) => p.name);
-    await account.update(ada, { project: "two" });
-    await account.update(ada, { project: "!!!" });
+    expect(await names()).toEqual(["one"]);
+    const ada = await join(account, "ada", { location: "github.com/x/two" });
     expect(await names()).toEqual(["two"]);
     await account.projects(ada, { action: "set", name: "two", summary: "kept" });
     await dash(account, "projects/set", { name: "mine" });
     await dash(account, "agents/move", { name: "ada", project: "mine" });
     await dash(account, "agents/move", { name: "ada", project: null });
     expect(await names()).toEqual(["mine", "two"]);
-    await join(account, "bob", { project: "three" });
+    await join(account, "bob", { location: "github.com/x/three" });
     await dash(account, "agents/remove", { name: "bob" });
     expect(await names()).toEqual(["mine", "two"]);
   });
 
-  it("an agent cannot rename a project or set its location", async () => {
+  it("tells an agent to set up its project after registering, and what it may change", async () => {
     const account = fresh();
-    const ada = await join(account, "ada");
-    await account.projects(ada, { action: "set", name: "one", summary: "x", rename: "two", location: "github.com/a/b" } as object);
-    expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "one", summary: "x" }] });
-    expect(JSON.stringify(await account.projects(ada, { action: "list" }))).not.toContain("github.com");
+    const said = (await account.register({ name: "ada" })) as { agent: string; key: string; project_setup?: string };
+    expect(said.project_setup).toContain("no project");
+    expect(said.project_setup).toContain("action list");
+    const ada = { agent: said.agent, key: said.key };
+    expect(await account.update(ada, { project: "nope" })).toMatchObject({ project: null, project_setup: expect.stringContaining("no project named nope") });
+    expect(await account.update(ada, { status: "busy" })).not.toHaveProperty("project_setup");
+    expect(await account.projects(ada, { action: "set", name: "Site", summary: "s" })).toMatchObject({ error: expect.stringContaining("location") });
+    expect(await account.projects(ada, { action: "set", name: "Site", summary: "The site", location: "git@github.com:t/site.git" })).toMatchObject({ project: "Site" });
+    const again = (await account.register({ name: "ada" })) as { agent: string; key: string };
+    expect(again).not.toHaveProperty("project_setup");
+
+    const bob = (await account.register({ name: "bob", location: "https://github.com/t/site" })) as { agent: string; key: string };
+    expect(bob).not.toHaveProperty("project_setup");
+    expect(await account.projects(bob, { action: "set", name: "Other", location: "github.com/t/site" })).toMatchObject({ error: expect.stringContaining("status with project set to Site") });
+    expect((await account.register({ name: "cat", location: "github.com/t/new" }) as { project_setup?: string }).project_setup).toContain("new has no summary");
+    expect(await account.register({ name: "sub", temporary: true })).not.toHaveProperty("project_setup");
+    const dan = (await account.register({ name: "dan" })) as { agent: string; key: string };
+    expect(await account.update(dan, { project: "site" })).toMatchObject({ project: "Site" });
+
+    expect(await account.projects(again, { action: "set", name: "Site", summary: "x", rename: "two", location: "github.com/a/b" } as object)).toMatchObject({ project: "Site" });
+    expect(await dash(account, "state")).toMatchObject({
+      agents: [{ name: "ada", project: "Site" }, { name: "bob", project: "Site" }, { name: "cat", project: "new" }, { name: "dan", project: "Site" }, { name: "sub", project: null }],
+      projects: [{ name: "new", location: "github.com/t/new" }, { name: "Site", location: "github.com/t/site", summary: "x" }],
+    });
+    expect(await dash(account, "projects/set", { name: "Loose" })).toMatchObject({ project: "Loose" });
+    expect(await account.projects(again, { action: "set", name: "loose", location: "D:/loose" })).toMatchObject({ project: "Loose" });
+    expect(((await dash(account, "state")).projects as { name: string; location?: string }[])[0]).toMatchObject({ name: "Loose", location: "D:/loose" });
+    expect(await dash(account, "agents/move", { name: "dan", project: null })).toMatchObject({ project: null });
+    expect(await account.register({ name: "dan" })).not.toHaveProperty("project_setup");
   });
 
   it("signing out everywhere moves the account's cut-off time forward", async () => {

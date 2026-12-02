@@ -413,7 +413,8 @@ describe("projects", () => {
     const account = fresh();
     const ada = await join(account, "ada");
     expect(await account.projects(ada, { action: "list" })).toEqual({ projects: [] });
-    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service" })).toMatchObject({ project: "Vibe Memory" });
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service" })).toHaveProperty("error");
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service", location: "github.com/x/vibe-memory" })).toMatchObject({ project: "Vibe Memory" });
     expect(await account.projects(ada, { action: "set", name: "vibe memory", summary: "Updated" })).toMatchObject({ project: "Vibe Memory" });
     expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory", summary: "Updated" }] });
     expect(await account.projects(ada, { action: "set", name: "bad/name", summary: "x" })).toHaveProperty("error");

@@ -565,13 +565,26 @@ export class AccountStore {
       return name;
     }
     if (label === undefined || label === null) return label;
-    const name = tidyName(label, LIMITS.projectNameChars);
-    if (!name) return undefined;
-    const existing = this.rows("SELECT name FROM projects WHERE name = ?", name)[0];
-    if (existing) return String(existing.name);
-    if (!room()) return undefined;
-    add(name, null);
-    return name;
+    const existing = this.rows("SELECT name FROM projects WHERE name = ?", label.trim())[0];
+    return existing ? String(existing.name) : undefined;
+  }
+
+  // What an agent still has to do about its project, said in the reply to register or status. Nothing when it is settled.
+  projectSetup(agent: string): { project_setup?: string } {
+    const row = this.rows("SELECT project, placed, temp FROM agents WHERE name = ?", agent)[0];
+    if (!row || Number(row.temp) === 1) return {};
+    if (row.project === null) {
+      if (Number(row.placed) === 1) return {};
+      if (this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
+        return { project_setup: "You are in no project. Call projects with action list to see whether yours is set up, and join it with status if it is. This account has no room for another project: if yours is missing, tell your user." };
+      }
+      return { project_setup: "You are in no project. First call projects with action list to see whether yours is already set up. If it is, join it: status with project set to its name. If it is not, create it: projects with action set, a name, a one-line summary, and location set to the repository address (or the folder path when the project is not under version control). Creating it puts you in it." };
+    }
+    const project = this.rows("SELECT name, summary FROM projects WHERE name = ?", String(row.project))[0];
+    if (project && project.summary === null) {
+      return { project_setup: `Your project ${String(project.name)} has no summary yet. Give it one: projects with action set, name ${String(project.name)} and a one-line summary.` };
+    }
+    return {};
   }
 
   // Projects made for an agent are dropped once no agent is in them, unless the person gave them a summary or kept them.
@@ -581,7 +594,7 @@ export class AccountStore {
 
   update(
     agent: string, about: { project?: unknown; status?: unknown; needs_user?: unknown },
-  ): { agent: string; project: string | null; status: string | null; needs_user: string | null; needs_changed: boolean; user?: string } | Refusal {
+  ): { agent: string; project: string | null; status: string | null; needs_user: string | null; needs_changed: boolean; user?: string; project_setup?: string } | Refusal {
     const label = field(about.project);
     if (refused(label)) return label;
     const status = field(about.status);
@@ -610,6 +623,9 @@ export class AccountStore {
     return {
       agent: String(row.name), project: text(row.project), status: text(row.status), needs_user: now, needs_changed: now !== before,
       ...(needs && state !== "available" ? { user: state } : {}),
+      ...(label && project === undefined && Number(mine.placed) === 0
+        ? { project_setup: `There is no project named ${label}, so your project did not change. Call projects with action list to see the ones that are set up.` }
+        : label ? this.projectSetup(String(row.name)) : {}),
     };
   }
 
@@ -1427,16 +1443,18 @@ export class AccountStore {
     });
   }
 
-  projects(agent: string, input: { action?: unknown; name?: unknown; summary?: unknown }) {
+  projects(agent: string, input: { action?: unknown; name?: unknown; summary?: unknown; location?: unknown }) {
     return this.transaction((): Record<string, unknown> | Refusal => {
-      if (!this.agent(agent)) return { error: BAD_KEY };
-      return this.projectsFor(input);
+      const who = this.agent(agent);
+      if (!who) return { error: BAD_KEY };
+      return this.projectsFor(input, false, who.name);
     });
   }
 
-  // owner is true for the person on the dashboard, who may also rename a project and set where it lives.
+  // owner is true for the person on the dashboard, who may rename a project and change where it lives.
+  // An agent (by) must say where a new project lives, is put in the project it creates, and may fill in a missing location.
   projectsFor(
-    input: { action?: unknown; name?: unknown; summary?: unknown; rename?: unknown; location?: unknown }, owner = false,
+    input: { action?: unknown; name?: unknown; summary?: unknown; rename?: unknown; location?: unknown }, owner = false, by: string | null = null,
   ): Record<string, unknown> | Refusal {
     const list = () => this.rows("SELECT name, location, summary, updated FROM projects ORDER BY name")
       .map((p) => ({ name: String(p.name), ...(p.location === null ? {} : { location: String(p.location) }), summary: text(p.summary), updated: Number(p.updated) }));
@@ -1444,7 +1462,7 @@ export class AccountStore {
     const bad = { error: `a project name is 1 to ${LIMITS.projectNameChars} letters, digits, spaces, dots, underscores or dashes` };
     if (typeof input?.name !== "string") return bad;
     const name = input.name.trim();
-    const existing = this.rows("SELECT name FROM projects WHERE name = ?", name)[0];
+    const existing = this.rows("SELECT name, location FROM projects WHERE name = ?", name)[0];
     if (!existing && !PROJECT_RE.test(name)) return bad;
     if (input.action === "delete") {
       if (!owner) return { error: "only your user can delete a project, on the dashboard" };
@@ -1463,18 +1481,23 @@ export class AccountStore {
         return { error: `there is already a project named ${rename}` };
       }
       let location: string | null | undefined;
-      if (owner && input.location !== undefined) {
+      if (input.location !== undefined && (owner || !existing || existing.location === null)) {
         if (input.location !== null && typeof input.location !== "string") return { error: "location must be text" };
         location = input.location ? normalLocation(clean(input.location)) : null;
         if (input.location && !location) return { error: `a location is a repository address or a folder path of at most ${LOCATION_CHARS} characters` };
         const other = location ? this.rows("SELECT name FROM projects WHERE location = ? COLLATE NOCASE AND name != ?", location, called)[0] : undefined;
-        if (other) return { error: `the project ${String(other.name)} already has that location` };
+        if (other) return { error: owner ? `the project ${String(other.name)} already has that location` : `that location is already the project ${String(other.name)}. Join it: status with project set to ${String(other.name)}` };
+        if (!owner && location === null) location = undefined;
+      }
+      if (!owner && !existing && !location) {
+        return { error: "a new project needs location: the repository address, or the folder path when the project is not under version control" };
       }
       if (!existing && this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
         return { error: `this account already has ${LIMITS.projects} projects. Delete one first` };
       }
       if (!existing) this.sql.exec("INSERT INTO projects(name, summary, updated) VALUES(?, NULL, ?)", called, this.now());
-      if (owner) this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ?", called);
+      this.sql.exec("UPDATE projects SET auto = ? WHERE name = ? AND (auto = 1 OR ?)", owner ? 0 : 1, called, existing ? 0 : 1);
+
       if (summary !== undefined || !existing) this.sql.exec("UPDATE projects SET summary = ? WHERE name = ?", summary ?? null, called);
       if (location !== undefined) this.sql.exec("UPDATE projects SET location = ? WHERE name = ?", location, called);
       if (rename !== undefined && rename !== called) {
@@ -1483,6 +1506,11 @@ export class AccountStore {
         called = rename;
       }
       this.sql.exec("UPDATE projects SET updated = ? WHERE name = ?", this.now(), called);
+      if (by && !existing) {
+        this.sql.exec("UPDATE agents SET project = ? WHERE name = ? AND placed = 0", called, by);
+        this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ? AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.project = projects.name COLLATE NOCASE)", called);
+        this.pruneProjects();
+      }
       return { project: called, projects: list() };
     }
     return { error: "action must be one of list, set, delete" };
