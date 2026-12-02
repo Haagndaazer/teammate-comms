@@ -810,12 +810,10 @@ def queue_wake(session, text, run=None, which=None):
     return done.returncode == 0
 
 
-def spawn_listener(session, env, run=None):
-    """Starts this session's listener as its own process, so it outlives the hook that started it."""
+def detached(arguments, env, run=None):
+    """Starts launch.py with these arguments as its own process, so it outlives the hook that started it."""
     import subprocess
-    if not isinstance(session, str) or not SESSION_RE.match(session):
-        return False
-    command = [sys.executable, str(Path(__file__).resolve().parent.parent / "launch.py"), "codex-listen", session, str(host_pid() or 0)]
+    command = [sys.executable, str(Path(__file__).resolve().parent.parent / "launch.py"), *arguments]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     options = dict(env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     for extra in (getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), 0):
@@ -827,12 +825,31 @@ def spawn_listener(session, env, run=None):
     return False
 
 
-def codex_register(event, env, spawn=spawn_listener, connect=None):
-    """After register in Codex: links the session and starts its listener. Returns the reply the agent should see, or None."""
+def spawn_listener(session, env, run=None):
+    """Starts this session's listener."""
+    if not isinstance(session, str) or not SESSION_RE.match(session):
+        return False
+    return detached(["codex-listen", session, str(host_pid() or 0)], env, run)
+
+
+def say_later(session, line, env, run=None):
+    """Hands the Codex session a line the same way a wake arrives, without holding up the hook."""
+    if not isinstance(session, str) or not SESSION_RE.match(session):
+        return False
+    return detached(["codex-say", session, line], env, run)
+
+
+def codex_register(event, env, spawn=spawn_listener, connect=None, say=say_later):
+    """After register in Codex: links the session, starts its listener and queues one line saying how it went."""
     env = codex_env(env)
+    session = event.get("session_id")
     shown = after_register(event, env, connect)
-    if shown is not None and Store(env).load(event.get("session_id")) is not None:
-        spawn(event.get("session_id"), env)
+    if shown is None:
+        return None
+    if Store(env).load(session) is not None:
+        spawn(session, env)
+    line = "linked for waking" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
+    say(session, f"Teammate Comms notice: {line.rstrip('.')}. No reply needed.", env)
     return shown
 
 
@@ -922,6 +939,10 @@ def main(argv=None, env=None):
     if mode == "codex-listen":
         parent = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0
         return codex_listen(argv[1], parent, env) if len(argv) > 1 and SESSION_RE.match(argv[1]) else 0
+    if mode == "codex-say":
+        if len(argv) > 2 and SESSION_RE.match(argv[1]):
+            queue_wake(argv[1], argv[2])
+        return 0
     if mode in ("register", "listen-start"):
         publish(env)
     try:
@@ -943,12 +964,9 @@ def main(argv=None, env=None):
         return 0
     if mode == "codex-register":
         try:
-            shown = codex_register(event, env)
+            codex_register(event, env)
         except Exception:
-            shown = None
-        if shown is not None:
-            line = "linked for waking" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
-            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": f"Teammate Comms: {line.rstrip('.')}."}}))
+            pass
         return 0
     if mode == "codex-start":
         try:

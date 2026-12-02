@@ -710,6 +710,12 @@ def test_codex():
     check(hooks.queue_wake("thread-1", "x", run=lambda *a, **k: asked.append(1), which=lambda name: None) is False and len(asked) == 1, "and not at all when Codex is not installed")
     check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,
           "a tool reply wrapped in an object is read too")
+    spawned = []
+    check(hooks.say_later("thread-1", "Teammate Comms notice: linked for waking.", {}, run=lambda command, **kw: spawned.append(command)) and spawned[0][2:] == ["codex-say", "thread-1", "Teammate Comms notice: linked for waking."],
+          f"the line after register goes out through the same queue as a wake: {spawned}")
+    check(hooks.say_later("bad id!", "x", {}, run=lambda command, **kw: spawned.append(command)) is False and len(spawned) == 1, "and never for a session id that is not one")
+    said = []
+    check(hooks.codex_register({"session_id": "c9"}, {}, say=lambda *a: said.append(a)) is None and said == [], "a register that did not go through queues nothing")
     with tempfile.TemporaryDirectory() as folder:
         gate = threading.Event()
 
