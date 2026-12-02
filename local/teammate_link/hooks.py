@@ -947,7 +947,8 @@ def main(argv=None, env=None):
         except Exception:
             shown = None
         if shown is not None:
-            sys.stdout.write(json.dumps({"decision": "block", "reason": json.dumps(shown)}))
+            line = "linked for waking" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": f"Teammate Comms: {line.rstrip('.')}."}}))
         return 0
     if mode == "codex-start":
         try:
