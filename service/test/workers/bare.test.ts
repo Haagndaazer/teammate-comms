@@ -44,7 +44,7 @@ describe("a call that changes something answers with success and nothing else", 
     const call = tools();
     expect((await call("group", { action: "list" })).said).toEqual({ groups: [{ name: "team" }] });
     expect((await call("projects", { action: "list" })).said).toEqual({ projects: [{ name: "site", summary: "x" }] });
-    expect((await call("user_availability")).said).toEqual({ state: "away", behaviour: "wait", told: ["Bob"] });
+    expect((await call("user_availability")).said).toEqual({ state: "away", behaviour: "wait" });
   });
 
   it("names what could only partly be done, and gives the reason when refused", async () => {

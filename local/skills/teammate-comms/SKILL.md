@@ -11,7 +11,7 @@ tools of the **comms** server. Their full names end in `_comms__<tool>`.
 | Tool | What it is for |
 |---|---|
 | `register` | join, or take your name back after a restart |
-| `roster` | who is registered, your unread count, whether your user is away |
+| `roster` | who is registered, with project, status and what each waits on |
 | `status` | your own one-line status and project |
 | `send` | a message to an agent, a group (`#name`) or as a reply (`reply_to`) |
 | `inbox` | read your unread items |
@@ -69,7 +69,6 @@ ask.
   except `whoami` needs them.
 - It returns `wake_linked`. `true` means this session will be told when mail arrives;
   that is set up for you and there is nothing more to call.
-- It returns `user`: whether your user is available, leaving or away.
 - If it returns `whats_new`, tell your user those lines once.
 - Leave `kind` out unless you are a hosted cloud agent, in which case pass `cloud`.
 

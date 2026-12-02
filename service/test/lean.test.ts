@@ -14,7 +14,7 @@ describe("trimming a tool reply", () => {
       ],
     };
     expect(lean(roster, { now: NOW })).toEqual({
-      you: "Ada", wake_linked: false, unread: 0, user: { state: "available" },
+      you: "Ada", wake_linked: false, user: { state: "available" },
       agents: [{ name: "Ada", idle_min: 2 }, { name: "Bot", kind: "cloud", project: "site", status: "idle", idle_min: 0, temporary: true }],
     });
   });
@@ -29,12 +29,20 @@ describe("trimming a tool reply", () => {
     };
     expect(lean(inbox)).toEqual({
       messages: [
-        { id: "a", from: "Bob", message: "", at: 5 },
-        { id: "b", kind: "notice", from: "comms-status", priority: "urgent", message: "x", at: 6, deleted: true, reactions: { fire: ["Bob"] } },
+        { id: "a", from: "Bob", message: "" },
+        { id: "b", kind: "notice", from: "comms-status", priority: "urgent", message: "x", deleted: true, reactions: { fire: ["Bob"] } },
       ],
       more: true, unread: 3, quiet_unread: 2, wake_linked: true, user: "away",
     });
     expect(lean({ messages: [], groups: [], addresses: [] })).toEqual({ messages: [], groups: [], addresses: [] });
+    expect(lean(inbox, { only: ["messages", "more"] })).toEqual({
+      messages: [
+        { id: "a", from: "Bob", message: "" },
+        { id: "b", kind: "notice", from: "comms-status", priority: "urgent", message: "x", deleted: true, reactions: { fire: ["Bob"] } },
+      ],
+      more: true,
+    });
+    expect(lean({ agents: [{ name: "Ada" }], you: "Ada", unread: 2, user: "away" }, { only: ["agents"] })).toEqual({ agents: [{ name: "Ada" }] });
   });
 
   it("keeps a user who is leaving or away whole, and what the plugin's register hook reads", () => {

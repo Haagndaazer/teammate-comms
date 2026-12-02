@@ -322,16 +322,16 @@ def test_attachments():
             return shown, fetched
 
         shown, fetched = call(reply())
-        names = [f["name"] for f in shown["saved"]]
+        names = [Path(f).name for f in shown["saved"]]
         check(names == ["Quote.pdf", "setup.exe.blocked"] and shown["not_saved"] == ["tampered.txt"] and len(fetched) == 3,
               f"approved files are saved, a mismatched one is not: {shown}")
-        saved = Path(shown["saved"][0]["path"])
+        saved = Path(shown["saved"][0])
         check(saved.read_bytes() == good and saved.parent == Path(folder) / "attachments" / "Ada" / email, "under the plugin's own attachments folder")
         check(not os.access(saved, os.W_OK), "saved files are read-only")
         if os.name == "nt":
             zone = open(str(saved) + ":Zone.Identifier", "rb").read()
             check(b"ZoneId=3" in zone, "and marked as coming from the internet")
-        check("Do not run these files" in shown["note"] and "url" not in json.dumps(shown) and not list(saved.parent.glob("*.partial")), "the agent sees paths and the keep note, never the addresses")
+        check(sorted(shown) == ["not_saved", "saved"] and "url" not in json.dumps(shown) and not list(saved.parent.glob("*.partial")), "the agent sees only the saved paths, never the addresses")
 
         for label, body, kwargs in [
             ("another agent's name", reply(), {"agent": "Bob"}),
@@ -350,9 +350,11 @@ def test_attachments():
         folder_for_email = Path(folder) / "attachments" / "Ada" / email
         attachments.sweep(env, now=lambda: time.time() + attachments.KEEP_SECONDS - 60)
         check(folder_for_email.is_dir(), "saved files are kept for fourteen days")
-        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada"}, "tool_response": [{"type": "text", "text": json.dumps({"deleted": "cd" * 16})}]}, env)
+        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada", "action": "delete", "id": "cd" * 16}, "tool_response": [{"type": "text", "text": json.dumps({"ok": True})}]}, env)
         check(folder_for_email.is_dir(), "deleting another email's files leaves these")
-        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada"}, "tool_response": [{"type": "text", "text": json.dumps({"deleted": email})}]}, env)
+        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada", "action": "delete", "id": email}, "tool_response": [{"type": "text", "text": json.dumps({"refused": "no"})}]}, env)
+        check(folder_for_email.is_dir(), "a refused delete leaves the saved copies")
+        hooks.after_attachments({"session_id": "s1", "tool_input": {"agent": "ada", "action": "delete", "id": email}, "tool_response": [{"type": "text", "text": json.dumps({"ok": True})}]}, env)
         check(not folder_for_email.exists(), "deleting an email's attachments removes the saved copies, read-only or not")
         call(reply(files=reply()["files"][:1]))
         attachments.sweep(env, now=lambda: time.time() + attachments.KEEP_SECONDS + 60)

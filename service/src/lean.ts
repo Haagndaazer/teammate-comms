@@ -9,14 +9,17 @@ const DEFAULTS: Record<string, readonly unknown[]> = {
   deleted: [false],
   temporary: [false],
   quiet_unread: [0],
+  unread: [0],
 };
 
 const EMPTY_LISTS = new Set(["from", "muted", "skipped", "told"]);
-const INTERNAL = new Set(["seq", "now", "latest"]);
+const INTERNAL = new Set(["seq", "now", "latest", "at", "reply_to", "ref"]);
 const KEEP_NULL = new Set(["link_ticket"]);
 
 export interface LeanOptions {
   keep?: readonly string[];
+  // Top-level fields this reply is made of; every other top-level field is left out.
+  only?: readonly string[];
   now?: number;
 }
 
@@ -53,5 +56,7 @@ export function lean(value: unknown, options: LeanOptions = {}): unknown {
     }
     return out;
   };
-  return walk(value);
+  const made = walk(value);
+  if (!options.only || !plain(made)) return made;
+  return Object.fromEntries(options.only.filter((key) => key in made).map((key) => [key, made[key]]));
 }

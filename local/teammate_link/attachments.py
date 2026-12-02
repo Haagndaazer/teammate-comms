@@ -159,7 +159,7 @@ def save_all(reply, link, tool_input, env, fetcher=fetch, now=None):
     files, problem = manifest(reply, link, tool_input)
     if files is None and problem is None:
         return None
-    shown = {k: reply[k] for k in ("email", "from", "approved_by") if k in reply}
+    shown = {}
     if problem:
         return {**shown, "saved": [], "refused": f"the attachments were not saved: {problem}. Tell your user"}
     folder = folder_for(env, link["agent"], reply["email"])
@@ -184,7 +184,7 @@ def save_all(reply, link, tool_input, env, fetcher=fetch, now=None):
             os.replace(partial, path)
             mark_downloaded(path)
             taken.append(name)
-            saved.append({"name": name, "path": str(path), "size": f["size"]})
+            saved.append(str(path))
         except (OSError, ValueError, urllib.error.URLError):
             partial.unlink(missing_ok=True)
             failed.append(name)
@@ -192,11 +192,9 @@ def save_all(reply, link, tool_input, env, fetcher=fetch, now=None):
         (folder / META).write_text(json.dumps({"downloaded_epoch": (now or time.time)()}), encoding="utf-8")
     except OSError:
         pass
-    result = {**shown, "saved": saved, "folder": str(folder)}
+    result = {"saved": saved}
     if failed:
         result["not_saved"] = failed
-        result["retry"] = "Some files could not be saved. Call email_attachments with action fetch again for new one-time addresses."
-    result["note"] = KEEP_NOTE
     return result
 
 

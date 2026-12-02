@@ -465,6 +465,8 @@ def after_register(event, env, connect=None):
     ticket = reply.pop("link_ticket")
     announced = reply.pop("latest", 0)
     reply.pop("wake", None)
+    reply.pop("user", None)
+    reply.pop("replaced", None)
     reply["wake_linked"] = False
     if ticket is None:
         reply["wake"] = "this service does not link sessions for waking; read mail with inbox"
@@ -533,8 +535,8 @@ def after_attachments(event, env, fetcher=None):
     where = scope(event, env)
     link = where[0].load(where[1]) if where is not None else None
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
-    if isinstance(reply, dict) and "deleted" in reply:
-        attachments.delete_saved(reply, link, env)
+    if isinstance(reply, dict) and tool_input.get("action") == "delete" and (reply.get("ok") is True or "deleted" in reply):
+        attachments.delete_saved({"deleted": tool_input.get("id")}, link, env)
         return None
     if not isinstance(reply, dict) or not isinstance(reply.get("files"), list):
         return None
