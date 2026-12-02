@@ -1,5 +1,6 @@
 import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER, describeApproval, type CloudWakePayload } from "./approvals";
-import { NEWS } from "./news";
+import { MAIL_KINDS, MAIL_PREFS, PREF_OF, type MailKind, type MailPref } from "./mails";
+import { NEWS, newer } from "./news";
 import { WEBHOOK, checkAddress, checkKey, type WakeBody } from "./webhook";
 
 export const LIMITS = {
@@ -9,6 +10,14 @@ export const LIMITS = {
   signIns: 100,
   signInKeepMs: 90 * 86_400_000,
   signInMailsPerHour: 4,
+  noticesQueued: 20,
+  noticeKeepMs: 3 * 86_400_000,
+  senderNoticesPerHour: 1,
+  optionalNoticesPerDay: 12,
+  noticeTries: 3,
+  noticeRetryMs: 3_600_000,
+  senderNoticeHoldMs: 90 * 86_400_000,
+  troubleNoticeHoldMs: 86_400_000,
   scriptsPerHour: 600,
   tempIdleMs: 6 * 3_600_000,
   tempEvictIdleMs: 30 * 60_000,
@@ -233,6 +242,10 @@ const MIGRATIONS: string[][] = [
   ],
   [`ALTER TABLE sends ADD COLUMN inside INTEGER NOT NULL DEFAULT 0`],
   [`ALTER TABLE wakes ADD COLUMN bearer INTEGER NOT NULL DEFAULT 0`],
+  [
+    `CREATE TABLE notices(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE TABLE notice_holds(key TEXT PRIMARY KEY, until INTEGER NOT NULL)`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -300,6 +313,99 @@ export class AccountStore {
 
   setSweepAt(when: number): void {
     this.setMeta("sweep_at", when);
+  }
+
+  private metaText(key: string): string | null {
+    return text(this.rows("SELECT value FROM meta WHERE key = ?", key)[0]?.value);
+  }
+
+  // Which optional emails the person gets. All are on until turned off.
+  mailPrefs(): Record<MailPref, boolean> {
+    let saved: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(this.metaText("mail_prefs") ?? "{}") as unknown;
+      if (parsed && typeof parsed === "object") saved = parsed as Record<string, unknown>;
+    } catch {
+      saved = {};
+    }
+    return Object.fromEntries(MAIL_PREFS.map((pref) => [pref, saved[pref] !== false])) as Record<MailPref, boolean>;
+  }
+
+  setMailPref(pref: unknown, on: unknown): Record<MailPref, boolean> | Refusal {
+    const key = MAIL_PREFS.find((p) => p === pref);
+    if (!key || typeof on !== "boolean") return { error: `key must be one of ${MAIL_PREFS.join(", ")}, and on must be true or false` };
+    const next = { ...this.mailPrefs(), [key]: on };
+    this.setMeta("mail_prefs", JSON.stringify(next));
+    if (!on) for (const kind of MAIL_KINDS) if (PREF_OF[kind] === key) this.sql.exec("DELETE FROM notices WHERE kind = ?", kind);
+    return next;
+  }
+
+  // Queues an email to the person. hold: no second one under the same key until it runs out.
+  mailNotice(kind: MailKind, data: Record<string, unknown>, hold?: { key: string; ms: number; perHour?: number }): void {
+    const pref = PREF_OF[kind];
+    if (pref && !this.mailPrefs()[pref]) return;
+    const now = this.now();
+    if (this.count("SELECT COUNT(*) AS n FROM notices") >= LIMITS.noticesQueued) return;
+    if (hold) {
+      if (this.count("SELECT COUNT(*) AS n FROM notice_holds WHERE key = ? AND until > ?", hold.key, now)) return;
+      if (hold.perHour && !this.rate(`u|notice-${kind}`, Math.floor(now / 3_600_000), hold.perHour)) return;
+    }
+    if (pref) {
+      const day = Math.floor(now / 86_400_000);
+      const [countedDay, counted] = (this.metaText("notice_day") ?? "").split(":").map(Number);
+      const used = countedDay === day ? Number(counted) || 0 : 0;
+      if (used >= LIMITS.optionalNoticesPerDay) return;
+      this.setMeta("notice_day", `${day}:${used + 1}`);
+    }
+    if (hold) {
+      this.sql.exec("INSERT INTO notice_holds(key, until) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET until = excluded.until", hold.key, now + hold.ms);
+    }
+    this.sql.exec("INSERT INTO notices(kind, data, at) VALUES(?, ?, ?)", kind, JSON.stringify(data), now);
+  }
+
+  pendingNotices(): { id: number; kind: MailKind; data: Record<string, unknown> }[] {
+    this.sql.exec("DELETE FROM notices WHERE at < ?", this.now() - LIMITS.noticeKeepMs);
+    return this.rows("SELECT id, kind, data FROM notices ORDER BY id").flatMap((row) => {
+      const kind = MAIL_KINDS.find((k) => k === row.kind);
+      try {
+        return kind ? [{ id: Number(row.id), kind, data: JSON.parse(String(row.data)) as Record<string, unknown> }] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  dropNotice(id: number): void {
+    this.sql.exec("DELETE FROM notices WHERE id = ?", id);
+  }
+
+  dropNotices(): void {
+    this.sql.exec("DELETE FROM notices");
+  }
+
+  // Counts a failed attempt. A notice that keeps failing is given up, so it cannot hold the others back.
+  failNotice(id: number): void {
+    this.sql.exec("UPDATE notices SET tries = tries + 1 WHERE id = ?", id);
+    this.sql.exec("DELETE FROM notices WHERE id = ? AND tries >= ?", id, LIMITS.noticeTries);
+  }
+
+  // When the alarm should try the queued emails again, or 0.
+  noticeDueAt(): number {
+    return this.count("SELECT COUNT(*) AS n FROM notices") ? this.meta("notice_retry_at") : 0;
+  }
+
+  setNoticeRetry(on: boolean): void {
+    this.setMeta("notice_retry_at", on ? this.now() + LIMITS.noticeRetryMs : 0);
+  }
+
+  // Queues one release email when versions came out since the last one. An account starts at the version current when first asked.
+  releaseDue(): void {
+    const latest = NEWS[NEWS.length - 1]?.version;
+    if (!latest) return;
+    const mailed = this.metaText("release_mailed");
+    if (mailed !== null && !newer(latest, mailed)) return;
+    this.setMeta("release_mailed", latest);
+    if (mailed !== null) this.mailNotice("release", { after: mailed });
   }
 
   empty(): boolean {
@@ -1468,6 +1574,7 @@ export class AccountStore {
       const off = fails >= WEBHOOK.failuresToStop;
       this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, fails = ?, off = ?, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, fails, off ? 1 : 0, agent);
       if (!off) return [];
+      this.mailNotice("wake", { agent, fails, unread: this.unreadAll(agent) });
       return this.tellAgents(
         "notice-wake", WAKE_SENDER,
         `Wake requests for the hosted agent ${agent} failed ${fails} times in a row and are now turned off. Tell your user: they can fix or clear the address on the dashboard.`,
@@ -1671,6 +1778,7 @@ export class AccountStore {
     return {
       exported_at: this.now(),
       user: this.user(),
+      emails_to_you: this.mailPrefs(),
       agents: this.roster(),
       groups: this.rows("SELECT name, topic, creator, created FROM groups ORDER BY name").map((g) => ({
         name: String(g.name), topic: text(g.topic), creator: text(g.creator), created: Number(g.created),
@@ -1705,6 +1813,7 @@ export class AccountStore {
       projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
       approvals: this.pendingApprovals(),
       signins: this.signIns(),
+      notifications: this.mailPrefs(),
       news: NEWS,
     };
   }
@@ -1737,6 +1846,7 @@ export class AccountStore {
       } else {
         this.sql.exec("DELETE FROM approvals WHERE (state != 'pending' AND decided < ?) OR (state = 'pending' AND expires < ?)", now - APPROVALS.keepMs, now - APPROVALS.keepMs);
         this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
+        this.sql.exec("DELETE FROM notice_holds WHERE until < ?", now);
         this.setMeta("messages_total", this.count("SELECT COUNT(*) AS n FROM deliveries"));
         this.setMeta("posts_total", this.count("SELECT COUNT(*) AS n FROM posts"));
       }

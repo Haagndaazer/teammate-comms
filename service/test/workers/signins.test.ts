@@ -157,7 +157,7 @@ describe("removing a sign-in", () => {
 describe("the email about a new sign-in", () => {
   it("goes to the person for every sign-in after the first, a few an hour at most", async () => {
     const account = fresh();
-    const sent: { from: string; to: string; subject: string; text: string }[] = [];
+    const sent: { from: { email: string }; to: string; subject: string; text: string }[] = [];
     await setEnv(account, {
       WORKOS_API_KEY: "sk_test", MAIL_DOMAIN: "mail.example", PUBLIC_ORIGIN: "https://comms.example",
       EMAIL: { async send(message: (typeof sent)[number]) { sent.push(message); } },
@@ -169,15 +169,16 @@ describe("the email about a new sign-in", () => {
     await account.seeSignIn({ id: A, kind: "app", subject: "user_01ABC", ...SEEN });
     await account.seeSignIn({ id: A, kind: "app", subject: "user_01ABC", ...SEEN });
     await account.seeSignIn({ id: B, kind: "dashboard", subject: "user_01ABC", label: "Mozilla/5.0\r\nBcc: x@evil.example", place: "Lyon, FR" });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ from: "security@mail.example", to: "me@example.com", subject: "New sign-in to Teammate Comms" });
-    expect(sent[0]!.text).toContain("Approximate location: Lyon, FR");
-    expect(sent[0]!.text).toContain("App: Mozilla/5.0 Bcc: x@evil.example");
-    expect(sent[0]!.text).toContain("https://comms.example/app");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[0]!.subject).toBe("Welcome to Teammate Comms");
+    expect(sent[1]).toMatchObject({ from: { email: "security@mail.example" }, to: "me@example.com", subject: "New sign-in to Teammate Comms" });
+    expect(sent[1]!.text).toContain("Approximate location: Lyon, FR");
+    expect(sent[1]!.text).toContain("App: Mozilla/5.0 Bcc: x@evil.example");
+    expect(sent[1]!.text).toContain("https://comms.example/app");
     for (let i = 0; i < 8; i++) await account.seeSignIn({ id: i.toString(16).padStart(32, "c"), kind: "app", subject: "user_01ABC" });
-    await vi.waitFor(() => expect(sent).toHaveLength(LIMITS.signInMailsPerHour));
+    await vi.waitFor(() => expect(sent).toHaveLength(LIMITS.signInMailsPerHour + 1));
     await new Promise((done) => setTimeout(done, 100));
-    expect(sent).toHaveLength(LIMITS.signInMailsPerHour);
+    expect(sent).toHaveLength(LIMITS.signInMailsPerHour + 1);
   });
 
   it("is skipped quietly when sending is not set up or the address is unknown", async () => {

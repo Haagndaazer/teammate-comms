@@ -4,7 +4,7 @@ export const EMAIL = {
   maxAddresses: 50,
   maxListEntries: 100,
   maxSendTo: 20,
-  sendPerDay: 20,
+  sendPerDay: 50,
   maxSendPerDay: 200,
   outsideMb: 15,
   agentMb: 20,

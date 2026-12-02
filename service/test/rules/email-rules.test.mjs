@@ -294,7 +294,7 @@ test("sending config: lists, limits and their refusals", () => {
     { send_to: ["ada@agents.example.com", "boss@example.com"], send_per_day: 5 });
   const ada = out.addresses["ada@agents.example.com"];
   const bot = out.addresses["bot@agents.example.com"];
-  assert.deepEqual([ada.agentsFrom, ada.sendTo, ada.sendPerDay], [["bot@agents.example.com"], [], 20]);
+  assert.deepEqual([ada.agentsFrom, ada.sendTo, ada.sendPerDay], [["bot@agents.example.com"], [], 50]);
   assert.deepEqual([bot.sendTo, bot.sendPerDay], [["ada@agents.example.com", "boss@example.com"], 5]);
   assert.equal(attachmentLimit(ada, "bot@agents.example.com"), 20);
   assert.equal(attachmentLimit(ada, "jo@client.example"), 15);

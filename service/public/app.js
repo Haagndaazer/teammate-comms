@@ -1,7 +1,14 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const TABS = ["overview", "email", "devices", "groups", "account"];
+const TABS = ["overview", "email", "devices", "groups", "notifications", "account"];
+const MAILS = [
+  { key: "releases", title: "New versions", text: "What changed when a new version comes out. At most one a day." },
+  { key: "senders", title: "New senders", text: "Someone you have not approved emailed one of your agents. Once per sender." },
+  { key: "trouble", title: "Agent trouble", text: "An agent used all of its email sends for the day, its mailbox is full, or its wake address was turned off after failing. At most one a day for each." },
+  { title: "Security", text: "A new device or app signed in to your account.", why: "Always sent, so a sign-in you did not make cannot go unnoticed." },
+  { title: "Account", text: "A welcome when the account is created, and a confirmation when it is deleted.", why: "Always sent. Each goes out once." },
+];
 let state = null;
 let timer = null;
 let savedTimer = null;
@@ -347,6 +354,23 @@ function renderSignIns(signins) {
   ])));
 }
 
+function renderMails(prefs) {
+  const body = (m) => el("div", { class: "body" }, [
+    el("div", { class: "title", text: m.title }),
+    el("div", { class: "soft small", text: m.text }),
+    m.why ? el("div", { class: "soft small", text: m.why }) : null,
+  ]);
+  if (!$("mails-always").childElementCount) {
+    replace($("mails-always"), MAILS.filter((m) => !m.key).map((m) => el("div", { class: "row" }, [body(m), tag("always sent")])));
+    replace($("mails-optional"), MAILS.filter((m) => m.key).map((m) => {
+      const box = el("input", { type: "checkbox", id: `mail-${m.key}` });
+      box.addEventListener("change", () => save("/api/notifications", { key: m.key, on: box.checked }));
+      return el("div", { class: "row" }, [body(m), el("label", { class: "check" }, [box, document.createTextNode("Send me these")])]);
+    }));
+  }
+  for (const m of MAILS.filter((x) => x.key)) $(`mail-${m.key}`).checked = prefs[m.key] !== false;
+}
+
 function render() {
   $("account").textContent = `Account ${state.account.slice(0, 8)}`;
   $("stage").textContent = state.stage;
@@ -358,6 +382,7 @@ function render() {
   renderProjects(state.projects);
   renderEmail(state.email, state.agents, false);
   renderSignIns(state.signins || []);
+  renderMails(state.notifications || {});
   $("service-line").textContent = `Service version ${state.version}`;
   replace($("news"), state.news.map((n) => el("li", { text: `${n.version}: ${n.note}` })));
   $("app").hidden = false;

@@ -1,5 +1,5 @@
 import type { AccountStore, Refusal, Sql } from "./account-store";
-import { refused } from "./account-store";
+import { LIMITS, refused } from "./account-store";
 import { EMAIL, EmailConfigError, attachmentLimit, cleanLine, declaresAutomatic, htmlToText, onList, parseAddress, parseEmailConfig, senderIdentity, splitRecipient } from "./email-rules.js";
 
 export const EMAIL_SENDER = "comms-email";
@@ -467,12 +467,14 @@ export class EmailStore {
       return { retry: "rate" };
     }
     const emailShare = this.count("SELECT COUNT(*) AS n FROM emails e JOIN deliveries d ON d.post = e.post WHERE d.read_at IS NULL");
-    const full = this.waiting(target.address) >= MAIL.waiting
-      || (!mail.listed && this.waiting(target.address, true) >= MAIL.waitingUnlisted)
+    const fullForAll = this.waiting(target.address) >= MAIL.waiting
       || this.agentWaiting(target.owner.name) >= MAIL.agentWaiting
       || emailShare >= this.account.postCap() * MAIL.share
       || this.account.storageFull();
-    if (full) {
+    if (fullForAll || (!mail.listed && this.waiting(target.address, true) >= MAIL.waitingUnlisted)) {
+      if (fullForAll) {
+        this.account.mailNotice("full", { agent: target.owner.name, address: target.address }, { key: `full|${target.address}`, ms: LIMITS.troubleNoticeHoldMs });
+      }
       this.tally(target.address, "refused", "full");
       return { retry: "full" };
     }
@@ -531,6 +533,11 @@ export class EmailStore {
     );
     if (mail.hash) this.sql.exec("INSERT OR IGNORE INTO email_seen(hash, at) VALUES(?, ?)", mail.hash, now);
     this.tally(target.address, "delivered");
+    if (!mail.listed && !mail.internal) {
+      this.account.mailNotice("sender", { agent: target.owner.name, from: mail.from, to: target.shown }, {
+        key: `sender|${target.address}|${mail.from}`, ms: LIMITS.senderNoticeHoldMs, perHour: LIMITS.senderNoticesPerHour,
+      });
+    }
     return { accept: true, agent: target.owner.name };
   }
 
@@ -744,6 +751,7 @@ export class EmailStore {
       }
       const day = now - 86_400_000;
       if (this.count("SELECT COUNT(*) AS n FROM sends WHERE address = ? AND at > ?", sender.address, day) >= sender.entry.sendPerDay) {
+        this.account.mailNotice("limit", { agent, address: sender.address, limit: sender.entry.sendPerDay }, { key: `limit|${sender.address}`, ms: LIMITS.troubleNoticeHoldMs });
         return { error: `${sender.address} has sent its ${sender.entry.sendPerDay} emails for today. Nothing was sent` };
       }
       if (this.count("SELECT COUNT(*) AS n FROM sends WHERE inside = 0 AND at > ?", day) >= SEND.accountPerDay) {

@@ -226,8 +226,8 @@ describe("messages", () => {
     const account = fresh();
     const store = await storeOf(account, { now: 0 });
     await runInDurableObject(account, async () => {
-      expect(store.version()).toBe(10);
-      expect(store.migrate()).toBe(10);
+      expect(store.version()).toBe(11);
+      expect(store.migrate()).toBe(11);
     });
   });
 });

@@ -3,7 +3,8 @@ import {
   clearCookie, mintSession, mintState, pkce, readCookie, readSession, readState, safeNext, setCookie, shouldReissue,
   DEVICE_COOKIE, DEVICE_SECONDS, SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
 } from "./session";
-import { sameText, usable } from "./signed";
+import { MAIL_PREFS, prefWords } from "./mails";
+import { sameText, usable, verify } from "./signed";
 import { describeRequest, newSignInId, type Seen } from "./signin";
 import type { Stage, StageEnv } from "./stage";
 import { authorizeUrl, exchange, type Fetcher } from "./workos";
@@ -19,7 +20,7 @@ export const HTML_HEADERS: Record<string, string> = {
 const ACTIONS = new Set([
   "user", "agents/remove", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
   "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke", "signins/revoke",
-  "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete",
+  "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete", "notifications",
 ]);
 const BODY_BYTES = 16_384;
 
@@ -29,6 +30,8 @@ export interface WebParts {
   // Notes a dashboard sign-in. revoked: the person removed this browser, so it must be noted afresh.
   signedIn?(env: StageEnv, accountId: string, about: Seen & { id: string; subject: string }): Promise<{ revoked: boolean }>;
   asset(env: StageEnv, request: Request, path: string): Promise<Response>;
+  // Turns one kind of email off for the account a signed link names. true when it is off.
+  unsubscribe?(env: StageEnv, id: string, pref: string): Promise<boolean>;
   fetcher?: Fetcher;
   version: string;
 }
@@ -44,6 +47,16 @@ function redirect(to: string, cookies: string[] = []): Response {
   const headers = new Headers({ location: to, ...HTML_HEADERS });
   for (const cookie of cookies) headers.append("set-cookie", cookie);
   return new Response(null, { status: 302, headers });
+}
+
+function page(status: number, title: string, text: string, button: string | null = null): Response {
+  const safe = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
+    + `<meta name="robots" content="noindex"><title>${safe(title)} · Teammate Comms</title><link rel="stylesheet" href="/app.css"></head>`
+    + `<body class="landing"><main><p class="mark">Teammate Comms</p><h1>${safe(title)}</h1><p class="lede">${safe(text)}</p>`
+    + (button ? `<form method="post"><p class="actions"><button type="submit" class="primary">${safe(button)}</button></p></form>` : "")
+    + `<p class="actions"><a class="button" href="/app#notifications">Manage emails on the dashboard</a></p></main></body></html>`;
+  return new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8", ...HTML_HEADERS } });
 }
 
 // Why a state-changing request is refused, or null when it may proceed.
@@ -102,11 +115,27 @@ async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: W
 export async function serveWeb(request: Request, env: StageEnv, stage: Stage, parts: WebParts): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const web = path.startsWith("/auth/") || path.startsWith("/api/") || path.startsWith("/approve/");
+  const web = path.startsWith("/auth/") || path.startsWith("/api/") || path.startsWith("/approve/") || path === "/unsubscribe";
   if (!web) return null;
   const now = Math.floor(Date.now() / 1000);
   const ready = stage.issuer !== null && (await usable(env.SESSION_KEY)) && Boolean(env.WORKOS_CLIENT_ID) && Boolean(env.WORKOS_API_KEY);
   if (!ready) return json({ error: "the dashboard is not set up on this stage" }, 503);
+
+  if (path === "/unsubscribe") {
+    if (request.method !== "GET" && request.method !== "POST") return json({ error: "use GET or POST" }, 405);
+    const claims = await verify("unsub", [env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], url.searchParams.get("t"));
+    const pref = MAIL_PREFS.find((p) => p === claims?.k);
+    const id = typeof claims?.d === "string" && /^[0-9a-f]{64}$/.test(claims.d) ? claims.d : null;
+    if (!pref || !id || claims?.s !== stage.name || !parts.unsubscribe) {
+      return page(400, "This link is not valid", "Sign in to the dashboard to choose which emails you get.");
+    }
+    const words = prefWords(pref);
+    if (request.method === "GET") return page(200, `Turn off ${words}?`, "You can turn them back on at any time on the dashboard.", `Turn off ${words}`);
+    const off = await parts.unsubscribe(env, id, pref).catch(() => false);
+    return off
+      ? page(200, `You will get no more ${words}`, "You can turn them back on at any time on the dashboard.")
+      : page(500, "That did not work", "Try again in a moment, or turn them off on the dashboard.");
+  }
 
   if (path === "/auth/login" && request.method === "GET") {
     const made = await pkce();

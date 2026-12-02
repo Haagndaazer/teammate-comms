@@ -4,8 +4,9 @@ import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
 import { senderIdentity } from "./email-rules.js";
 import { EmailStore, type Outcome, type RawSettings } from "./email-store";
 import type { SendCap } from "./directory";
+import { compose, MAIL_PREFS, PREF_OF, type MailKind } from "./mails";
 import { newsSince } from "./news";
-import { randomToken } from "./signed";
+import { randomToken, sign } from "./signed";
 import { challenge, checkAddress, checkKey, deliver } from "./webhook";
 import { revokeApp, userEmail, type Fetcher } from "./workos";
 
@@ -59,6 +60,9 @@ export class Account extends DurableObject<Record<string, unknown>> {
   fetcher: Fetcher = (url, init) => fetch(url, init);
   // Set by tests; in the Worker the breaker is asked through the SENDCAP binding.
   sendAllowed: (() => Promise<boolean>) | null = null;
+  private flushing = false;
+  private flushAgain = false;
+  private generation = 0;
 
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
     super(ctx, env);
@@ -78,7 +82,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   // One alarm serves every timed job: it is set to the earliest thing due.
   private async arm(): Promise<void> {
-    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt(), this.store.tempDueAt()].filter((at) => at > 0);
+    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt(), this.store.tempDueAt(), this.store.noticeDueAt()].filter((at) => at > 0);
     if (due.length) await this.ctx.storage.setAlarm(Math.max(Math.min(...due), Date.now()));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -217,6 +221,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       dedupe: (_identity, _messageId, address) => (seen ? `${seen}:${address}` : null),
     });
     if ("accept" in done && done.agent) this.tell(done.agent);
+    this.ctx.waitUntil(this.flushNotices());
     return done;
   }
 
@@ -280,7 +285,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const print = await sha256(JSON.stringify([input?.to, input?.subject, input?.body, Array.isArray(input?.attachments) ? input.attachments.length : 0]));
     const sender = (this.env as { EMAIL?: { send(message: object): Promise<unknown> } }).EMAIL;
     const done = this.mail.prepareSend(who.agent, input ?? {}, { request, print, id: hexId(), hashes: new Map() }, Boolean(sender));
-    if (refused(done)) return done;
+    if (refused(done)) {
+      this.ctx.waitUntil(this.flushNotices());
+      return done;
+    }
     if (!("outside" in done)) {
       const { told, ...result } = done as { told?: string };
       if (told) this.tell(told);
@@ -320,36 +328,100 @@ export class Account extends DurableObject<Record<string, unknown>> {
   // Reached only from the Worker, for a verified token or a completed dashboard sign-in.
   async seeSignIn(about: SignInSeen): Promise<{ revoked: boolean }> {
     const seen = this.store.seeSignIn(about?.id, about ?? {});
-    if (seen.fresh && !seen.first) this.ctx.waitUntil(this.mailSignIn(about));
+    if (seen.fresh) {
+      if (seen.first) {
+        this.store.releaseDue();
+        this.store.mailNotice("welcome", {});
+      } else if (this.store.signInMailAllowed()) {
+        this.store.mailNotice("signin", { kind: about.kind, label: about.label, place: about.place, at: Date.now() });
+      }
+      this.ctx.waitUntil(this.flushNotices());
+    }
     return { revoked: seen.revoked };
   }
 
-  private async mailSignIn(about: SignInSeen): Promise<void> {
+  private mailer(): { sender: { send(message: object): Promise<unknown> }; domain: string; key: string; origin: string } | null {
     const sender = (this.env as { EMAIL?: { send(message: object): Promise<unknown> } }).EMAIL;
     const { MAIL_DOMAIN: domain, WORKOS_API_KEY: key, PUBLIC_ORIGIN: origin } = this.env as Record<string, string | undefined>;
+    return sender && domain && key && origin ? { sender, domain, key, origin } : null;
+  }
+
+  private async personAddress(key: string): Promise<string | null> {
     const subject = this.store.subject();
-    if (!sender || !domain || !key || !origin || !subject || !this.store.signInMailAllowed()) return;
+    return subject ? userEmail(subject, key, this.fetcher) : null;
+  }
+
+  // sent: delivered, or there was nothing to say. denied: the service may not send now. failed: the sending service refused it.
+  private async sendMail(to: string, kind: MailKind, data: Record<string, unknown>, via: NonNullable<ReturnType<Account["mailer"]>>): Promise<"sent" | "denied" | "failed"> {
+    const pref = PREF_OF[kind];
+    const token = pref ? await sign("unsub", this.env.SESSION_KEY, { d: this.ctx.id.toString(), k: pref, s: String(this.env.STAGE ?? "") }) : null;
+    if (pref && !token) return "sent";
+    const mail = compose(kind, data, { origin: via.origin, domain: via.domain, unsubscribe: token ? `${via.origin}/unsubscribe?t=${token}` : null });
+    if (!mail) return "sent";
     const cap = (this.env as { SENDCAP?: DurableObjectNamespace<SendCap> }).SENDCAP;
     const allowed = this.sendAllowed ? await this.sendAllowed() : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
-    if (!allowed) return;
-    const to = await userEmail(subject, key, this.fetcher);
-    if (!to) return;
-    const shown = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/[^\x20-\x7e\u00a0-\uffff]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) : "unknown");
-    const text = [
-      `A new ${about.kind === "dashboard" ? "sign-in to your Teammate Comms dashboard" : "app was connected to your Teammate Comms account"}.`,
-      "",
-      `App: ${shown(about.label)}`,
-      `Approximate location: ${shown(about.place)}`,
-      `Time: ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC`,
-      "",
-      "If this was you, there is nothing to do.",
-      `If it was not, open ${origin}/app, remove it under "Signed-in devices", and change the password of the account you sign in with.`,
-    ].join("\n");
+    if (!allowed) return "denied";
     try {
-      await sender.send({ from: `security@${domain}`, to, subject: "New sign-in to Teammate Comms", text });
+      await via.sender.send({ ...mail, to });
+      return "sent";
     } catch {
+      return "failed";
+    }
+  }
+
+  // Sends the emails queued for the person. One that cannot be sent now stays queued and is tried again by the alarm.
+  private async flushNotices(): Promise<void> {
+    if (this.flushing) {
+      this.flushAgain = true;
       return;
     }
+    this.flushing = true;
+    try {
+      do {
+        this.flushAgain = false;
+        await this.flushOnce();
+      } while (this.flushAgain);
+      await this.arm();
+    } catch (e) {
+      console.error("notice email failed", e instanceof Error ? e.name : "error");
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private async flushOnce(): Promise<void> {
+    const generation = this.generation;
+    const waiting = this.store.pendingNotices();
+    if (!waiting.length) return;
+    const via = this.mailer();
+    if (!via) {
+      this.store.dropNotices();
+      return;
+    }
+    const to = await this.personAddress(via.key);
+    if (generation !== this.generation) return;
+    if (!to) {
+      this.store.setNoticeRetry(true);
+      return;
+    }
+    let left = false;
+    for (const notice of waiting) {
+      const outcome = await this.sendMail(to, notice.kind, notice.data, via);
+      if (generation !== this.generation) return;
+      if (outcome === "sent") this.store.dropNotice(notice.id);
+      else if (outcome === "failed") this.store.failNotice(notice.id);
+      if (outcome === "denied") {
+        left = true;
+        break;
+      }
+      if (outcome === "failed") left = true;
+    }
+    this.store.setNoticeRetry(left);
+  }
+
+  // Reached only from the Worker, for a signed link in an email. true when the kind is now off.
+  async unsubscribe(pref: unknown): Promise<boolean> {
+    return MAIL_PREFS.some((p) => p === pref) && !refused(this.store.setMailPref(pref, false));
   }
 
   // Reached only from the Worker, for a person signed in to the dashboard of this account.
@@ -386,6 +458,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
         }
         return this.mail.setSettings(input.address, merged);
       }
+      case "notifications":
+        return this.store.setMailPref(input.key, input.on);
       case "approval":
         return this.store.approval(input.id) ?? { error: "there is nothing to approve here: the request was already decided, or it expired" };
       case "user": {
@@ -492,11 +566,15 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return { ...this.store.exportAll(), email: { username: this.mail.username(), addresses: this.mail.list() } };
       case "account/delete": {
         if (input.confirm !== "DELETE") return { error: 'type DELETE to confirm. This erases every agent, message, group, project, address and file of this account' };
+        const via = this.mailer();
+        const to = via ? await this.personAddress(via.key).catch(() => null) : null;
+        this.generation++;
         for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
         this.store.migrate();
         this.store.revokeSessions();
+        if (via && to) this.ctx.waitUntil(this.sendMail(to, "deleted", { at: Date.now() }, via).catch(() => undefined));
         return { deleted: true };
       }
       default:
@@ -742,11 +820,15 @@ export class Account extends DurableObject<Record<string, unknown>> {
       if (due && now >= due) {
         const more = this.store.sweep();
         this.mail.sweep();
+        this.store.releaseDue();
         this.store.setSweepAt(this.store.empty() ? 0 : now + (more ? 1_000 : LINK.sweepEveryMs));
       }
     } catch (e) {
       failed = true;
       console.error("sweep failed", e instanceof Error ? e.name : "error");
+    }
+    try {
+      await this.flushNotices();
     } finally {
       if (failed) await this.ctx.storage.setAlarm(Date.now() + LINK.retryMs);
       else await this.arm();

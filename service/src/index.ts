@@ -177,6 +177,10 @@ const app = createApp({
     },
     validAfter: (env, accountId, signIn) => accountOf(env, accountId).sessionsValidAfter(signIn),
     signedIn: (env, accountId, about) => accountOf(env, accountId).seeSignIn({ ...about, kind: "dashboard" }),
+    async unsubscribe(env, id, pref) {
+      const namespace = (env as Env).ACCOUNT;
+      return namespace.get(namespace.idFromString(id)).unsubscribe(pref);
+    },
     async asset(env, request, path) {
       const assets = (env as Env).ASSETS;
       if (!assets) return new Response("not found", { status: 404 });

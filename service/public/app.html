@@ -23,6 +23,7 @@
       <a href="#email" data-nav="email"><span>Email</span><span id="count-email" class="soft small"></span></a>
       <a href="#devices" data-nav="devices"><span>Devices</span><span id="count-devices" class="soft small"></span></a>
       <a href="#groups" data-nav="groups"><span>Groups and projects</span><span></span></a>
+      <a href="#notifications" data-nav="notifications"><span>Notifications</span><span></span></a>
       <a href="#account" data-nav="account"><span>Account</span><span></span></a>
     </nav>
 
@@ -112,6 +113,21 @@
             <label class="field wide">Summary <input id="project-summary" maxlength="500"></label>
             <button type="submit">Add or update</button>
           </form>
+        </section>
+      </div>
+
+      <div data-tab="notifications" class="page" hidden>
+        <div>
+          <h1>Emails we send you</h1>
+          <p class="soft">These go to the address you sign in with. This is the whole list: there is no marketing, and requests for approval are never emailed. They wait under Needs you on the overview.</p>
+        </div>
+        <section class="card flush" aria-labelledby="mails-optional-title">
+          <div class="head pad"><h2 id="mails-optional-title">You choose</h2></div>
+          <div id="mails-optional"></div>
+        </section>
+        <section class="card flush" aria-labelledby="mails-always-title">
+          <div class="head pad"><h2 id="mails-always-title">Always sent</h2><span class="soft small">These cannot be turned off.</span></div>
+          <div id="mails-always"></div>
         </section>
       </div>
 

@@ -12,7 +12,7 @@ const TOPICS: Record<string, (origin: string) => string> = {
   approvals: () =>
     "Some changes only the user may make: taking over a name from another device, giving an agent an email address or new senders, setting a hosted agent's wake address. The agent asks, the user gets a link that works once for 15 minutes, and nothing changes until they approve while signed in. Pending requests also show at the top of the dashboard.",
   dashboard: (origin) =>
-    `The dashboard is at ${origin}/app. Overview: what needs the user, their availability, and every agent with its status. Email: addresses and who may write to them. Devices: every sign-in, removable. Groups and projects. Account: download all data, sign out everywhere, delete the account.`,
+    `The dashboard is at ${origin}/app. Overview: what needs the user, their availability, and every agent with its status. Email: addresses and who may write to them. Devices: every sign-in, removable. Groups and projects. Notifications: the emails the service sends the user, with switches for the ones that can be turned off (new versions, new senders, agent trouble); sign-in and account emails are always sent. Account: download all data, sign out everywhere, delete the account.`,
   privacy: (origin) =>
     `Messages, files and settings are stored per account and are not shared between accounts. The user can download everything or delete the account from the dashboard. Details: ${origin}/privacy and ${origin}/terms.`,
   troubleshooting: () =>

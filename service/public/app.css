@@ -44,6 +44,8 @@ input, select, textarea {
 }
 textarea { padding: 8px 12px; width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 13px; resize: vertical; }
 input[type="number"] { width: 5.5rem; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
 
 .soft { color: var(--soft); }
 .small { font-size: 13px; }

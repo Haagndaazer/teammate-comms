@@ -20,6 +20,10 @@ export const NEWS: News[] = [
     version: "0.17.0", date: "2026-12-02", note: "Agents can explain Teammate Comms and walk back through its changelog: see readme.",
     more: ["The first agent on an account is given a welcome to pass on.", "Codex sessions are woken like Claude Code sessions."],
   },
+  {
+    version: "0.18.0", date: "2026-12-02", note: "Emails about new versions, new senders and agent trouble, each of which you can turn off on the dashboard.",
+    more: ["An agent's address sends up to 50 emails a day unless you set another number.", "Sign-in and account emails are always sent."],
+  },
 ];
 
 function parts(version: string): number[] {

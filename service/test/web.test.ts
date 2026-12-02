@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { uuidv5 } from "../src/auth";
 import { DEVICE_COOKIE, mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
+import { sign } from "../src/signed";
 import type { StageEnv } from "../src/stage";
 import type { Fetcher } from "../src/workos";
 
@@ -17,6 +18,7 @@ const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("="
 
 function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: string[] } = {}) {
   const seen: Record<string, unknown>[] = [];
+  const off: { id: string; pref: string }[] = [];
   const calls: { account: string; action: string; input: Record<string, unknown> }[] = [];
   const app = createApp({
     keysFor: () => { throw new Error("not used"); },
@@ -35,12 +37,16 @@ function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: st
         seen.push({ account, ...about });
         return { revoked: overrides.revoked?.includes(about.id) === true };
       },
+      unsubscribe: async (_env, id, pref) => {
+        off.push({ id, pref });
+        return true;
+      },
       asset: async (_env, _request, path) => new Response(`asset ${path}`, { headers: { "content-type": "text/html" } }),
       fetcher: overrides.fetcher ?? (async () => new Response(JSON.stringify({ user: { id: "user_01ABC" }, access_token: token("user_01ABC") }))),
     },
   });
   const call = (path: string, init: RequestInit = {}, with_: StageEnv = env) => app(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }), with_, ctx);
-  return { call, calls, seen };
+  return { call, calls, seen, off };
 }
 
 const cookies = (response: Response) => response.headers.getSetCookie();
@@ -111,7 +117,7 @@ describe("signing in to the dashboard", () => {
     const same = build();
     expect(valueOf(await again(same, id), DEVICE_COOKIE)).toBe(id);
     expect(same.seen.map((s) => s.id)).toEqual([id]);
-    const removed = { call: later, calls: [], seen: after };
+    const removed = { call: later, calls: [], seen: after, off: [] };
     const fresh = valueOf(await again(removed, id), DEVICE_COOKIE);
     expect(fresh).toMatch(/^[0-9a-f]{32}$/);
     expect(fresh).not.toBe(id);
@@ -229,6 +235,33 @@ describe("dashboard requests", () => {
     expect(everywhere.status).toBe(200);
     expect(cookies(everywhere).some((c) => c.startsWith(`${SESSION_COOKIE}=;`))).toBe(true);
     expect(calls.at(-1)).toMatchObject({ action: "sessions/revoke" });
+  });
+
+  it("turns one kind of email off from a signed link, only on a POST, with no sign-in", async () => {
+    const { call, off } = build();
+    const id = "d".repeat(64);
+    const good = await sign("unsub", KEY, { d: id, k: "releases", s: "staging" });
+    const shown = await call(`/unsubscribe?t=${good}`);
+    expect(shown.status).toBe(200);
+    expect(await shown.text()).toContain('<form method="post">');
+    expect(shown.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(off).toEqual([]);
+    const done = await call(`/unsubscribe?t=${good}`, { method: "POST", body: "List-Unsubscribe=One-Click", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(done.status).toBe(200);
+    expect(await done.text()).toContain("no more release emails");
+    expect(off).toEqual([{ id, pref: "releases" }]);
+    for (const bad of [
+      await sign("unsub", KEY, { d: id, k: "security", s: "staging" }),
+      await sign("unsub", KEY, { d: id, k: "releases", s: "production" }),
+      await sign("unsub", KEY, { d: "not-an-id", k: "releases", s: "staging" }),
+      await sign("unsub", "x".repeat(48), { d: id, k: "releases", s: "staging" }),
+      await sign("session", KEY, { d: id, k: "releases", s: "staging" }),
+      "",
+    ]) {
+      expect((await call(`/unsubscribe?t=${bad}`, { method: "POST" })).status).toBe(400);
+    }
+    expect((await call(`/unsubscribe?t=${good}`, { method: "DELETE" })).status).toBe(405);
+    expect(off).toHaveLength(1);
   });
 
   it("leaves the MCP and health routes as they were", async () => {
