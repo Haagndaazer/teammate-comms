@@ -52,6 +52,7 @@ describe("storage version 3", () => {
       sql.exec("ALTER TABLE agents DROP COLUMN temp");
       sql.exec("ALTER TABLE agents DROP COLUMN needs");
       sql.exec("ALTER TABLE agents DROP COLUMN signin");
+      sql.exec("ALTER TABLE agents DROP COLUMN placed");
       sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
         recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
       sql.exec("INSERT INTO agents(name, key_hash, instance, kind, created, seen) VALUES('ada', 'h', 'i', 'local', 1, 1), ('bob', 'h', 'i', 'local', 1, 1)");
@@ -59,7 +60,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(11);
+      expect(store.migrate()).toBe(12);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });
@@ -417,8 +418,8 @@ describe("projects", () => {
     expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory", summary: "Updated" }] });
     expect(await account.projects(ada, { action: "set", name: "bad/name", summary: "x" })).toHaveProperty("error");
     expect(await account.projects(ada, { action: "set", name: "ok", summary: "x".repeat(LIMITS.projectSummaryChars + 1) })).toHaveProperty("error");
-    expect(await account.projects(ada, { action: "delete", name: "nope" })).toHaveProperty("error");
-    expect(await account.projects(ada, { action: "delete", name: "VIBE MEMORY" })).toMatchObject({ deleted: "Vibe Memory", projects: [] });
+    expect(await account.projects(ada, { action: "delete", name: "VIBE MEMORY" })).toHaveProperty("error");
+    expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory" }] });
     expect(await account.projects(ada, { action: "explode" })).toHaveProperty("error");
   });
 });

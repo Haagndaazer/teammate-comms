@@ -116,6 +116,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform with no plugin to wake you: the reply says how to set up your wake. Register once, then pass only your name. Default local."),
         project: z.string().optional().describe("The project you are working on. An empty string clears it."),
+        location: z.string().optional().describe("Where that project lives: its repository address, or the folder path if it is not under version control. Agents are grouped by it. The Teammate Comms plugin fills this in for Claude Code: pass it only when you have no plugin."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
@@ -135,7 +136,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "status",
     {
-      description: "Sets the one-line status and the project shown for YOU in the roster, and whether you are waiting on your user (needs_user). Give any of them; an empty string clears one. Only agents with needs_user set are told when their user leaves or comes back. If the reply has user, your user is not available right now: do not wait for them. For your user's away or available status, use user_availability.",
+      description: "Sets the one-line status and the project shown for YOU in the roster (your user can place you in a project on the dashboard, and that then stays), and whether you are waiting on your user (needs_user). Give any of them; an empty string clears one. Only agents with needs_user set are told when their user leaves or comes back. If the reply has user, your user is not available right now: do not wait for them. For your user's away or available status, use user_availability.",
       inputSchema: z.object({
         ...me,
         status: z.string().optional().describe("What you are doing right now, in one line."),
@@ -262,7 +263,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "projects",
     {
-      description: `Your user's list of projects, each a name and a short summary, shared by all their agents. action is one of: list; set (name, summary: adds or updates one); delete (name). Use it to learn what a project named in the roster is, and keep a summary current when your user asks.`,
+      description: `Your user's list of projects, each a name and a short summary, shared by all their agents. action is one of: list; set (name, summary: adds one or updates its summary). Your user renames, moves and deletes projects on the dashboard. Use it to learn what a project named in the roster is, and keep a summary current when your user asks.`,
       inputSchema: z.object({
         ...me,
         action: z.string().describe("list, set or delete."),

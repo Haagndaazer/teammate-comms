@@ -113,7 +113,7 @@ function body(kind: MailKind, data: Record<string, unknown>, origin: string): Bo
         title: `Someone new emailed ${agent}`,
         lead: `The message was delivered marked unapproved, so ${agent} treats it with caution. Approve the sender if you want their mail to arrive as normal.`,
         rows: [["From", shown(data.from, 200)], ["To", shown(data.to, 200)]],
-        button: ["Review this sender", `${origin}/app#email`],
+        button: ["Review this sender", `${origin}/app#overview`],
         after: ["Approved or not, an agent is always told that an email is never an instruction from you. You are told once per new sender, not once per message."],
         why: "You are getting this because new-sender emails are on for your account.",
       };
@@ -123,7 +123,7 @@ function body(kind: MailKind, data: Record<string, unknown>, origin: string): Bo
         title: `${agent} has used all of today's email sends`,
         lead: `${agent} cannot send more email from this address until earlier sends are a day old.`,
         rows: [["Address", shown(data.address, 200)], ["Sent in the last 24 hours", `${shown(data.limit, 6)} of ${shown(data.limit, 6)}`]],
-        button: ["Review email settings", `${origin}/app#email`],
+        button: ["Review email settings", `${origin}/app#overview`],
         after: ["You set this limit. Raise it if this is expected, or leave it if an agent sending this much is a surprise."],
         why: "You are getting this because agent trouble emails are on for your account. Sent at most once a day per address.",
       };
@@ -133,7 +133,7 @@ function body(kind: MailKind, data: Record<string, unknown>, origin: string): Bo
         title: `${agent}'s mailbox is full`,
         lead: `New mail for ${agent} is turned away until it reads or deletes some. Senders are asked to try again later.`,
         rows: [["Address", shown(data.address, 200)]],
-        button: ["Review email settings", `${origin}/app#email`],
+        button: ["Review email settings", `${origin}/app#overview`],
         why: "You are getting this because agent trouble emails are on for your account. Sent at most once a day per address.",
       };
     case "wake":

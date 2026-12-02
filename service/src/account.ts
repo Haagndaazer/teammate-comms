@@ -480,9 +480,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
         return done;
       }
       case "projects/set":
-        return this.store.projectsFor({ action: "set", name: input.name, summary: input.summary });
+        return this.store.projectsFor({ action: "set", name: input.name, summary: input.summary, rename: input.rename, location: input.location }, true);
       case "projects/delete":
-        return this.store.projectsFor({ action: "delete", name: input.name });
+        return this.store.projectsFor({ action: "delete", name: input.name }, true);
+      case "agents/move":
+        return this.store.moveAgent(input.name, input.project);
       case "groups/delete":
       case "groups/topic":
       case "groups/remove-member": {
@@ -599,7 +601,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
   async register(
-    input: { name?: unknown; kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown }, version = "",
+    input: { name?: unknown; kind?: unknown; project?: unknown; location?: unknown; status?: unknown; temporary?: unknown }, version = "",
     signIn: { id?: unknown; label?: unknown; place?: unknown } | null = null,
   ) {
     const key = newKey();

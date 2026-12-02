@@ -18,7 +18,7 @@ export const HTML_HEADERS: Record<string, string> = {
 };
 
 const ACTIONS = new Set([
-  "user", "agents/remove", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
+  "user", "agents/remove", "agents/move", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
   "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke", "signins/revoke",
   "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete", "notifications",
 ]);

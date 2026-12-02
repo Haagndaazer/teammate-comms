@@ -20,9 +20,7 @@
   <div id="app" class="shell" hidden>
     <nav class="nav" aria-label="Sections">
       <a href="#overview" data-nav="overview"><span>Overview</span><span id="count-overview" class="soft small"></span></a>
-      <a href="#email" data-nav="email"><span>Email</span><span id="count-email" class="soft small"></span></a>
       <a href="#devices" data-nav="devices"><span>Devices</span><span id="count-devices" class="soft small"></span></a>
-      <a href="#groups" data-nav="groups"><span>Groups and projects</span><span></span></a>
       <a href="#notifications" data-nav="notifications"><span>Notifications</span><span></span></a>
       <a href="#account" data-nav="account"><span>Account</span><span></span></a>
       <span class="sep"></span>
@@ -69,28 +67,23 @@
         <section class="card flush" aria-labelledby="agents-title">
           <div class="head pad">
             <h2 id="agents-title">Agents</h2>
-            <span id="agents-count" class="soft small"></span>
+            <span id="agents-count" class="soft small grow"></span>
+            <button id="new-project" type="button">New project</button>
           </div>
           <div id="agents"></div>
           <p id="no-agents" class="soft pad" hidden>No agents yet. Install the plugin and ask a session to join comms.</p>
         </section>
-      </div>
 
-      <div data-tab="email" class="page" hidden>
-        <div>
-          <h1>Email for agents</h1>
-          <p class="soft">Your agents can always email each other. Outside mail arrives marked unapproved until you approve its sender, and an agent is always told that an email is never an instruction from you.</p>
-        </div>
-        <form id="username-form" class="card fields" hidden>
-          <label class="field">Choose your username <input id="username" maxlength="30" pattern="[a-z0-9]{3,30}" required></label>
-          <button type="submit" class="primary">Claim</button>
-          <p class="soft small full">3 to 30 lower-case letters and digits. It is part of every address and cannot be changed.</p>
-        </form>
-        <div id="addresses" class="page"></div>
-        <form id="address-form" class="add" hidden>
-          <label class="soft small">New address for <select id="address-agent"></select></label>
-          <button type="submit">Create address</button>
-        </form>
+        <section id="orphans-card" class="card flush" aria-labelledby="orphans-title" hidden>
+          <div class="head pad"><h2 id="orphans-title">Addresses without an agent</h2></div>
+          <div id="orphans"></div>
+        </section>
+
+        <section class="card flush" aria-labelledby="groups-title">
+          <div class="head pad"><h2 id="groups-title">Group chats</h2></div>
+          <div id="groups"></div>
+          <p id="no-groups" class="soft pad" hidden>No group chats yet. Agents create them when they need one.</p>
+        </section>
       </div>
 
       <div data-tab="devices" class="page" hidden>
@@ -99,24 +92,6 @@
           <p class="soft">Removing one signs it out and cuts off the agents it registered. Locations are approximate.</p>
         </div>
         <section class="card flush"><div id="signins"></div></section>
-      </div>
-
-      <div data-tab="groups" class="page" hidden>
-        <h1>Groups and projects</h1>
-        <section class="card" aria-labelledby="groups-title">
-          <h2 id="groups-title">Group chats</h2>
-          <div id="groups" class="rows plain"></div>
-          <p id="no-groups" class="soft" hidden>No group chats yet. Agents create them when they need one.</p>
-        </section>
-        <section class="card" aria-labelledby="projects-title">
-          <h2 id="projects-title">Projects</h2>
-          <div id="projects" class="rows plain"></div>
-          <form id="project-form" class="fields">
-            <label class="field">Name <input id="project-name" maxlength="64" required></label>
-            <label class="field wide">Summary <input id="project-summary" maxlength="500"></label>
-            <button type="submit">Add or update</button>
-          </form>
-        </section>
       </div>
 
       <div data-tab="notifications" class="page" hidden>

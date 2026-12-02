@@ -1,7 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const TABS = ["overview", "email", "devices", "groups", "notifications", "account"];
+const TABS = ["overview", "devices", "notifications", "account"];
+const NEW_PROJECT = " new";
 const MAILS = [
   { key: "releases", title: "New versions", text: "What changed when a new version comes out. At most one a day." },
   { key: "senders", title: "New senders", text: "Someone you have not approved emailed one of your agents. Once per sender." },
@@ -13,7 +14,8 @@ let state = null;
 let timer = null;
 let savedTimer = null;
 let openAgent = null;
-let openAddress = null;
+let openProject = null;
+let dragging = null;
 let approvalsShown = "";
 
 function el(tag, props = {}, children = []) {
@@ -178,11 +180,7 @@ function wakeLine(a) {
   return `Woken through ${a.wake.address}. ${proof} ${last}`;
 }
 
-function agentPanel(a) {
-  const remove = el("button", { type: "button", class: "danger", text: `Remove ${a.name}`, on: {
-    click: () => act("/api/agents/remove", { name: a.name }, `Remove ${a.name} and the messages waiting for it? This cannot be undone.`),
-  } });
-  if (a.kind !== "cloud") return el("div", { class: "panel" }, [remove]);
+function wakeControls(a) {
   const address = el("input", { type: "url", maxlength: "500", placeholder: "https://" });
   const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "Only for a webhook that takes a bearer key" });
   const controls = a.wake ? [
@@ -199,35 +197,232 @@ function agentPanel(a) {
       showSecret(done, " The setup guide explains what the receiver must answer.");
     } } }),
   ];
-  return el("div", { class: "panel" }, [el("div", { class: "note soft small", text: wakeLine(a) }), ...controls, remove]);
+  return [el("div", { class: "strong small", text: "Waking" }), el("div", { class: "soft small", text: wakeLine(a) }), el("div", { class: "fields" }, controls)];
 }
 
-function renderAgents(agents) {
+function listBox(label, values, hint) {
+  const box = el("textarea", { rows: "2", spellcheck: "false" });
+  box.value = values.join(String.fromCharCode(10));
+  return { box, node: el("label", { class: "field" }, [document.createTextNode(label), box, el("span", { text: hint })]) };
+}
+
+function emailControls(a, mail) {
+  const head = el("div", { class: "strong small", text: "Email" });
+  if (!state.email.username) {
+    const username = el("input", { maxlength: "30", pattern: "[a-z0-9]{3,30}", "aria-label": "Username" });
+    return [head,
+      el("div", { class: "soft small", text: "Choose a username first. It is part of every address your agents get, and it cannot be changed. 3 to 30 lower-case letters and digits." }),
+      el("div", { class: "fields" }, [
+        el("label", { class: "field" }, [document.createTextNode("Username"), username]),
+        el("button", { type: "button", class: "primary", text: "Claim", on: { click: () => {
+          const wanted = username.value.trim();
+          if (wanted) act("/api/email/username", { username: wanted }, `Claim the username ${wanted}? It cannot be changed later.`);
+        } } }),
+      ]),
+    ];
+  }
+  if (!mail) {
+    return [head, el("div", { class: "fields" }, [
+      el("span", { class: "soft small grow", text: `${a.name} has no email address. Your agents can always email each other once they have one; outside mail arrives marked unapproved until you approve its sender.` }),
+      el("button", { type: "button", text: "Create email address", on: { click: () => act("/api/email/address-create", { agent: a.name }) } }),
+    ])];
+  }
+  const outside = mail.attachments_from.filter((x) => !mail.agents_from.includes(x));
+  const counts = mail.counts || {};
+  const senders = listBox("Approved senders", mail.senders, "One per line: a full address, or @domain.");
+  const sendTo = listBox("May write to", mail.can_send_to, "Full outside addresses, one per line.");
+  const trusted = listBox("Save attachments without asking from", outside, "Your own agents are always trusted.");
+  const perDay = el("input", { type: "number", min: "1", max: "200", value: String(mail.sends_per_day) });
+  for (const [name, box] of [["senders", senders.box], ["send_to", sendTo.box], ["attachments_from", trusted.box]]) {
+    box.addEventListener("change", async () => {
+      const done = await save("/api/email/settings", { address: mail.address, settings: { [name]: lines(box.value) } });
+      if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
+    });
+  }
+  perDay.addEventListener("change", () => save("/api/email/settings", { address: mail.address, settings: { send_per_day: Number(perDay.value) || mail.sends_per_day } }));
+  const refused = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
+  const facts = [mail.full ? "full: new mail is turned away" : mail.waiting ? `${mail.waiting} waiting` : null, `${mail.sends_left_today} of ${mail.sends_per_day} sends left today`,
+    `delivered ${counts.delivered || 0}`, `refused ${refused}`, `sent ${counts.sent || 0}`];
+  return [head,
+    el("div", { class: "soft small", text: `${mail.address} · ${facts.filter(Boolean).join(" · ")}` }),
+    el("div", { class: "fields" }, [senders.node, sendTo.node, trusted.node]),
+    el("div", { class: "fields" }, [
+      el("label", { class: "field narrow" }, [document.createTextNode("Sends a day"), perDay]),
+      el("span", { class: "grow" }),
+      el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: mail.address }, `Delete ${mail.address}, its waiting mail and held files? This cannot be undone.`) } }),
+    ]),
+  ];
+}
+
+function agentPanel(a, mail, from) {
+  const project = el("select", { "aria-label": `Project for ${a.name}` }, [
+    el("option", { value: "", text: "No project" }),
+    ...state.projects.map((p) => el("option", { value: p.name, text: p.name })),
+  ]);
+  project.value = state.projects.some((p) => p.name === a.project) ? a.project : "";
+  project.addEventListener("change", () => {
+    project.blur();
+    act("/api/agents/move", { name: a.name, project: project.value || null });
+  });
+  const where = [
+    from ? `Registered from ${from.label || "an unknown app"}` : "No sign-in on record",
+    from ? from.place || "location unknown" : null,
+    a.kind === "cloud" ? "hosted" : "on a computer",
+    `last seen ${seen(a.last_seen)}`,
+  ];
+  return el("div", { class: "panel stack" }, [
+    el("div", { class: "soft small", text: where.filter(Boolean).join(" · ") }),
+    el("div", { class: "fields" }, [
+      el("label", { class: "field narrow" }, [document.createTextNode("Project"), project]),
+      el("span", { class: "soft small grow", text: "You can also drag an agent onto a project. It stays where you put it." }),
+    ]),
+    ...emailControls(a, mail),
+    ...(a.kind === "cloud" ? wakeControls(a) : []),
+    el("div", { class: "fields" }, [
+      el("span", { class: "grow" }),
+      el("button", { type: "button", class: "danger", text: `Remove ${a.name}`, on: {
+        click: () => act("/api/agents/remove", { name: a.name }, `Remove ${a.name} and the messages waiting for it? This cannot be undone.`),
+      } }),
+    ]),
+  ]);
+}
+
+function agentRow(a, mail, from) {
+  const open = openAgent === a.name;
+  const toggle = () => {
+    openAgent = open ? null : a.name;
+    renderAgents(true);
+  };
+  return el("div", { class: "row agent", draggable: String(!open), on: {
+    click: (event) => {
+      if (!event.target.closest(".panel, button, a, input, select, textarea")) toggle();
+    },
+    dragstart: (event) => {
+      dragging = a;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", a.name);
+    },
+    dragend: () => {
+      dragging = null;
+      for (const zone of document.querySelectorAll(".group.drop")) zone.classList.remove("drop");
+      renderAgents(false);
+    },
+  } }, [
+    el("span", { class: a.linked ? "dot" : "dot off", role: "img", "aria-label": a.linked ? "Linked" : "Not linked" }),
+    el("div", { class: "body" }, [
+      el("div", { class: "title" }, [
+        el("span", { text: a.name }),
+        mail ? el("span", { class: "count", text: mail.address }) : null,
+        a.needs_user ? tag("waiting on you", "warn") : null,
+        a.kind === "cloud" ? tag("hosted") : null,
+        a.temporary ? tag("temporary") : null,
+        a.unread ? el("span", { class: "count", text: `${a.unread} unread` }) : null,
+      ]),
+      el("div", { class: "soft small", text: `${a.status || "No status set"}${a.linked ? "" : " · not linked, sees mail only when it checks"}` }),
+    ]),
+    el("span", { class: "soft small", text: ago(a.last_seen) }),
+    el("button", { type: "button", class: "more", text: open ? "×" : "⋯", "aria-label": `${open ? "Close" : "Open"} ${a.name}`, "aria-expanded": String(open), on: { click: toggle } }),
+    open ? agentPanel(a, mail, from) : null,
+  ]);
+}
+
+function projectPanel(p) {
+  const name = el("input", { maxlength: "64", value: p ? p.name : "" });
+  const location = el("input", { maxlength: "300", value: p && p.location ? p.location : "", placeholder: "github.com/you/repository, or a folder path" });
+  const summary = el("input", { maxlength: "500", value: p && p.summary ? p.summary : "" });
+  const close = () => {
+    openProject = null;
+    renderAgents(true);
+  };
+  return el("div", { class: "panel stack" }, [
+    el("div", { class: "fields" }, [
+      el("label", { class: "field" }, [document.createTextNode("Name"), name]),
+      el("label", { class: "field wide" }, [document.createTextNode("Location"), location]),
+      el("label", { class: "field wide" }, [document.createTextNode("Summary for your agents"), summary]),
+    ]),
+    el("div", { class: "soft small", text: "An agent that registers from this location joins this project. The location is its repository address, or a folder path when the project is not under version control." }),
+    el("div", { class: "fields" }, [
+      el("button", { type: "button", class: "primary", text: p ? "Save" : "Create project", on: { click: async () => {
+        const wanted = name.value.trim();
+        const body = { name: p ? p.name : wanted, location: location.value.trim(), summary: summary.value.trim() };
+        const done = await act("/api/projects/set", p ? { ...body, rename: wanted } : body);
+        if (done) close();
+      } } }),
+      el("button", { type: "button", text: "Cancel", on: { click: close } }),
+      el("span", { class: "grow" }),
+      p ? el("button", { type: "button", class: "danger", text: "Delete project", on: { click: async () => {
+        const done = await act("/api/projects/delete", { name: p.name }, `Delete the project ${p.name}? Its agents are kept and move to No project.`);
+        if (done) close();
+      } } }) : null,
+    ]),
+  ]);
+}
+
+function projectGroup(p, list, mails, froms) {
+  const name = p ? p.name : null;
+  const open = p && openProject === p.name;
+  return el("div", { class: "group", on: {
+    dragover: (event) => {
+      if (!dragging) return;
+      event.preventDefault();
+      event.currentTarget.classList.add("drop");
+    },
+    dragleave: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.classList.remove("drop");
+    },
+    drop: (event) => {
+      event.preventDefault();
+      event.currentTarget.classList.remove("drop");
+      const moved = dragging;
+      dragging = null;
+      if (moved && (moved.project || null) !== name) act("/api/agents/move", { name: moved.name, project: name });
+    },
+  } }, [
+    el("div", { class: "group-head" }, [
+      el("div", { class: "body" }, [
+        el("div", { class: "title" }, [el("span", { text: p ? p.name : "No project" }), el("span", { class: "count", text: list.length === 1 ? "1 agent" : `${list.length} agents` })]),
+        p ? el("div", { class: "soft small", text: [p.location || "No location set", p.summary].filter(Boolean).join(" · ") }) : null,
+      ]),
+      p ? el("button", { type: "button", text: open ? "Close" : "Edit", "aria-expanded": String(Boolean(open)), on: { click: () => {
+        openProject = open ? null : p.name;
+        renderAgents(true);
+      } } }) : null,
+    ]),
+    open ? projectPanel(p) : null,
+    ...list.map((a) => agentRow(a, mails.get(a.name.toLowerCase()), froms.get(a.name.toLowerCase()))),
+    list.length ? null : el("p", { class: "soft small empty", text: "No agents here. Drag one in." }),
+  ]);
+}
+
+function renderAgents(force) {
+  const { agents, projects } = state;
   $("no-agents").hidden = agents.length > 0;
   $("agents-count").textContent = agents.length ? `${agents.length} registered · ${agents.filter((a) => a.linked).length} linked` : "";
-  if (typing("agents")) return;
-  replace($("agents"), agents.map((a) => {
-    const open = openAgent === a.name;
-    return el("div", { class: "row" }, [
-      el("span", { class: a.linked ? "dot" : "dot off", role: "img", "aria-label": a.linked ? "Linked" : "Not linked" }),
-      el("div", { class: "body" }, [
-        el("div", { class: "title" }, [
-          el("span", { text: a.name }),
-          a.needs_user ? tag("waiting on you", "warn") : null,
-          a.kind === "cloud" ? tag("hosted") : null,
-          a.temporary ? tag("temporary") : null,
-          a.unread ? el("span", { class: "count", text: `${a.unread} unread` }) : null,
-        ]),
-        el("div", { class: "soft small", text: `${a.status || "No status set"}${a.linked ? "" : " · not linked, sees mail only when it checks"}` }),
-      ]),
-      el("span", { class: "soft small", text: [a.project, ago(a.last_seen)].filter(Boolean).join(" · ") }),
-      el("button", { type: "button", class: "more", text: "⋯", "aria-label": `More for ${a.name}`, "aria-expanded": String(open), on: { click: () => {
-        openAgent = open ? null : a.name;
-        renderAgents(state.agents);
-      } } }),
-      open ? agentPanel(a) : null,
-    ]);
-  }));
+  if (!force && (dragging || openProject !== null || typing("agents"))) return;
+  if (openProject !== NEW_PROJECT && !projects.some((p) => p.name === openProject)) openProject = null;
+  if (!agents.some((a) => a.name === openAgent)) openAgent = null;
+  const mails = new Map(state.email.addresses.filter((m) => m.active).map((m) => [m.agent.toLowerCase(), m]));
+  const froms = new Map();
+  for (const s of state.signins || []) for (const held of s.agents) froms.set(held.toLowerCase(), s);
+  const known = new Set(projects.map((p) => p.name.toLowerCase()));
+  const loose = agents.filter((a) => !a.project || !known.has(a.project.toLowerCase()));
+  replace($("agents"), [
+    openProject === NEW_PROJECT ? projectPanel(null) : null,
+    ...projects.map((p) => projectGroup(p, agents.filter((a) => a.project && a.project.toLowerCase() === p.name.toLowerCase()), mails, froms)),
+    loose.length || (projects.length && agents.length) ? projectGroup(null, loose, mails, froms) : null,
+  ]);
+}
+
+function renderOrphans(email) {
+  const gone = email.addresses.filter((m) => !m.active);
+  $("orphans-card").hidden = gone.length === 0;
+  replace($("orphans"), gone.map((m) => el("div", { class: "row" }, [
+    el("div", { class: "body" }, [
+      el("div", { class: "title", text: m.address }),
+      el("div", { class: "soft small", text: `${m.agent} is gone, so this address no longer accepts mail.` }),
+    ]),
+    el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: m.address }, `Delete ${m.address}, its waiting mail and held files? This cannot be undone.`) } }),
+  ])));
 }
 
 function renderGroups(groups) {
@@ -247,89 +442,6 @@ function renderGroups(groups) {
     } } }),
     el("button", { type: "button", class: "danger", text: "Delete", on: { click: () => act("/api/groups/delete", { name: g.name }, `Delete #${g.name} and all its posts? This cannot be undone.`) } }),
   ])));
-}
-
-function renderProjects(projects) {
-  replace($("projects"), projects.map((p) => el("div", { class: "row" }, [
-    el("div", { class: "body" }, [
-      el("div", { class: "title", text: p.name }),
-      el("div", { class: "soft small", text: p.summary || "No summary" }),
-    ]),
-    el("button", { type: "button", text: "Edit", on: { click: () => {
-      $("project-name").value = p.name;
-      $("project-summary").value = p.summary || "";
-      $("project-summary").focus();
-    } } }),
-    el("button", { type: "button", class: "danger", text: "Delete", on: { click: () => act("/api/projects/delete", { name: p.name }, `Delete the project ${p.name}?`) } }),
-  ])));
-}
-
-function listBox(label, values, hint) {
-  const box = el("textarea", { rows: "2", spellcheck: "false" });
-  box.value = values.join("\n");
-  return { box, node: el("label", { class: "field" }, [document.createTextNode(label), box, el("span", { text: hint })]) };
-}
-
-function addressCard(a) {
-  const outside = a.attachments_from.filter((x) => !a.agents_from.includes(x));
-  const counts = a.counts || {};
-  const facts = [a.active ? a.agent : `${a.agent} is gone, so this address no longer accepts mail`];
-  if (a.full) facts.push("full: new mail is turned away");
-  else if (a.waiting) facts.push(`${a.waiting} waiting`);
-  if (openAddress !== a.address) {
-    const reach = a.senders.length + a.can_send_to.length ? `${a.senders.length} approved sender(s)` : "agents only";
-    return el("div", { class: "card flush" }, [el("div", { class: "row" }, [
-      el("div", { class: "body" }, [
-        el("div", { class: "title", text: a.address }),
-        el("div", { class: "soft small", text: [...facts, reach].join(" · ") }),
-      ]),
-      el("button", { type: "button", text: "Edit", on: { click: () => {
-        openAddress = a.address;
-        renderEmail(state.email, state.agents, true);
-      } } }),
-    ])]);
-  }
-  const senders = listBox("Approved senders", a.senders, "One per line: a full address, or @domain.");
-  const sendTo = listBox("May write to", a.can_send_to, "Full outside addresses, one per line.");
-  const trusted = listBox("Save attachments without asking from", outside, "Your own agents are always trusted.");
-  const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
-  for (const [name, box] of [["senders", senders.box], ["send_to", sendTo.box], ["attachments_from", trusted.box]]) {
-    box.addEventListener("change", async () => {
-      const done = await save("/api/email/settings", { address: a.address, settings: { [name]: lines(box.value) } });
-      if (done && done.warnings && done.warnings.length) banner(`Saved. Note: ${done.warnings.join(" ")}`);
-    });
-  }
-  perDay.addEventListener("change", () => save("/api/email/settings", { address: a.address, settings: { send_per_day: Number(perDay.value) || a.sends_per_day } }));
-  const refused = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
-  return el("div", { class: "card" }, [
-    el("div", { class: "head" }, [
-      el("span", { class: "strong", text: a.address }),
-      el("span", { class: "soft small grow", text: [...facts, `${a.sends_left_today} of ${a.sends_per_day} sends left today`].join(" · ") }),
-    ]),
-    el("div", { class: "fields" }, [senders.node, sendTo.node, trusted.node]),
-    el("div", { class: "fields" }, [
-      el("label", { class: "field narrow" }, [document.createTextNode("Sends a day"), perDay]),
-      el("span", { class: "soft small grow", text: `Delivered ${counts.delivered || 0} · refused ${refused} · sent ${counts.sent || 0}` }),
-      el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: a.address }, `Delete ${a.address}, its waiting mail and held files? This cannot be undone.`) } }),
-    ]),
-  ]);
-}
-
-function renderEmail(email, agents, force) {
-  $("count-email").textContent = email.addresses.length ? String(email.addresses.length) : "";
-  $("username-form").hidden = Boolean(email.username);
-  const taken = new Set(email.addresses.filter((a) => a.active).map((a) => a.agent.toLowerCase()));
-  const free = agents.filter((a) => !taken.has(a.name.toLowerCase()));
-  const select = $("address-agent");
-  if (document.activeElement !== select) {
-    const chosen = select.value;
-    replace(select, free.map((a) => el("option", { value: a.name, text: a.name })));
-    if (free.some((a) => a.name === chosen)) select.value = chosen;
-  }
-  $("address-form").hidden = !email.username || !free.length;
-  if (!force && typing("addresses")) return;
-  if (!email.addresses.some((a) => a.address === openAddress)) openAddress = email.addresses.length ? email.addresses[0].address : null;
-  replace($("addresses"), email.addresses.map(addressCard));
 }
 
 function renderSignIns(signins) {
@@ -377,10 +489,9 @@ function render() {
   $("stage").hidden = state.stage === "production";
   renderNeeds(state.approvals, state.agents);
   renderUser(state.user);
-  renderAgents(state.agents);
+  renderAgents(false);
+  renderOrphans(state.email);
   renderGroups(state.groups);
-  renderProjects(state.projects);
-  renderEmail(state.email, state.agents, false);
   renderSignIns(state.signins || []);
   renderMails(state.notifications || {});
   $("service-line").textContent = `Service version ${state.version}`;
@@ -421,18 +532,9 @@ $("leave-minutes").addEventListener("change", () => {
 });
 $("user-details").addEventListener("submit", (event) => event.preventDefault());
 $("user-details").addEventListener("change", () => save("/api/user", { reason: $("user-reason").value, away_behaviour: $("user-behaviour").value }));
-$("project-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const done = await act("/api/projects/set", { name: $("project-name").value, summary: $("project-summary").value });
-  if (done) event.target.reset();
-});
-$("username-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  act("/api/email/username", { username: $("username").value.trim() }, `Claim the username ${$("username").value.trim()}? It cannot be changed later.`);
-});
-$("address-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  act("/api/email/address-create", { agent: $("address-agent").value });
+$("new-project").addEventListener("click", () => {
+  openProject = openProject === NEW_PROJECT ? null : NEW_PROJECT;
+  renderAgents(true);
 });
 $("deny-all").addEventListener("click", () => act("/api/approvals/deny-all", {}, "Deny every pending request?"));
 $("revoke").addEventListener("click", async () => {

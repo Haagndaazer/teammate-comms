@@ -16,6 +16,7 @@ POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
 LEAVE_SECONDS = 5
+LOCATE_SECONDS = 2
 LEAVE_TOTAL_SECONDS = 10
 NEEDS_MAX_CHARS = 120
 ASK_MARK = "Teammate Comms check"
@@ -315,13 +316,53 @@ def scope(event, env):
     return sub_store, agent, True
 
 
-def before_register(event):
-    """For a subagent: the register input with temporary set. None leaves the call as it is."""
-    if event.get("agent_id") is None or not isinstance(event.get("tool_input"), dict):
+def without_login(address):
+    return re.sub("^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@", lambda found: found.group(1), address)
+
+
+def project_location(folder, run=None):
+    """Where the project in this folder lives: its git or SVN address without sign-in details, else its folder. None when unknown."""
+    import subprocess
+    if not isinstance(folder, str) or not os.path.isdir(folder):
         return None
-    wanted = dict(event["tool_input"])
-    wanted["temporary"] = True
-    return wanted
+
+    def ask(*command):
+        try:
+            done = (run or subprocess.run)(list(command), cwd=folder, capture_output=True, text=True, timeout=LOCATE_SECONDS,
+                                           stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            return None
+        lines = (done.stdout or "").strip().splitlines()
+        return lines[0].strip() if done.returncode == 0 and lines and lines[0].strip() else None
+
+    remote = ask("git", "remote", "get-url", "origin")
+    if remote is None:
+        first = ask("git", "remote")
+        remote = ask("git", "remote", "get-url", first) if first else None
+    if remote:
+        return without_login(remote)
+    top = ask("git", "rev-parse", "--show-toplevel")
+    if top:
+        return top
+    svn = ask("svn", "info", "--show-item", "url")
+    if svn:
+        return re.sub("/(trunk|branches/[^/]+|tags/[^/]+)(/.*)?$", "", without_login(svn))
+    return folder
+
+
+def before_register(event, locate=project_location):
+    """The register input with the project's location added, and temporary set for a subagent. None leaves the call as it is."""
+    given = event.get("tool_input")
+    if not isinstance(given, dict):
+        return None
+    wanted = dict(given)
+    if event.get("agent_id") is not None:
+        wanted["temporary"] = True
+    if not wanted.get("location"):
+        where = locate(event.get("cwd"))
+        if where:
+            wanted["location"] = where
+    return wanted if wanted != given else None
 
 
 def leave(url, ticket, opener=None, path="/link/leave"):

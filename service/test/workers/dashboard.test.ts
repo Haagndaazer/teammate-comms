@@ -56,13 +56,13 @@ describe("dashboard state and actions", () => {
     await account.group(ada, { action: "create", name: "team", topic: "old topic" });
     await account.group(bob, { action: "join", name: "team" });
     await account.send(ada, { to: "bob", message: "hi" });
-    expect(await dash(account, "projects/set", { name: "Demo", summary: "A demo" })).toMatchObject({ project: "Demo" });
+    expect(await dash(account, "projects/set", { name: "Demo", summary: "A demo" })).toMatchObject({ project: "demo" });
     const state = await dash(account, "state");
     expect(state).toMatchObject({
       user: { state: "available" },
       agents: [{ name: "ada", project: "demo", status: "busy", unread: 0, linked: false }, { name: "bob", unread: 1 }],
       groups: [{ name: "team", topic: "old topic", creator: "ada", members: ["ada", "bob"], muted: [] }],
-      projects: [{ name: "Demo", summary: "A demo" }],
+      projects: [{ name: "demo", summary: "A demo" }],
       approvals: [],
     });
     expect(JSON.stringify(state)).not.toContain("key_hash");
@@ -76,11 +76,73 @@ describe("dashboard state and actions", () => {
     expect(await dash(account, "groups/remove-member", { name: "team", agent: "BOB" })).toMatchObject({ removed: "bob" });
     expect(await dash(account, "groups/remove-member", { name: "team", agent: "bob" })).toHaveProperty("error");
     expect(await dash(account, "groups/delete", { name: "team" })).toMatchObject({ deleted: true });
-    expect(await dash(account, "projects/delete", { name: "demo" })).toMatchObject({ deleted: "Demo" });
+    expect(await dash(account, "projects/delete", { name: "demo" })).toMatchObject({ deleted: "demo" });
     expect(await dash(account, "agents/remove", { name: "bob" })).toEqual({ removed: "bob" });
     expect(await account.roster(bob)).toHaveProperty("error");
     expect(await dash(account, "nonsense")).toHaveProperty("error");
     expect(await dash(account, "state")).toMatchObject({ agents: [{ name: "ada" }], groups: [], projects: [] });
+  });
+
+  it("groups agents into projects by where they work, and lets the person move them", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada", { location: "https://me:secret@GitHub.com/Team/Site.git" });
+    await join(account, "bob", { project: "Other name", location: "git@github.com:team/site.git" });
+    await join(account, "cat", { location: "C:\\work\\notes\\" });
+    await join(account, "dan", { project: "Site" });
+    await join(account, "eve", { project: "site", location: "github.com/else/site" });
+    const state = await dash(account, "state");
+    expect(JSON.stringify(state)).not.toContain("secret");
+    expect(state).toMatchObject({
+      agents: [{ name: "ada", project: "Site" }, { name: "bob", project: "Site" }, { name: "cat", project: "notes" }, { name: "dan", project: "Site" }, { name: "eve", project: "site 2" }],
+      projects: [{ name: "notes", location: "C:/work/notes" }, { name: "Site", location: "github.com/Team/Site" }, { name: "site 2", location: "github.com/else/site" }],
+    });
+
+    expect(await dash(account, "agents/move", { name: "ada", project: "nope" })).toHaveProperty("error");
+    expect(await dash(account, "agents/move", { name: "nobody", project: "notes" })).toHaveProperty("error");
+    expect(await dash(account, "agents/move", { name: "ada", project: "NOTES" })).toEqual({ agent: "ada", project: "notes" });
+    await join(account, "ada", { project: "Site", location: "github.com/team/site" });
+    expect(await account.update(await join(account, "ada"), { project: "Site" })).toMatchObject({ project: "notes" });
+    expect(await dash(account, "agents/move", { name: "ada", project: null })).toEqual({ agent: "ada", project: null });
+    await join(account, "ada", { location: "github.com/team/site" });
+    expect(((await dash(account, "state")).agents as { project: string | null }[])[0]!.project).toBeNull();
+
+    expect(await dash(account, "projects/set", { name: "notes", rename: "Site" })).toHaveProperty("error");
+    expect(await dash(account, "projects/set", { name: "notes", location: "git@github.com:team/site" })).toHaveProperty("error");
+    expect(await dash(account, "projects/set", { name: "notes", rename: "Field notes", location: "svn://host/repo", summary: "Notes" })).toMatchObject({ project: "Field notes" });
+    const after = await dash(account, "state");
+    expect(after).toMatchObject({ projects: [{ name: "Field notes", location: "host/repo", summary: "Notes" }, { name: "Site" }, { name: "site 2" }] });
+    expect((after.agents as { name: string; project: string }[]).find((a) => a.name === "cat")!.project).toBe("Field notes");
+    expect(await dash(account, "projects/set", { name: "Field notes", location: "" })).toMatchObject({ project: "Field notes" });
+    expect(((await dash(account, "state")).projects as { location?: string }[])[0]!.location).toBeUndefined();
+    expect(await dash(account, "projects/set", { name: "Brand new", location: "D:/x", summary: "s" })).toMatchObject({ project: "Brand new" });
+    await join(account, "fay", { location: "d:\\X" });
+    expect(await dash(account, "projects/delete", { name: "brand new" })).toMatchObject({ deleted: "Brand new" });
+    expect(((await dash(account, "state")).agents as { name: string; project: string | null }[]).find((a) => a.name === "fay")!.project).toBeNull();
+  });
+
+  it("drops a project made for an agent once no agent is in it, but keeps one the person made or described", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada", { project: "one" });
+    const names = async () => ((await dash(account, "state")).projects as { name: string }[]).map((p) => p.name);
+    await account.update(ada, { project: "two" });
+    await account.update(ada, { project: "!!!" });
+    expect(await names()).toEqual(["two"]);
+    await account.projects(ada, { action: "set", name: "two", summary: "kept" });
+    await dash(account, "projects/set", { name: "mine" });
+    await dash(account, "agents/move", { name: "ada", project: "mine" });
+    await dash(account, "agents/move", { name: "ada", project: null });
+    expect(await names()).toEqual(["mine", "two"]);
+    await join(account, "bob", { project: "three" });
+    await dash(account, "agents/remove", { name: "bob" });
+    expect(await names()).toEqual(["mine", "two"]);
+  });
+
+  it("an agent cannot rename a project or set its location", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    await account.projects(ada, { action: "set", name: "one", summary: "x", rename: "two", location: "github.com/a/b" } as object);
+    expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "one", summary: "x" }] });
+    expect(JSON.stringify(await account.projects(ada, { action: "list" }))).not.toContain("github.com");
   });
 
   it("signing out everywhere moves the account's cut-off time forward", async () => {

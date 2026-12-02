@@ -365,6 +365,27 @@ def test_subagents():
     check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")
     wanted = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "project": "x"}})
     check(wanted == {"name": "helper", "project": "x", "temporary": True}, f"a subagent's register call is marked temporary, keeping its other arguments: {wanted}")
+    located = hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead"}}, locate=lambda folder: "github.com/o/r" if folder == "/w" else None)
+    check(located == {"name": "lead", "location": "github.com/o/r"}, f"a register call is given the project's location: {located}")
+    kept = hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead", "location": "mine"}}, locate=lambda folder: "other")
+    check(kept is None, f"a location the agent gave is kept: {kept}")
+
+    class Done:
+        def __init__(self, code, out):
+            self.returncode, self.stdout = code, out
+
+    def tool(answers):
+        return lambda command, **_: answers.get(" ".join(command), Done(1, ""))
+
+    with tempfile.TemporaryDirectory() as folder:
+        git = hooks.project_location(folder, run=tool({"git remote get-url origin": Done(0, "https://me:secret@github.com/o/r.git" + chr(10))}))
+        check(git == "https://github.com/o/r.git", f"a git address is sent without its sign-in details: {git}")
+        bare = hooks.project_location(folder, run=tool({"git rev-parse --show-toplevel": Done(0, "/top" + chr(10))}))
+        check(bare == "/top", f"a git project with no remote is known by its top folder: {bare}")
+        svn = hooks.project_location(folder, run=tool({"svn info --show-item url": Done(0, "svn://u@host/repo/branches/b1/src")}))
+        check(svn == "svn://host/repo", f"an SVN address drops the branch and the sign-in: {svn}")
+        check(hooks.project_location(folder, run=tool({})) == folder, "a folder under no version control is known by its path")
+    check(hooks.project_location(None) is None, "no folder gives no location")
     with tempfile.TemporaryDirectory() as folder:
         env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": "http://127.0.0.1:9"}
         store = hooks.Store(env)

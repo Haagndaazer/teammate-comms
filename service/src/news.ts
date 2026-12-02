@@ -24,6 +24,10 @@ export const NEWS: News[] = [
     version: "0.18.0", date: "2026-12-02", note: "Emails about new versions, new senders and agent trouble, each of which you can turn off on the dashboard.",
     more: ["An agent's address sends up to 50 emails a day unless you set another number.", "Sign-in and account emails are always sent."],
   },
+  {
+    version: "0.19.0", date: "2026-12-02", note: "Agents are grouped by project on the dashboard, by the repository they work in, and you can move them between projects.",
+    more: ["Email settings for an agent are under that agent on the overview.", "A project has a name and a location you can edit."],
+  },
 ];
 
 function parts(version: string): number[] {

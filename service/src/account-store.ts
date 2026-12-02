@@ -1,3 +1,4 @@
+import { LOCATION_CHARS, lastPart, normalLocation, tidyName } from "./location";
 import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER, describeApproval, type CloudWakePayload } from "./approvals";
 import { MAIL_KINDS, MAIL_PREFS, PREF_OF, type MailKind, type MailPref } from "./mails";
 import { NEWS, newer } from "./news";
@@ -246,6 +247,14 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE notices(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0)`,
     `CREATE TABLE notice_holds(key TEXT PRIMARY KEY, until INTEGER NOT NULL)`,
   ],
+  [
+    `ALTER TABLE projects ADD COLUMN location TEXT`,
+    `CREATE UNIQUE INDEX projects_location ON projects(location COLLATE NOCASE) WHERE location IS NOT NULL`,
+    `ALTER TABLE agents ADD COLUMN placed INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE projects ADD COLUMN auto INTEGER NOT NULL DEFAULT 0`,
+    `INSERT OR IGNORE INTO projects(name, summary, updated, auto) SELECT DISTINCT substr(project, 1, 64), NULL, 0, 1 FROM agents WHERE project IS NOT NULL`,
+    `UPDATE agents SET project = (SELECT name FROM projects WHERE name = substr(agents.project, 1, 64)) WHERE project IS NOT NULL`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -477,7 +486,7 @@ export class AccountStore {
     name: unknown,
     keyHash: string,
     instance: string,
-    about: { kind?: unknown; project?: unknown; status?: unknown; temporary?: unknown },
+    about: { kind?: unknown; project?: unknown; location?: unknown; status?: unknown; temporary?: unknown },
     version = "",
     signin: string | null = null,
   ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string; first?: boolean } | (Refusal & { takeover?: { agent: string; born: number } }) {
@@ -489,14 +498,15 @@ export class AccountStore {
     if (about.temporary !== undefined && about.temporary !== null && typeof about.temporary !== "boolean") return { error: "temporary must be true or false" };
     const temporary = about.temporary === true;
     const kind = (about.kind as string | undefined) ?? null;
-    const project = field(about.project);
-    if (refused(project)) return project;
+    const label = field(about.project);
+    if (refused(label)) return label;
+    const location = typeof about.location === "string" ? normalLocation(clean(about.location)) : null;
     const status = field(about.status);
     if (refused(status)) return status;
     const now = this.now();
     if (signin && this.signInRevoked(signin)) return { error: REMOVED_SIGNIN };
     return this.transaction(() => {
-      const existing = this.rows("SELECT name, news, temp, signin, created FROM agents WHERE name = ?", name)[0];
+      const existing = this.rows("SELECT name, news, temp, signin, created, placed FROM agents WHERE name = ?", name)[0];
       if (existing) {
         if (temporary && Number(existing.temp) === 0) {
           return { error: `${String(existing.name)} is the name of a lasting agent. As a subagent, choose a different name` };
@@ -507,11 +517,13 @@ export class AccountStore {
             takeover: { agent: String(existing.name), born: Number(existing.created) },
           };
         }
+        const project = Number(existing.placed) === 1 ? undefined : this.projectFor(label, location);
         this.sql.exec(
           `UPDATE agents SET key_hash = ?, instance = ?, linked = 0, needs = NULL, news = ?, temp = ${temporary ? 1 : 0}, kind = COALESCE(?, kind),
             project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END, seen = ?, signin = COALESCE(?, signin) WHERE name = ?`,
           keyHash, instance, version, kind, project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, now, signin, name,
         );
+        this.pruneProjects();
         return { agent: String(existing.name), replaced: true, news_from: text(existing.news) ?? "", temporary };
       }
       let evict: string | undefined;
@@ -524,6 +536,7 @@ export class AccountStore {
         return { error: `this account already has ${LIMITS.agents} agents. Remove one that is no longer used` };
       }
       const first = !temporary && this.count("SELECT COUNT(*) AS n FROM agents") === 0;
+      const project = this.projectFor(label, location);
       this.sql.exec(
         "INSERT INTO agents(name, key_hash, instance, kind, project, status, created, seen, news, temp, signin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         name, keyHash, instance, kind ?? "local", project ?? null, status ?? null, this.nextBorn(), now, version, temporary ? 1 : 0, signin,
@@ -532,26 +545,63 @@ export class AccountStore {
     });
   }
 
+  // The project an agent belongs in, made if it is new. undefined keeps the one it has. A location decides before a name does.
+  private projectFor(label: string | null | undefined, location: string | null): string | null | undefined {
+    const room = () => this.count("SELECT COUNT(*) AS n FROM projects") < LIMITS.projects;
+    const add = (name: string, at: string | null) => this.sql.exec("INSERT INTO projects(name, location, summary, updated, auto) VALUES(?, ?, NULL, ?, 1)", name, at, this.now());
+    if (location) {
+      const at = this.rows("SELECT name FROM projects WHERE location = ? COLLATE NOCASE", location)[0];
+      if (at) return String(at.name);
+      const base = (label ? tidyName(label, LIMITS.projectNameChars) : null) ?? tidyName(lastPart(location), LIMITS.projectNameChars) ?? "Project";
+      const same = this.rows("SELECT name, location FROM projects WHERE name = ?", base)[0];
+      if (same && same.location === null) {
+        this.sql.exec("UPDATE projects SET location = ?, updated = ? WHERE name = ?", location, this.now(), String(same.name));
+        return String(same.name);
+      }
+      if (!room()) return undefined;
+      let name = base;
+      for (let n = 2; this.count("SELECT COUNT(*) AS n FROM projects WHERE name = ?", name) > 0; n++) name = `${base.slice(0, LIMITS.projectNameChars - 4).trim()} ${n}`;
+      add(name, location);
+      return name;
+    }
+    if (label === undefined || label === null) return label;
+    const name = tidyName(label, LIMITS.projectNameChars);
+    if (!name) return undefined;
+    const existing = this.rows("SELECT name FROM projects WHERE name = ?", name)[0];
+    if (existing) return String(existing.name);
+    if (!room()) return undefined;
+    add(name, null);
+    return name;
+  }
+
+  // Projects made for an agent are dropped once no agent is in them, unless the person gave them a summary or kept them.
+  private pruneProjects(): void {
+    this.sql.exec("DELETE FROM projects WHERE auto = 1 AND summary IS NULL AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.project = projects.name COLLATE NOCASE)");
+  }
+
   update(
     agent: string, about: { project?: unknown; status?: unknown; needs_user?: unknown },
   ): { agent: string; project: string | null; status: string | null; needs_user: string | null; needs_changed: boolean; user?: string } | Refusal {
-    const project = field(about.project);
-    if (refused(project)) return project;
+    const label = field(about.project);
+    if (refused(label)) return label;
     const status = field(about.status);
     if (refused(status)) return status;
     const needs = field(about.needs_user, LIMITS.needsChars, "needs_user");
     if (refused(needs)) return needs;
-    if (project === undefined && status === undefined && needs === undefined) return { error: "give a status, a project, needs_user, or several" };
-    const mine = this.rows("SELECT needs, temp FROM agents WHERE name = ?", agent)[0];
-    if (needs && Number(mine?.temp ?? 0) === 1) {
+    if (label === undefined && status === undefined && needs === undefined) return { error: "give a status, a project, needs_user, or several" };
+    const mine = this.rows("SELECT needs, temp, placed FROM agents WHERE name = ?", agent)[0];
+    if (!mine) return { error: BAD_KEY };
+    if (needs && Number(mine.temp) === 1) {
       return { error: "a temporary agent cannot mark itself as waiting on the user. Tell the agent that started you what you need, and it can set needs_user" };
     }
+    const project = Number(mine.placed) === 1 ? undefined : this.projectFor(label, null);
     const before = text(mine?.needs);
     this.sql.exec(
       `UPDATE agents SET project = CASE WHEN ? THEN ? ELSE project END, status = CASE WHEN ? THEN ? ELSE status END,
         needs = CASE WHEN ? THEN ? ELSE needs END WHERE name = ?`,
       project === undefined ? 0 : 1, project ?? null, status === undefined ? 0 : 1, status ?? null, needs === undefined ? 0 : 1, needs ?? null, agent,
     );
+    if (project !== undefined) this.pruneProjects();
     const row = this.rows("SELECT name, project, status, needs FROM agents WHERE name = ?", agent)[0];
     if (!row) return { error: BAD_KEY };
     const now = text(row.needs);
@@ -1208,6 +1258,7 @@ export class AccountStore {
       this.sql.exec("DELETE FROM reactions WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM wakes WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM agents WHERE name = ?", who.name);
+      this.pruneProjects();
       return { removed: who.name };
     });
   }
@@ -1383,33 +1434,73 @@ export class AccountStore {
     });
   }
 
-  projectsFor(input: { action?: unknown; name?: unknown; summary?: unknown }): Record<string, unknown> | Refusal {
-    const list = () => this.rows("SELECT name, summary, updated FROM projects ORDER BY name")
-      .map((p) => ({ name: String(p.name), summary: text(p.summary), updated: Number(p.updated) }));
+  // owner is true for the person on the dashboard, who may also rename a project and set where it lives.
+  projectsFor(
+    input: { action?: unknown; name?: unknown; summary?: unknown; rename?: unknown; location?: unknown }, owner = false,
+  ): Record<string, unknown> | Refusal {
+    const list = () => this.rows("SELECT name, location, summary, updated FROM projects ORDER BY name")
+      .map((p) => ({ name: String(p.name), ...(p.location === null ? {} : { location: String(p.location) }), summary: text(p.summary), updated: Number(p.updated) }));
     if (input?.action === "list") return { projects: list() };
-    if (typeof input?.name !== "string" || !PROJECT_RE.test(input.name.trim())) {
-      return { error: `a project name is 1 to ${LIMITS.projectNameChars} letters, digits, spaces, dots, underscores or dashes` };
-    }
+    const bad = { error: `a project name is 1 to ${LIMITS.projectNameChars} letters, digits, spaces, dots, underscores or dashes` };
+    if (typeof input?.name !== "string") return bad;
     const name = input.name.trim();
     const existing = this.rows("SELECT name FROM projects WHERE name = ?", name)[0];
+    if (!existing && !PROJECT_RE.test(name)) return bad;
     if (input.action === "delete") {
+      if (!owner) return { error: "only your user can delete a project, on the dashboard" };
       if (!existing) return { error: `there is no project named ${name}` };
       this.sql.exec("DELETE FROM projects WHERE name = ?", name);
+      this.sql.exec("UPDATE agents SET project = NULL, placed = 0 WHERE project = ? COLLATE NOCASE", name);
       return { deleted: String(existing.name), projects: list() };
     }
     if (input.action === "set") {
       const summary = field(input.summary, LIMITS.projectSummaryChars, "summary");
       if (refused(summary)) return summary;
+      let called = existing ? String(existing.name) : name;
+      const rename = owner && typeof input.rename === "string" ? input.rename.trim() : undefined;
+      if (rename !== undefined && !PROJECT_RE.test(rename)) return bad;
+      if (rename !== undefined && rename.toLowerCase() !== called.toLowerCase() && this.count("SELECT COUNT(*) AS n FROM projects WHERE name = ?", rename) > 0) {
+        return { error: `there is already a project named ${rename}` };
+      }
+      let location: string | null | undefined;
+      if (owner && input.location !== undefined) {
+        if (input.location !== null && typeof input.location !== "string") return { error: "location must be text" };
+        location = input.location ? normalLocation(clean(input.location)) : null;
+        if (input.location && !location) return { error: `a location is a repository address or a folder path of at most ${LOCATION_CHARS} characters` };
+        const other = location ? this.rows("SELECT name FROM projects WHERE location = ? COLLATE NOCASE AND name != ?", location, called)[0] : undefined;
+        if (other) return { error: `the project ${String(other.name)} already has that location` };
+      }
       if (!existing && this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
         return { error: `this account already has ${LIMITS.projects} projects. Delete one first` };
       }
-      this.sql.exec(
-        "INSERT INTO projects(name, summary, updated) VALUES(?, ?, ?) ON CONFLICT(name) DO UPDATE SET summary = excluded.summary, updated = excluded.updated",
-        existing ? String(existing.name) : name, summary ?? null, this.now(),
-      );
-      return { project: existing ? String(existing.name) : name, projects: list() };
+      if (!existing) this.sql.exec("INSERT INTO projects(name, summary, updated) VALUES(?, NULL, ?)", called, this.now());
+      if (owner) this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ?", called);
+      if (summary !== undefined || !existing) this.sql.exec("UPDATE projects SET summary = ? WHERE name = ?", summary ?? null, called);
+      if (location !== undefined) this.sql.exec("UPDATE projects SET location = ? WHERE name = ?", location, called);
+      if (rename !== undefined && rename !== called) {
+        this.sql.exec("UPDATE projects SET name = ? WHERE name = ?", rename, called);
+        this.sql.exec("UPDATE agents SET project = ? WHERE project = ? COLLATE NOCASE", rename, called);
+        called = rename;
+      }
+      this.sql.exec("UPDATE projects SET updated = ? WHERE name = ?", this.now(), called);
+      return { project: called, projects: list() };
     }
     return { error: "action must be one of list, set, delete" };
+  }
+
+  // The person puts an agent in a project, or in none. It stays there until they move it again.
+  moveAgent(name: unknown, project: unknown): { agent: string; project: string | null } | Refusal {
+    return this.transaction(() => {
+      const who = this.agent(name);
+      if (!who) return { error: NO_RECIPIENT };
+      const into = project === null || project === "" ? null : typeof project === "string" ? this.rows("SELECT name FROM projects WHERE name = ?", project.trim())[0] : undefined;
+      if (into === undefined) return { error: "there is no such project" };
+      const called = into === null ? null : String(into.name);
+      if (called !== null) this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ?", called);
+      this.sql.exec("UPDATE agents SET project = ?, placed = 1 WHERE name = ?", called, who.name);
+      this.pruneProjects();
+      return { agent: who.name, project: called };
+    });
   }
 
   // One post from a service sender to the named agents. Used for approval outcomes and wake trouble.
