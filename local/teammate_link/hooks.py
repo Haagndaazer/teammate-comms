@@ -17,12 +17,15 @@ BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
 LEAVE_SECONDS = 5
 LOCATE_SECONDS = 2
+LOCATE_TOTAL_SECONDS = 6
+POST_REPLY_MAX = 8192
 LEAVE_TOTAL_SECONDS = 10
 NEEDS_MAX_CHARS = 120
 ASK_MARK = "Teammate Comms check"
 NOTICE_MARK = "Teammate Comms notice"
 ASK = (f"{ASK_MARK}, not a task or an error. If you cannot go on without your user, call status with needs_user set to one line "
-       "on what you need. Otherwise call nothing. Write no reply.")
+       "on what you need. If your status on comms no longer says what you are doing, give a new one-line status, in that same call "
+       "when both apply. If neither applies, call nothing. Write no reply.")
 ASK_AFTER_SECONDS = 600
 ASK_TURN_SECONDS = 120
 INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<system-reminder", "Stop hook blocking error",
@@ -326,9 +329,14 @@ def project_location(folder, run=None):
     if not isinstance(folder, str) or not os.path.isdir(folder):
         return None
 
+    until = time.monotonic() + LOCATE_TOTAL_SECONDS
+
     def ask(*command):
+        left = until - time.monotonic()
+        if left <= 0:
+            return None
         try:
-            done = (run or subprocess.run)(list(command), cwd=folder, capture_output=True, text=True, timeout=LOCATE_SECONDS,
+            done = (run or subprocess.run)(list(command), cwd=folder, capture_output=True, text=True, timeout=min(LOCATE_SECONDS, left),
                                            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception:
             return None
@@ -350,23 +358,34 @@ def project_location(folder, run=None):
     return folder
 
 
-def before_register(event, locate=project_location):
-    """The register input with the project's location added, and temporary set for a subagent. None leaves the call as it is."""
+def before_register(event):
+    """For a subagent that did not say so itself: the register input with temporary set. None leaves the call as it is."""
     given = event.get("tool_input")
-    if not isinstance(given, dict):
+    if event.get("agent_id") is None or not isinstance(given, dict) or given.get("temporary") is True:
         return None
     wanted = dict(given)
-    if event.get("agent_id") is not None:
-        wanted["temporary"] = True
-    if not wanted.get("location"):
-        where = locate(event.get("cwd"))
-        if where:
-            wanted["location"] = where
-    return wanted if wanted != given else None
+    wanted["temporary"] = True
+    return wanted
 
 
-def leave(url, ticket, opener=None, path="/link/leave"):
-    """Tells the service a temporary agent has stopped. Failure is ignored: the service also expires it."""
+def place(event, url, ticket, reply, locate=project_location, opener=None):
+    """Tells the service where this session's project lives, and puts what it answers about the project into the reply."""
+    given = event.get("tool_input")
+    if isinstance(given, dict) and given.get("location"):
+        return
+    where = locate(event.get("cwd"))
+    if not where:
+        return
+    told = post(url, ticket, "/link/project", json.dumps({"location": where}).encode(), opener)
+    if not isinstance(told, dict) or "project" not in told:
+        return
+    reply.pop("project_setup", None)
+    if isinstance(told.get("project_setup"), str):
+        reply["project_setup"] = told["project_setup"]
+
+
+def post(url, ticket, path, data=b"{}", opener=None):
+    """Sends one request for a link ticket. Returns the service's answer as a dict, or None when it did not accept it."""
     import urllib.parse
     import urllib.request
     from .attachments import NoRedirect
@@ -374,16 +393,27 @@ def leave(url, ticket, opener=None, path="/link/leave"):
         parsed = urllib.parse.urlsplit(url if isinstance(url, str) else "")
         local = parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
     except ValueError:
-        return False
+        return None
     if not (parsed.scheme == "https" or local) or not parsed.hostname or parsed.username or parsed.password:
-        return False
-    request = urllib.request.Request(url.rstrip("/") + path, data=b"{}", method="POST",
+        return None
+    request = urllib.request.Request(url.rstrip("/") + path, data=data, method="POST",
                                      headers={"authorization": f"Bearer {ticket}", "content-type": "application/json", "user-agent": "teammate-link"})
     try:
         with (opener or urllib.request.build_opener(NoRedirect).open)(request, timeout=LEAVE_SECONDS) as response:
-            return response.status == 200
+            if response.status != 200:
+                return None
+            try:
+                said = json.loads(response.read(POST_REPLY_MAX))
+            except Exception:
+                said = None
+            return said if isinstance(said, dict) else {}
     except Exception:
-        return False
+        return None
+
+
+def leave(url, ticket, opener=None, path="/link/leave"):
+    """Tells the service a temporary agent has stopped. Failure is ignored: the service also expires it."""
+    return post(url, ticket, path, opener=opener) is not None
 
 
 def went_idle(event, env, now=None):
@@ -493,7 +523,7 @@ def forget_subagents(event, env, only=None, opener=None):
     return done
 
 
-def after_register(event, env, connect=None):
+def after_register(event, env, connect=None, locate=project_location, opener=None):
     """The reply the agent should see in place of the register reply, or None to leave it alone."""
     text = first_text(event.get("tool_response"))
     if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
@@ -525,6 +555,7 @@ def after_register(event, env, connect=None):
     latest = announced if isinstance(announced, int) else 0
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
     Store(env).tidy(time.time())
+    place(event, url, ticket, reply, locate, opener)
     if subagent:
         earlier = store.load(session)
         if earlier is not None and earlier["ticket"] != ticket and earlier.get("agent") != agent:

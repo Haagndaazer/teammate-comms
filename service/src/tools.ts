@@ -116,7 +116,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform with no plugin to wake you: the reply says how to set up your wake. Register once, then pass only your name. Default local."),
         project: z.string().optional().describe("The name of your project, when it is already set up: see projects. An empty string takes you out of it."),
-        location: z.string().optional().describe("Where that project lives: its repository address, or the folder path if it is not under version control. You join the project at that location, and it is created if it is new. The Teammate Comms plugin fills this in for Claude Code: pass it only when you have no plugin."),
+        location: z.string().optional().describe("Where that project lives: its repository address, or the folder path if it is not under version control. You join the project at that location, and it is created if it is new. The Teammate Comms plugin reports this by itself: pass it only when you have no plugin."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),

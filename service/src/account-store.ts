@@ -569,6 +569,29 @@ export class AccountStore {
     return existing ? String(existing.name) : undefined;
   }
 
+  // Puts this registration in the project at a location, made if it is new, unless the person placed the agent. null when it is not that registration.
+  locate(name: string, instance: string, location: string): { project: string | null; project_setup?: string } | null {
+    return this.transaction(() => {
+      const row = this.rows("SELECT name, project, placed FROM agents WHERE name = ? AND instance = ?", name, instance)[0];
+      if (!row) return null;
+      const at = normalLocation(clean(location));
+      if (at && Number(row.placed) === 0) {
+        const found = this.rows("SELECT name FROM projects WHERE location = ? COLLATE NOCASE", at)[0];
+        const mine = row.project === null ? undefined : this.rows("SELECT name, location FROM projects WHERE name = ?", String(row.project))[0];
+        const shared = mine ? this.count("SELECT COUNT(*) AS n FROM agents WHERE project = ? COLLATE NOCASE AND name != ?", String(mine.name), String(row.name)) > 0 : false;
+        if (!found && mine && mine.location === null && !shared) {
+          this.sql.exec("UPDATE projects SET location = ?, updated = ? WHERE name = ?", at, this.now(), String(mine.name));
+        } else {
+          const project = this.projectFor(undefined, at);
+          if (project !== undefined) this.sql.exec("UPDATE agents SET project = ? WHERE name = ?", project, String(row.name));
+          this.pruneProjects();
+        }
+      }
+      const now = this.rows("SELECT project FROM agents WHERE name = ?", String(row.name))[0];
+      return { project: text(now?.project), ...this.projectSetup(String(row.name)) };
+    });
+  }
+
   // What an agent still has to do about its project, said in the reply to register or status. Nothing when it is settled.
   projectSetup(agent: string): { project_setup?: string } {
     const row = this.rows("SELECT project, placed, temp FROM agents WHERE name = ?", agent)[0];
@@ -578,11 +601,11 @@ export class AccountStore {
       if (this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
         return { project_setup: "You are in no project. Call projects with action list to see whether yours is set up, and join it with status if it is. This account has no room for another project: if yours is missing, tell your user." };
       }
-      return { project_setup: "You are in no project. First call projects with action list to see whether yours is already set up. If it is, join it: status with project set to its name. If it is not, create it: projects with action set, a name, a one-line summary, and location set to the repository address (or the folder path when the project is not under version control). Creating it puts you in it." };
+      return { project_setup: "Do this now, without asking your user: you are in no project. First call projects with action list to see whether yours is already set up. If it is, join it: status with project set to its name. If it is not, create it: projects with action set, a name, a one-line summary, and location set to the repository address (or the folder path when the project is not under version control). Creating it puts you in it." };
     }
     const project = this.rows("SELECT name, summary FROM projects WHERE name = ?", String(row.project))[0];
     if (project && project.summary === null) {
-      return { project_setup: `Your project ${String(project.name)} has no summary yet. Give it one: projects with action set, name ${String(project.name)} and a one-line summary.` };
+      return { project_setup: `Do this now, without asking your user: your project ${String(project.name)} has no summary yet. Give it one: projects with action set, name ${String(project.name)} and a one-line summary.` };
     }
     return {};
   }

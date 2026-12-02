@@ -140,7 +140,7 @@ describe("dashboard state and actions", () => {
   it("tells an agent to set up its project after registering, and what it may change", async () => {
     const account = fresh();
     const said = (await account.register({ name: "ada" })) as { agent: string; key: string; project_setup?: string };
-    expect(said.project_setup).toContain("no project");
+    expect(said.project_setup).toContain("you are in no project");
     expect(said.project_setup).toContain("action list");
     const ada = { agent: said.agent, key: said.key };
     expect(await account.update(ada, { project: "nope" })).toMatchObject({ project: null, project_setup: expect.stringContaining("no project named nope") });
@@ -168,6 +168,21 @@ describe("dashboard state and actions", () => {
     expect(((await dash(account, "state")).projects as { name: string; location?: string }[])[0]).toMatchObject({ name: "Loose", location: "D:/loose" });
     expect(await dash(account, "agents/move", { name: "dan", project: null })).toMatchObject({ project: null });
     expect(await account.register({ name: "dan" })).not.toHaveProperty("project_setup");
+  });
+
+  it("places a registration by the location its plugin reports", async () => {
+    const account = fresh();
+    const ada = (await account.register({ name: "ada" })) as { agent: string; instance: string };
+    expect(await account.linkProject("ada", "wrong-instance", "github.com/t/site")).toBeNull();
+    expect(await account.linkProject("ada", ada.instance, "https://u:p@github.com/t/site.git")).toMatchObject({ project: "site", project_setup: expect.stringContaining("no summary") });
+    const bob = (await account.register({ name: "bob" })) as { agent: string; key: string; instance: string };
+    await dash(account, "projects/set", { name: "Loose", summary: "s" });
+    await account.update(bob, { project: "Loose" });
+    expect(await account.linkProject("bob", bob.instance, "D:/loose")).toEqual({ project: "Loose" });
+    expect(await account.linkProject("bob", bob.instance, "github.com/t/site")).toMatchObject({ project: "site" });
+    await dash(account, "agents/move", { name: "bob", project: "Loose" });
+    expect(await account.linkProject("bob", bob.instance, "github.com/t/site")).toEqual({ project: "Loose" });
+    expect(await dash(account, "state")).toMatchObject({ projects: [{ name: "Loose", location: "D:/loose" }, { name: "site", location: "github.com/t/site" }] });
   });
 
   it("signing out everywhere moves the account's cut-off time forward", async () => {

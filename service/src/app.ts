@@ -5,12 +5,14 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.19.1";
+export const SERVICE_VERSION = "0.19.2";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
 export const LEAVE_PATH = "/link/leave";
 export const ANSWERED_PATH = "/link/answered";
+export const PROJECT_PATH = "/link/project";
+const PROJECT_BODY_MAX = 2048;
 
 export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
@@ -20,6 +22,8 @@ export interface AppParts {
   signIn?(request: Request, env: StageEnv, identity: Identity): Promise<boolean>;
   leave?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
   answered?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
+  // The session's plugin says where its project lives. Returns what the agent should be told about its project.
+  project?(env: StageEnv, claims: TicketClaims, location: string): Promise<object | null>;
   web?: Omit<WebParts, "version">;
   files?: FileParts;
 }
@@ -48,6 +52,23 @@ export function createApp(parts: AppParts) {
         authorization_servers: [stage.issuer],
         bearer_methods_supported: ["header"],
       });
+    }
+
+    if (path === PROJECT_PATH && parts.project && stage.link) {
+      if (request.method !== "POST") return json({ error: "use POST" }, 405);
+      if (request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
+      const claims = await readTicket(
+        [env.LINK_KEY, env.LINK_KEY_PREVIOUS], stage.name, bearer(request.headers.get("authorization")), Date.now() / 1000,
+      );
+      const sent = (await request.text()).slice(0, PROJECT_BODY_MAX + 1);
+      let location: unknown;
+      try {
+        location = sent.length <= PROJECT_BODY_MAX ? (JSON.parse(sent) as { location?: unknown })?.location : undefined;
+      } catch {
+        location = undefined;
+      }
+      const placed = claims && typeof location === "string" ? await parts.project(env, claims, location) : null;
+      return json(placed ?? { ok: true });
     }
 
     const told = path === LEAVE_PATH ? parts.leave : path === ANSWERED_PATH ? parts.answered : undefined;

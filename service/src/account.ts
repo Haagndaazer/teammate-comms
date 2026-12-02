@@ -644,6 +644,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return done;
   }
 
+  // Reached only from the Worker, for a verified link ticket: that session's plugin says where its project lives.
+  async linkProject(agent: string, instance: string, location: string) {
+    return this.store.locate(agent, instance, location);
+  }
+
   // Reached only from the Worker, for a verified link ticket: the user typed to that session, so it is no longer waiting on them.
   async linkAnswered(agent: string, instance: string): Promise<{ cleared: boolean }> {
     const cleared = this.store.clearNeeds(agent, instance);

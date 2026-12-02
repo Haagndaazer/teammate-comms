@@ -17,6 +17,7 @@ function build() {
     serveLink: async () => new Response("link"),
     leave: async (_env, who) => { left.push(who); },
     answered: async (_env, who) => { answered.push(who); },
+    project: async (_env, who, location) => ({ project: `${who.agent} at ${location}` }),
   });
   const call = (init: RequestInit, with_: StageEnv = env, path = "/link/leave") => app(new Request(`${ORIGIN}${path}`, init), with_, {} as ExecutionContext);
   return { call, left, answered };
@@ -67,5 +68,21 @@ describe("a plugin saying the user answered its session", () => {
     expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } }, env, "/link/answered")).status).toBe(405);
     expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" }, "/link/answered")).status).toBe(404);
     expect(answered).toEqual([claims]);
+  });
+});
+
+describe("a plugin saying where its session's project lives", () => {
+  it("answers for a valid link ticket and a location, and says nothing useful otherwise", async () => {
+    const { call } = build();
+    const ticket = (await mintTicket(KEY, claims, Date.now() / 1000))!;
+    const send = (body: string, bearer = ticket) =>
+      call({ method: "POST", headers: { authorization: `Bearer ${bearer}` }, body }, env, "/link/project").then((r) => r.json());
+    expect(await send(JSON.stringify({ location: "github.com/o/r" }))).toEqual({ project: "helper at github.com/o/r" });
+    expect(await send(JSON.stringify({ location: "github.com/o/r" }), "nonsense")).toEqual({ ok: true });
+    expect(await send(JSON.stringify({ location: 7 }))).toEqual({ ok: true });
+    expect(await send("not json")).toEqual({ ok: true });
+    expect(await send(JSON.stringify({ location: "x".repeat(3000) }))).toEqual({ ok: true });
+    expect((await call({ method: "GET" }, env, "/link/project")).status).toBe(405);
+    expect((await call({ method: "POST", headers: { origin: "https://evil.example" } }, env, "/link/project")).status).toBe(403);
   });
 });

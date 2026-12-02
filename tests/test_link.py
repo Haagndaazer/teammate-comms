@@ -365,10 +365,47 @@ def test_subagents():
     check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")
     wanted = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "project": "x"}})
     check(wanted == {"name": "helper", "project": "x", "temporary": True}, f"a subagent's register call is marked temporary, keeping its other arguments: {wanted}")
-    located = hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead"}}, locate=lambda folder: "github.com/o/r" if folder == "/w" else None)
-    check(located == {"name": "lead", "location": "github.com/o/r"}, f"a register call is given the project's location: {located}")
-    kept = hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead", "location": "mine"}}, locate=lambda folder: "other")
-    check(kept is None, f"a location the agent gave is kept: {kept}")
+    said = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "temporary": True}})
+    check(said is None, f"a subagent that marked itself temporary is left alone, so its call is not changed: {said}")
+    check(hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead"}}) is None, "the register call is never given a location")
+
+    class Answer:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, limit):
+            return json.dumps(self.body).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    asked = []
+
+    def opener(answer):
+        def send(request, timeout):
+            asked.append((request.full_url, json.loads(request.data), request.get_header("Authorization")))
+            return Answer(answer)
+        return send
+
+    here = lambda folder: "github.com/o/r" if folder == "/w" else None
+    reply = {"agent": "lead", "project_setup": "old"}
+    hooks.place({"cwd": "/w", "tool_input": {"name": "lead"}}, "https://x.example", TICKET, reply, here, opener({"project": "r"}))
+    check(asked == [("https://x.example/link/project", {"location": "github.com/o/r"}, f"Bearer {TICKET}")], f"the project's location is sent for the link ticket: {asked}")
+    check(reply == {"agent": "lead"}, f"and a settled project leaves nothing for the agent to do: {reply}")
+    hooks.place({"cwd": "/w", "tool_input": {"name": "lead"}}, "https://x.example", TICKET, reply, here, opener({"project": "r", "project_setup": "add a summary"}))
+    check(reply == {"agent": "lead", "project_setup": "add a summary"}, f"what the service says about the project replaces what register said: {reply}")
+    asked.clear()
+    reply = {"agent": "lead", "project_setup": "old"}
+    hooks.place({"cwd": "/w", "tool_input": {"name": "lead", "location": "mine"}}, "https://x.example", TICKET, reply, here, opener({"project": "r"}))
+    hooks.place({"cwd": "/elsewhere", "tool_input": {"name": "lead"}}, "https://x.example", TICKET, reply, here, opener({"project": "r"}))
+    check(asked == [] and reply["project_setup"] == "old", "nothing is sent when the agent gave a location itself or none is known")
+    hooks.place({"cwd": "/w", "tool_input": {"name": "lead"}}, "https://x.example", TICKET, reply, here, opener({"ok": True}))
+    check(reply["project_setup"] == "old", "an older service that does not answer about the project changes nothing")
 
     class Done:
         def __init__(self, code, out):

@@ -194,6 +194,7 @@ const app = createApp({
   },
   leave: (env, claims) => accountOf(env, claims.account).linkLeave(claims.agent, claims.instance),
   answered: (env, claims) => accountOf(env, claims.account).linkAnswered(claims.agent, claims.instance),
+  project: (env, claims, location) => accountOf(env, claims.account).linkProject(claims.agent, claims.instance, location),
   async serveLink(env, claims) {
     return accountOf(env, claims.account).fetch("https://account/link", {
       headers: { upgrade: "websocket", [LINK.agentHeader]: claims.agent, [LINK.instanceHeader]: claims.instance },
