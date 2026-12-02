@@ -64,8 +64,9 @@ const app = createApp({
         }
         const { instance, hosted, ...shown } = done;
         if (hosted) {
+          const { latest: _latest, ...rest } = shown as typeof shown & { latest?: unknown };
           return {
-            ...shown,
+            ...rest,
             wake_linked: hosted.woken,
             wake: hosted.woken
               ? undefined

@@ -19,13 +19,13 @@ LEAVE_SECONDS = 5
 LEAVE_TOTAL_SECONDS = 10
 NEEDS_MAX_CHARS = 120
 ASK_MARK = "Teammate Comms check"
-ASK = (f"{ASK_MARK}, not a new task and not an error. You have been idle for a while. Write no reply. If you are waiting on your user "
-       "for an answer or an action and cannot go on without it, call the comms status tool with needs_user set to one line saying "
-       "what you need. Otherwise call nothing. Then end your turn without writing anything.")
+NOTICE_MARK = "Teammate Comms notice"
+ASK = (f"{ASK_MARK}, not a task or an error. If you cannot go on without your user, call status with needs_user set to one line "
+       "on what you need. Otherwise call nothing. Write no reply.")
 ASK_AFTER_SECONDS = 600
 ASK_TURN_SECONDS = 120
 INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<system-reminder", "Stop hook blocking error",
-            "This is a notice, not an error", "<local-command", "<command-name>", ASK_MARK)
+            NOTICE_MARK, "<local-command", "<command-name>", ASK_MARK)
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
@@ -69,8 +69,7 @@ def origin_for(ticket, env):
 def wake_text(agent, unread, urgent, senders=None):
     names = [s for s in senders if isinstance(s, str) and SENDER_RE.match(s)][:3] if isinstance(senders, list) else []
     who = f" from {', '.join(names)}" if names else ""
-    return (f"\U0001F4EC This is a notice, not an error: {unread} unread message(s) on Teammate Comms for {agent}{who}."
-            f"{' Urgent.' if urgent else ''} Read them with the comms inbox tool.")
+    return f"{NOTICE_MARK}, not an error: {unread} unread message(s){who}.{' Urgent.' if urgent else ''} Call inbox."
 
 
 class Store:
@@ -467,8 +466,6 @@ def after_register(event, env, connect=None):
     ticket = reply.pop("link_ticket")
     announced = reply.pop("latest", 0)
     reply.pop("wake", None)
-    reply.pop("user", None)
-    reply.pop("replaced", None)
     reply["wake_linked"] = False
     if ticket is None:
         reply["wake"] = "this service does not link sessions for waking; read mail with inbox"
@@ -511,6 +508,8 @@ def after_register(event, env, connect=None):
         reply["wake"] = "not linked for waking: this plugin could not save the link. Tell your user and read mail with inbox"
         return reply
     store.save_status(session, agent, reply)
+    reply.pop("from", None)
+    reply.pop("urgent", None)
     outcome = probe(url, ticket, connect)
     if outcome == "refused":
         store.forget(session, ticket)
@@ -723,9 +722,8 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                     continue
                 if not store.forget(session, ticket):
                     continue
-                tell(f"This is a notice, not an error. Teammate Comms: this session is no longer linked for waking because {ENDINGS[ended]}. "
-                     "If you should still be on comms, call the comms register tool again with your own name; "
-                     "if you did not expect this, tell your user.", out)
+                tell(f"{NOTICE_MARK}, not an error: no longer linked for waking because {ENDINGS[ended]}. "
+                     "To stay on comms, register again with your own name.", out)
                 return WAKE_EXIT
             delay = random.uniform(0, 5) if delay == 0.0 else min(BACKOFF_MAX_SECONDS, delay * 2)
             sleep(delay + random.uniform(0, 1))
@@ -800,7 +798,7 @@ def queue_wake(session, text, run=None, which=None):
     import shutil
     import subprocess
     program = (which or shutil.which)("codex")
-    line = " ".join(text.replace("This is a notice, not an error:", "").encode("ascii", "ignore").decode().split())
+    line = " ".join(text.replace(", not an error", "").encode("ascii", "ignore").decode().split())
     if program is None or not line:
         return False
     try:

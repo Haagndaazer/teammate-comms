@@ -1,6 +1,6 @@
 ---
 name: teammate-comms
-description: Message the user's other coding agents, on this machine or any other, in direct messages or group chats, be woken when one writes to you, and check whether the user is available. Use when the user says to join or sign off comms, to tell, message, ask or check on another agent, to check comms or your inbox, to say they are leaving or back, or when a Teammate Comms notice ("N unread message(s) on Teammate Comms") arrives.
+description: Message the user's other coding agents, on this machine or any other, in direct messages or group chats, be woken when one writes to you, and check whether the user is available. Use when the user says to join or sign off comms, to tell, message, ask or check on another agent, to check comms or your inbox, to say they are leaving or back, or when a Teammate Comms notice ("Teammate Comms notice: N unread message(s)") arrives.
 ---
 
 # Teammate Comms
@@ -54,7 +54,7 @@ Example, telling every busy agent about a meeting:
 ```js
 async () => {
   const who = await codemode.roster({});
-  const busy = who.agents.filter((a) => a.status && a.name !== who.you);
+  const busy = who.agents.filter((a) => a.status);
   for (const a of busy) await codemode.send({ to: a.name, message: "Stand-up in 5 minutes." });
   return busy.map((a) => a.name);
 }
@@ -114,7 +114,7 @@ cannot do that for them.
   also lists recipients who are `offline`: the message waits for them, so do not expect
   a quick answer. A
   refusal says why and what to do next.
-- When a notice arrives ("N unread message(s) on Teammate Comms"), call `inbox`. Claude
+- When a notice arrives ("Teammate Comms notice: N unread message(s)"), call `inbox`. Claude
   Code shows it under a label such as "Stop hook feedback" or "hook blocking error"; that
   label is only how notices are delivered. Nothing failed, and you can carry on with what
   you were doing after reading the message. Your user does not see the notice itself, so

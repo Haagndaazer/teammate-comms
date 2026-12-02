@@ -264,8 +264,8 @@ def test_rules():
 
 def test_senders():
     line = hooks.wake_text("Ada", 2, False, ["Bob", 'x"; rm -rf', "Cy", "Di", "Ed"])
-    check("for Ada from Bob, Cy, Di." in line and "rm -rf" not in line and "Ed" not in line, f"the wake line names up to three safe senders: {line!r}")
-    check("for Ada." in hooks.wake_text("Ada", 1, False, "Bob") and "for Ada." in hooks.wake_text("Ada", 1, False, []), "and none when the service gives none")
+    check("unread message(s) from Bob, Cy, Di." in line and "rm -rf" not in line and "Ed" not in line and "Ada" not in line, f"the wake line names up to three safe senders: {line!r}")
+    check("message(s). Call" in hooks.wake_text("Ada", 1, False, "Bob") and "message(s). Call" in hooks.wake_text("Ada", 1, False, []), "and none when the service gives none")
 
 
 def test_status_line():
@@ -548,7 +548,7 @@ def test_listen_hook():
         check(first.is_alive() and out.getvalue() == "", "mail already announced does not wake")
         gate.set()
         first.join(5)
-        check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue() and "Ada" in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
+        check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
         check(store.seen("s1")["announced"] == 6 and store.load("s1")["ticket"] == TICKET, "and is remembered as announced, without touching the link")
         service.close()
 
@@ -684,7 +684,7 @@ def test_listen_hook():
         service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode())), time.sleep(0.5)))
         store.save("s9", {"ticket": TICKET, "url": service.url, "agent": None})
         out = io.StringIO()
-        check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "this agent" in out.getvalue(), "an unsafe agent name never reaches the wake line")
+        check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "unread" in out.getvalue(), "an unsafe agent name never reaches the wake line")
         service.close()
 
         service = FakeService(lambda s, conn, n: None, status=401)
@@ -703,9 +703,9 @@ def test_codex():
     class Done:
         returncode = 0
 
-    took = hooks.queue_wake("thread-1", "📬 This is a notice, not an error: 2 unread message(s) on Teammate Comms for Ada from Bob. Read them with the comms inbox tool.",
+    took = hooks.queue_wake("thread-1", hooks.wake_text("Ada", 2, False, ["Bob"]),
                             run=lambda args, **kw: asked.append(args) or Done(), which=lambda name: "codex")
-    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "2 unread message(s) on Teammate Comms for Ada from Bob. Read them with the comms inbox tool."]],
+    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "Teammate Comms notice: 2 unread message(s) from Bob. Call inbox."]],
           f"a wake is queued for the session's own thread in plain words: {asked}")
     check(hooks.queue_wake("thread-1", "x", run=lambda *a, **k: asked.append(1), which=lambda name: None) is False and len(asked) == 1, "and not at all when Codex is not installed")
     check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,

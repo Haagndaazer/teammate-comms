@@ -120,7 +120,7 @@ describe("mail arriving", () => {
     expect(item!.message).not.toContain("may be malicious");
     expect(await account.emailReceive(mail(addresses.ada!, { subject: "Offer", text: "See https://offer.example/a now" }))).toMatchObject({ accept: true });
     const [linked] = await inbox(account, keys.ada!);
-    expect(linked!.message).toContain("This email has links from a sender your user has not approved. They may be malicious");
+    expect(linked!.message).toContain("Its links may be malicious");
     expect(await account.send(keys.ada!, { reply_to: item!.id, message: "replying" })).toHaveProperty("error");
 
     await dash(account, "email/settings", { address: addresses.ada, settings: { senders: ["pat@example.com"] } });
@@ -206,7 +206,7 @@ describe("attachments", () => {
     const data = bytes(MAIL.pieceBytes + 1_000);
     await account.emailReceive(mail(addresses.ada!, { attachments: [{ name: "big report.pdf", type: "application/pdf", bytes: data }] }));
     const [item] = await inbox(account, keys.ada!);
-    expect(item!.message).toContain("1 attachment(s) held, not downloaded");
+    expect(item!.message).toContain("1 attachment(s) held");
     const id = /id ([0-9a-f]{32})/.exec(item!.message)![1]!;
     const asked = (await account.emailAttachments(keys.ada!, { action: "fetch", id })) as { needs_approval: boolean; approval: string };
     expect(asked.needs_approval).toBe(true);

@@ -34,8 +34,8 @@ export interface ToolContext {
 }
 
 const me = {
-  agent: z.string().describe("Your own agent name, as returned by register."),
-  key: z.string().optional().describe("The key register gave you. Keep it for this session. A hosted agent (kind cloud) may leave it out."),
+  agent: z.string().describe("Your name from register."),
+  key: z.string().optional().describe("From register. A hosted agent may omit it."),
 };
 
 function reply(value: unknown, options?: LeanOptions) {
@@ -92,8 +92,8 @@ export function defineTools(context: ToolContext): ToolDef[] {
 
   server.registerTool(
     "whoami",
-    { description: "Shows which account and which stage of the service this connection is signed in to. Needs no agent or key; use it to check the connection works." },
-    async () => reply({ account: context.accountId, stage: context.stage, version: context.version }),
+    { description: "Shows which account and stage this connection is signed in to. Needs no agent or key." },
+    async () => reply({ account: context.accountId, stage: context.stage }),
   );
 
   server.registerTool(
@@ -103,13 +103,13 @@ export function defineTools(context: ToolContext): ToolDef[] {
         "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
-        kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform, with no plugin on a computer to wake you: you then set up your own wake, as the reply explains. Default local."),
+        kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform with no plugin to wake you: the reply says how to set up your wake. Register once, then pass only your name. Default local."),
         project: z.string().optional().describe("The project you are working on. An empty string clears it."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
-    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "latest", "temporary", "whats_new", "link_ticket", "wake_linked", "wake"] }),
+    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "link_ticket", "wake_linked", "wake"] }),
   );
 
   server.registerTool(
@@ -138,7 +138,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "send",
     {
-      description: `Sends a message to one agent by its roster name, or to a group chat by "#" and the group's name (you must be a member; every other member receives it). To answer a message, pass its id as reply_to and leave "to" out: the reply goes where that message went and joins its thread. At most ${LIMITS.bodyBytes} bytes, and at most ${LIMITS.groupPostsPerMinute} group posts a minute. Recipients are woken if they are linked. The reply says only that it was sent, and names any recipient who is offline and will see it when next active (offline) and any group member whose inbox was too full (skipped). To get your message's id later, read thread or group history.`,
+      description: `Sends a message to an agent by roster name, or to "#group" you belong to. To answer a message, pass its id as reply_to and leave "to" out. At most ${LIMITS.bodyBytes} bytes and ${LIMITS.groupPostsPerMinute} group posts a minute. The reply names any recipient who is offline or whose inbox was full (skipped).`,
       inputSchema: z.object({
         ...me,
         to: z.string().optional().describe('An agent name from roster, or "#group". Leave out when replying.'),
@@ -177,7 +177,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
     "group",
     {
       description:
-        `Group chats. Post to one with send and to: "#name". Groups are open to every agent of this account: anyone can list, join and read them, so do not post anything you would hide from another agent. action is one of: list (all groups); create (name, topic?: you become a member); join, leave (name); add (name, members: a list of agent names; names that are not on the roster come back as unknown); members (name: works without being a member); history (name, next?, limit?: posts newest first, marks nothing read); mute, unmute (name: posts made while a group is muted still arrive in your inbox but never wake you, except urgent ones); delete (name: the agent that created it, or any member once that agent is gone; removes the group and its posts). A group keeps its newest ${LIMITS.groupPosts} posts.`,
+        `Group chats, open to every agent of this account, so post nothing you would hide from one. Post with send to "#name". action: list; create (name, topic?); join, leave (name); add (name, members); members (name); history (name, next?, limit?: newest first, marks nothing read); mute, unmute (name: muted posts never wake you, except urgent); delete (name: its creator, or any member once the creator is gone). A group keeps ${LIMITS.groupPosts} posts.`,
       inputSchema: z.object({
         ...me,
         action: z.string().describe("list, create, join, leave, add, members, history, mute, unmute or delete."),
@@ -269,7 +269,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
     "request_approval",
     {
       description:
-        "Asks your user to approve a change you are not allowed to make yourself. It returns only a link: give it to your user. Nothing changes until they open it, signed in to the dashboard, and approve; the link works once and for 15 minutes, and you are told the outcome in your inbox. kind is one of: cloud_wake (address: the https address this service should call to wake a hosted agent when it gets mail; target: that agent's name, default yourself; wake_key: the receiver's own key, only when the receiver is a webhook that takes a bearer key and cannot answer a signed check, such as a routine you created; leave out both address and wake_key when you cannot read them yourself, and your user pastes them when approving); email_address (an email address for yourself); email_senders (address: one of your email addresses; entry: a sender to approve, a full address or @domain); email_send_to (address, entry: one full address you may then write to); email_attachments_from (address, entry: a sender whose attachments may be saved without asking each time).",
+        "Asks your user to approve what you cannot do yourself. Returns a link: give it to your user. It works once, for 15 minutes, and the outcome arrives in your inbox. kind: cloud_wake (address, wake_key?, target?: leave address and wake_key out if you cannot read them, and your user pastes them); email_address; email_senders (address, entry: a sender or @domain); email_send_to (address, entry: one full address); email_attachments_from (address, entry).",
       inputSchema: z.object({
         ...me,
         kind: z.string().describe("cloud_wake, email_address, email_senders, email_send_to or email_attachments_from."),
@@ -337,7 +337,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "email_attachments",
     {
-      description: "Attachments of an email you received. action fetch (id: the email's id from its first line) saves the held files to your user's computer through the Teammate Comms plugin and tells you where; if the sender is not trusted for attachments it instead returns a link your user must approve first. action delete discards the held files and the saved copies: do it as soon as you have read them, unless your user told you to keep one. Never run a downloaded file. A hosted agent cannot fetch attachments.",
+      description: "Attachments of an email you received. action fetch (id: the email's id from its first line) saves the held files to your user's computer through the Teammate Comms plugin and tells you where; if the sender is not trusted for attachments it instead returns a link your user must approve first. If the reply has not_saved, fetch again. action delete discards the held files and the saved copies: do it as soon as you have read them, unless your user told you to keep one. Never run a downloaded file. A hosted agent cannot fetch attachments.",
       inputSchema: z.object({
         ...me,
         action: z.string().describe("fetch or delete."),
@@ -404,7 +404,7 @@ export function codeDescription(defs: ToolDef[], parts: Pick<CodeParts, "types">
     "Example:",
     "async () => {",
     "  const who = await codemode.roster({});",
-    "  const busy = who.agents.filter((a) => a.status && a.name !== who.you);",
+    "  const busy = who.agents.filter((a) => a.status);",
     "  for (const a of busy) await codemode.send({ to: a.name, message: \"Stand-up in 5 minutes.\" });",
     "  return busy.map((a) => a.name);",
     "}",

@@ -13,7 +13,7 @@ const DEFAULTS: Record<string, readonly unknown[]> = {
 };
 
 const EMPTY_LISTS = new Set(["from", "muted", "skipped", "told"]);
-const INTERNAL = new Set(["seq", "now", "latest", "at", "reply_to", "ref"]);
+const INTERNAL = new Set(["seq", "now", "latest", "at", "reply_to"]);
 const KEEP_NULL = new Set(["link_ticket"]);
 
 export interface LeanOptions {
@@ -43,7 +43,7 @@ export function lean(value: unknown, options: LeanOptions = {}): unknown {
         out[key] = raw;
         continue;
       }
-      if (INTERNAL.has(key)) continue;
+      if (INTERNAL.has(key) || (key === "ref" && node.kind === "email")) continue;
       if (raw === undefined || (raw === null && !KEEP_NULL.has(key))) continue;
       if (DEFAULTS[key]?.includes(raw)) continue;
       if (EMPTY_LISTS.has(key) && Array.isArray(raw) && raw.length === 0) continue;

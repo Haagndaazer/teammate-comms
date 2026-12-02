@@ -439,7 +439,7 @@ describe("what's new", () => {
     const latest = NEWS[NEWS.length - 1]!.version;
     expect(await account.register({ name: "ada" }, "0.6.0")).not.toHaveProperty("whats_new");
     const back = (await account.register({ name: "ada" }, latest)) as { whats_new?: string[] };
-    expect(back.whats_new).toEqual(NEWS.map((n) => n.note));
+    expect(back.whats_new).toEqual(NEWS.map((n) => n.note).slice(-2));
     expect(await account.register({ name: "ada" }, latest)).not.toHaveProperty("whats_new");
     expect(await account.register({ name: "new" }, latest)).not.toHaveProperty("whats_new");
   });

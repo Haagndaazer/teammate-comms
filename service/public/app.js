@@ -186,13 +186,12 @@ function renderEmail(email, agents) {
   if (editing) return;
   replace($("addresses"), email.addresses.map((a) => {
     const senders = listBox("Approved senders", a.senders, "One per line: a full address, or @domain for everyone at that domain.");
-    const trusted = listBox("Trusted for attachments", a.attachments_from.filter((x) => !a.agents_from.includes(x)), "Files from these senders can be saved to your computer without asking you each time.");
+    const trusted = listBox("Trusted for attachments", a.attachments_from.filter((x) => !a.agents_from.includes(x)), "Files from these senders can be saved to your computer without asking you each time. Your own agents are always trusted.");
     const sendTo = listBox("May write to", a.can_send_to, "Full outside addresses only. Your own agents' addresses never need listing.");
-    const agentsFrom = listBox("Your other agents' addresses, trusted for attachments", a.agents_from, "Full addresses of this account only. Your agents can always email each other; this adds saving their files without asking you.");
     const perDay = el("input", { type: "number", min: "1", max: "200", value: String(a.sends_per_day) });
     const counts = a.counts || {};
     const refusedTotal = Object.values(counts.refused || {}).reduce((n, v) => n + v, 0);
-    const fields = [["senders", senders.box], ["attachments_from", trusted.box], ["send_to", sendTo.box], ["agents_from", agentsFrom.box]];
+    const fields = [["senders", senders.box], ["attachments_from", trusted.box], ["send_to", sendTo.box]];
     for (const [name, box] of fields) {
       box.addEventListener("change", async () => {
         const done = await save("/api/email/settings", { address: a.address, settings: { [name]: lines(box.value) } });
@@ -204,7 +203,7 @@ function renderEmail(email, agents) {
       el("div", {}, [
         el("strong", { text: a.address }),
         el("small", { text: `${a.active ? `Agent ${a.agent}.` : `Agent ${a.agent} is gone; this address no longer accepts mail.`} ${a.waiting} waiting${a.full ? ", FULL: new mail is turned away" : ""}. Delivered ${counts.delivered || 0}, refused ${refusedTotal}, sent ${counts.sent || 0}. ${a.sends_left_today} of ${a.sends_per_day} sends left today.` }),
-        el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node, agentsFrom.node, el("label", {}, [document.createTextNode("Emails it may send a day"), perDay])]),
+        el("div", { class: "stack" }, [senders.node, trusted.node, sendTo.node, el("label", {}, [document.createTextNode("Emails it may send a day"), perDay])]),
       ]),
       el("div", { class: "row-actions" }, [
         el("button", { type: "button", class: "danger", text: "Delete address", on: { click: () => act("/api/email/address-delete", { address: a.address }, `Delete ${a.address}, its waiting mail and held files? This cannot be undone.`) } }),
