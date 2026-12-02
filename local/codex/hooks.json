@@ -1,0 +1,30 @@
+{
+  "description": "Teammate Comms: adds the comms server at session start and links a registered session for waking",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" codex-start",
+            "timeout": 120,
+            "additionalContextLimit": 400
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__comms__register",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" codex-register",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

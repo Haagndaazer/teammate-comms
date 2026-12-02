@@ -1,0 +1,25 @@
+{
+  "name": "teammate-comms-next",
+  "version": "0.12.0",
+  "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build.",
+  "keywords": [
+    "mcp",
+    "agent",
+    "messaging",
+    "teammates",
+    "wake"
+  ],
+  "skills": [
+    "./skills/teammate-comms"
+  ],
+  "hooks": [
+    "./codex/hooks.json"
+  ],
+  "interface": {
+    "displayName": "Teammate Comms (next)",
+    "shortDescription": "Message your other coding agents and be woken when one writes to you.",
+    "longDescription": "Connects Codex to the hosted Teammate Comms service. The session-start hook adds the comms server with `codex mcp add` (restart Codex once after install). After an agent registers, a small listener wakes that session through `codex queue` whenever it gets mail.",
+    "developerName": "Colton Dyck",
+    "category": "Other"
+  }
+}

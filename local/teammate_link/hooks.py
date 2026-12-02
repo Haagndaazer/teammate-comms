@@ -259,6 +259,8 @@ def hold(path):
 def first_text(response):
     if isinstance(response, str):
         return response
+    if isinstance(response, dict):
+        return first_text(response.get("content")) if "content" in response else response.get("text") if isinstance(response.get("text"), str) else None
     if isinstance(response, list):
         for item in response:
             if isinstance(item, dict) and isinstance(item.get("text"), str):
@@ -731,6 +733,170 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
         lock.close()
 
 
+CODEX_SERVER = "comms"
+CODEX_HOSTS = ("codex.exe", "codex")
+CODEX_LIFETIME_SECONDS = 3 * 86400
+CODEX_WATCH_SECONDS = 15
+
+
+def codex_env(env):
+    """The environment with a data folder set, for a harness that does not name one."""
+    if env.get("CLAUDE_PLUGIN_DATA"):
+        return env
+    made = dict(env)
+    made["CLAUDE_PLUGIN_DATA"] = env.get("PLUGIN_DATA") or str(Path.home() / ".codex" / "plugins" / "data" / "teammate-comms-next")
+    return made
+
+
+def process_table():
+    """Windows only: process id -> (parent id, executable name in lower case)."""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot in (None, wintypes.HANDLE(-1).value):
+        return {}
+    table = {}
+    entry = Entry()
+    entry.dwSize = ctypes.sizeof(Entry)
+    try:
+        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            table[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile.lower())
+            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(snapshot)
+    return table
+
+
+def host_pid(table=None, start=None):
+    """The process id of the Codex program this hook runs under, or None when it cannot be told."""
+    table = process_table() if table is None else table
+    pid = os.getpid() if start is None else start
+    for _ in range(24):
+        row = table.get(pid)
+        if row is None:
+            return None
+        if row[1] in CODEX_HOSTS:
+            return pid
+        pid = row[0]
+    return None
+
+
+def queue_wake(session, text, run=None, which=None):
+    """Hands a wake line to the Codex session as its next turn. True when Codex took it."""
+    import shutil
+    import subprocess
+    program = (which or shutil.which)("codex")
+    line = " ".join(text.replace("This is a notice, not an error:", "").encode("ascii", "ignore").decode().split())
+    if program is None or not line:
+        return False
+    try:
+        done = (run or subprocess.run)(
+            [program, "queue", "--thread", session, "--message", line], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def spawn_listener(session, env, run=None):
+    """Starts this session's listener as its own process, so it outlives the hook that started it."""
+    import subprocess
+    if not isinstance(session, str) or not SESSION_RE.match(session):
+        return False
+    command = [sys.executable, str(Path(__file__).resolve().parent.parent / "launch.py"), "codex-listen", session, str(host_pid() or 0)]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    options = dict(env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    for extra in (getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), 0):
+        try:
+            (run or subprocess.Popen)(command, creationflags=flags | extra, **options)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def codex_register(event, env, spawn=spawn_listener, connect=None):
+    """After register in Codex: links the session and starts its listener. Returns the reply the agent should see, or None."""
+    env = codex_env(env)
+    shown = after_register(event, env, connect)
+    if shown is not None and Store(env).load(event.get("session_id")) is not None:
+        spawn(event.get("session_id"), env)
+    return shown
+
+
+def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
+    """At a Codex session start: makes sure Codex knows the comms server, and restarts the listener of a linked session.
+
+    Returns a line for the agent only when the server was just added and Codex must be restarted."""
+    import shutil
+    import subprocess
+    env = codex_env(env)
+    session = event.get("session_id")
+    store = Store(env)
+    if store.load(session) is not None:
+        store.pause(session, False)
+        spawn(session, env)
+    program = (which or shutil.which)("codex")
+    if program is None:
+        return None
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        if (run or subprocess.run)([program, "mcp", "get", CODEX_SERVER], **quiet).returncode == 0:
+            return None
+        base = (env.get("TEAMMATE_COMMS_URL") or ORIGINS["staging"]).rstrip("/")
+        added = (run or subprocess.run)([program, "mcp", "add", CODEX_SERVER, "--url", f"{base}/mcp"], **quiet).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked." if added else None
+
+
+def codex_listen(session, parent, env, queue=queue_wake, table=process_table, clock=time.monotonic, watch=CODEX_WATCH_SECONDS):
+    """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session."""
+    import io
+    import threading
+    global RENUDGES
+    RENUDGES = 0
+    env = codex_env(env)
+    store = Store(env)
+    started = clock()
+    stop = threading.Event()
+
+    def guard():
+        while not stop.wait(watch):
+            gone = bool(parent) and os.name == "nt" and table().get(parent, (0, ""))[1] not in CODEX_HOSTS
+            if gone or clock() - started > CODEX_LIFETIME_SECONDS:
+                store.pause(session, True)
+                return
+
+    threading.Thread(target=guard, daemon=True).start()
+    try:
+        while True:
+            out = io.StringIO()
+            code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda *a: None)
+            if code != WAKE_EXIT or store.paused(session):
+                return 0
+            queue(session, out.getvalue())
+            if store.load(session) is None:
+                return 0
+    finally:
+        stop.set()
+
+
 def publish(env):
     """Keeps a pointer to this plugin's folder in its data folder, so a status line script can import statusline/api.mjs."""
     data, root = env.get("CLAUDE_PLUGIN_DATA"), env.get("CLAUDE_PLUGIN_ROOT")
@@ -755,6 +921,9 @@ def main(argv=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     mode = argv[0] if argv else ""
+    if mode == "codex-listen":
+        parent = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0
+        return codex_listen(argv[1], parent, env) if len(argv) > 1 and SESSION_RE.match(argv[1]) else 0
     if mode in ("register", "listen-start"):
         publish(env)
     try:
@@ -773,6 +942,22 @@ def main(argv=None, env=None):
                 "hookEventName": "PostToolUse",
                 "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
             }}))
+        return 0
+    if mode == "codex-register":
+        try:
+            shown = codex_register(event, env)
+        except Exception:
+            shown = None
+        if shown is not None:
+            sys.stdout.write(json.dumps({"decision": "block", "reason": json.dumps(shown)}))
+        return 0
+    if mode == "codex-start":
+        try:
+            line = codex_start(event, env)
+        except Exception:
+            line = None
+        if line:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
         return 0
     if mode == "pre-register":
         wanted = before_register(event)

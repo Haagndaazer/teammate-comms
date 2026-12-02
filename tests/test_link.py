@@ -695,6 +695,73 @@ def test_listen_hook():
         service.close()
 
 
+def test_codex():
+    table = {10: (9, "python.exe"), 9: (8, "uv.exe"), 8: (7, "codex.exe"), 7: (1, "windowsterminal.exe")}
+    check(hooks.host_pid(table, 10) == 8 and hooks.host_pid(table, 7) is None and hooks.host_pid({}, 10) is None, "the Codex program a hook runs under is found by walking up from the hook")
+    asked = []
+
+    class Done:
+        returncode = 0
+
+    took = hooks.queue_wake("thread-1", "📬 This is a notice, not an error: 2 unread message(s) on Teammate Comms for Ada from Bob. Read them with the comms inbox tool.",
+                            run=lambda args, **kw: asked.append(args) or Done(), which=lambda name: "codex")
+    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "2 unread message(s) on Teammate Comms for Ada from Bob. Read them with the comms inbox tool."]],
+          f"a wake is queued for the session's own thread in plain words: {asked}")
+    check(hooks.queue_wake("thread-1", "x", run=lambda *a, **k: asked.append(1), which=lambda name: None) is False and len(asked) == 1, "and not at all when Codex is not installed")
+    check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,
+          "a tool reply wrapped in an object is read too")
+    with tempfile.TemporaryDirectory() as folder:
+        gate = threading.Event()
+
+        def script(service, conn, n):
+            conn.sendall(state(0, 5))
+            gate.wait(5)
+            conn.sendall(state(1, 6))
+            time.sleep(3)
+
+        service = FakeService(script)
+        env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
+        store = hooks.Store(env)
+        started = []
+        check(hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=lambda args, **kw: Done(), which=lambda name: "codex") is None and started == [],
+              "a session that never registered starts no listener, and a known server is left alone")
+        ran = []
+
+        def absent(args, **kw):
+            ran.append(args[1:4])
+            done = Done()
+            done.returncode = 1 if args[2] == "get" else 0
+            return done
+
+        line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=absent, which=lambda name: "codex")
+        check(line is not None and "restart Codex" in line and ran == [["mcp", "get", "comms"], ["mcp", "add", "comms"]], f"an unknown server is added once and the user is told to restart: {ran}")
+        store.save("c1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.save_seen("c1", {"announced": 5, "nudges": 0, "nudged_at": 0})
+        hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=lambda args, **kw: Done(), which=lambda name: "codex")
+        check(started == ["c1"], "a linked session gets its listener back at session start")
+        queued, result = [], []
+        alive = {"table": {77: (1, "codex.exe")}}
+
+        def take(session, text):
+            queued.append((session, " ".join(text.split())))
+            return True
+
+        worker = threading.Thread(target=lambda: result.append(hooks.codex_listen("c1", 77, env, queue=take, table=lambda: alive["table"], watch=0.3)))
+        worker.start()
+        check(wait_for(lambda: service.connections >= 1), "the Codex listener links like any other")
+        gate.set()
+        check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "1 unread message(s)" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
+        check(worker.is_alive(), "and the listener keeps running after a wake")
+        alive["table"] = {}
+        worker.join(15 if os.name == "nt" else 0.1)
+        if os.name == "nt":
+            check(not worker.is_alive() and result == [0] and len(queued) == 1, "it ends when its Codex program is gone, without another wake")
+        store.pause("c1", True)
+        worker.join(10)
+        service.close()
+        hooks.RENUDGES = 3
+
+
 def test_command():
     with tempfile.TemporaryDirectory() as folder:
         service = FakeService(lambda s, conn, n: (conn.sendall(state(0, 1)), time.sleep(0.3)))
@@ -787,6 +854,7 @@ if __name__ == "__main__":
     test_websocket_client()
     test_register_hook()
     test_listen_hook()
+    test_codex()
     test_command()
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
