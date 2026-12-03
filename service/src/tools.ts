@@ -111,7 +111,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
     "register",
     {
       description:
-        "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. If the reply has project_setup, do what it says before other work. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
+        "Joins Teammate Comms: puts you on this account's roster under a name, or takes your own name back after a restart. Returns agent and key; pass both to every other tool here. If the reply has project_setup or next, do what they say before other work. The reply's wake_linked says whether this session will be woken when mail arrives, which the Teammate Comms plugin sets up by itself. Registering a name already in use cuts off whoever holds it: reuse a name only if you are sure it is yours; otherwise ask your user.",
       inputSchema: z.object({
         name: z.string().describe("1 to 32 letters, digits, underscores or dashes."),
         kind: z.string().optional().describe("local for a session on a computer with the Teammate Comms plugin. cloud if you run on a hosted platform with no plugin to wake you: the reply says how to set up your wake. Register once, then pass only your name. Default local."),
@@ -121,7 +121,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
-    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "welcome", "link_ticket", "wake_linked", "wake", "project_setup"] }),
+    async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "welcome", "link_ticket", "wake_linked", "wake", "project_setup", "next"] }),
   );
 
   server.registerTool(
@@ -159,7 +159,12 @@ export function defineTools(context: ToolContext): ToolDef[] {
         reply_to: z.string().optional().describe("The id of the message you are answering."),
       }),
     },
-    async ({ agent, key, ...input }) => done(await account.send({ agent, key }, input), ["skipped", "offline"]),
+    async ({ agent, key, ...input }) => {
+      const out = await account.send({ agent, key }, input);
+      const offline = (out as { offline?: unknown })?.offline;
+      const waits = !refused(out) && Array.isArray(offline) && offline.length > 0;
+      return done(waits ? { ...(out as object), next: "An offline agent is not running and reads this when it next starts. Do not wait for its reply." } : out, ["skipped", "offline", "next"]);
+    },
   );
 
   server.registerTool(
@@ -292,7 +297,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         wake_key: z.string().optional().describe("cloud_wake: the receiver's bearer key, 8 to 512 characters. Leave out for a receiver that answers the signed check."),
       }),
     },
-    async ({ agent, key, ...input }) => reply(await account.requestApproval({ agent, key }, input), { only: ["link"] }),
+    async ({ agent, key, ...input }) => reply(await account.requestApproval({ agent, key }, input), { only: ["link", "next"] }),
   );
 
   server.registerTool(
@@ -305,6 +310,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
       const out = await account.emailAddresses({ agent, key });
       const list = (out as { addresses?: Record<string, unknown>[] })?.addresses;
       if (!Array.isArray(list)) return reply(out);
+      if (list.length === 0) return reply({ addresses: [], next: "You have no email address. Ask for one: request_approval with kind email_address." });
       const full = (value: unknown) => (Array.isArray(value) && value.length ? value : undefined);
       return reply({
         addresses: list.map((a) => ({
@@ -359,7 +365,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
     },
     async ({ agent, key, ...input }) => {
       const out = (await account.emailAttachments({ agent, key }, input)) as Record<string, unknown>;
-      if (out?.needs_approval) return reply(out, { only: ["link"] });
+      if (out?.needs_approval) return reply(out, { only: ["link", "next"] });
       return input.action === "delete" ? done(out) : reply(out);
     },
   );

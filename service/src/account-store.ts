@@ -592,6 +592,17 @@ export class AccountStore {
     });
   }
 
+  // What an agent should do straight after registering, beyond its project. Nothing when there is nothing.
+  registerNext(agent: string): { next?: string } {
+    const row = this.rows("SELECT status, temp FROM agents WHERE name = ?", agent)[0];
+    if (!row) return {};
+    const steps = [
+      row.status === null && Number(row.temp) === 0 ? "Set a one-line status now with status." : null,
+      this.unread(agent).unread > 0 ? "You have unread mail: call inbox now." : null,
+    ].filter(Boolean);
+    return steps.length ? { next: steps.join(" ") } : {};
+  }
+
   // What an agent still has to do about its project, said in the reply to register or status. Nothing when it is settled.
   projectSetup(agent: string): { project_setup?: string } {
     const row = this.rows("SELECT project, placed, temp FROM agents WHERE name = ?", agent)[0];
@@ -642,10 +653,12 @@ export class AccountStore {
     if (!row) return { error: BAD_KEY };
     const now = text(row.needs);
     if (before !== null && now === null) this.dropStatusNotices(String(row.name));
-    const state = this.user().state;
+    const user = this.user();
+    const state = user.state;
+    const away = state === "away" ? `User is away: ${user.behaviour}` : `User leaves in ${user.minutes_until} min: ask now for what you need. After that: ${user.behaviour}`;
     return {
       agent: String(row.name), project: text(row.project), status: text(row.status), needs_user: now, needs_changed: now !== before,
-      ...(needs && state !== "available" ? { user: state } : {}),
+      ...(needs && state !== "available" ? { user: away } : {}),
       ...(label && project === undefined && Number(mine.placed) === 0
         ? { project_setup: `There is no project named ${label}, so your project did not change. Call projects with action list to see the ones that are set up.` }
         : label ? this.projectSetup(String(row.name)) : {}),

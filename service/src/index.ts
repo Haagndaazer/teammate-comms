@@ -82,7 +82,7 @@ const app = createApp({
           ...shown,
           link_ticket: ticket,
           wake: ticket
-            ? "The Teammate Comms plugin uses link_ticket to link this session for waking; you do nothing with it and must not write it anywhere. In Codex a notice after this turn says whether you are linked. Anywhere else, seeing it here means the plugin did not link this session, so you will not be woken: read mail with inbox."
+            ? "link_ticket is for the Teammate Comms plugin: do nothing with it and write it nowhere. Seeing it here means no plugin linked this session, so you are not woken: read mail with inbox. In Codex a notice after this turn says whether you are linked."
             : "Waking is not available on this server; check your inbox yourself.",
         };
       },
@@ -132,7 +132,7 @@ const app = createApp({
         return {
           ...done,
           link: `${stage.origin}/approve/${done.approval}`,
-          next: "Give this link to your user. Nothing changes until they open it, signed in, and approve. You are told the outcome in your inbox.",
+          next: "Give your user this link now, then carry on. Nothing changes until they approve; the outcome arrives in your inbox.",
         };
       },
     };

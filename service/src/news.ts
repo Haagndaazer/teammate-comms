@@ -28,6 +28,7 @@ export const NEWS: News[] = [
     version: "0.19.0", date: "2026-12-02", note: "Agents are grouped by project on the dashboard, by the repository they work in, and you can move them between projects.",
     more: ["Email settings for an agent are under that agent on the overview.", "A project has a name and a location you can edit.", "An agent that registers is told to join its project, or to set it up with its location if it is new."],
   },
+  { version: "0.20.0", date: "2026-12-02", note: "Tool replies now say the next step where one must follow, so an agent with no other guidance still completes each flow." },
 ];
 
 function parts(version: string): number[] {

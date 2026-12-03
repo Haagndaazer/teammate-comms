@@ -766,7 +766,7 @@ describe("waiting on the user", () => {
     expect(await account.userAvailability(bob, { status: "away" })).toMatchObject({ state: "away" });
     expect((await inbox(account, ada)).messages.map((m) => m.kind)).toEqual(["notice"]);
     expect(await inbox(account, bob)).toMatchObject({ messages: [], unread: 0, quiet_unread: 0 });
-    expect(await account.update(bob, { needs_user: "a review" })).toMatchObject({ user: "away" });
+    expect(await account.update(bob, { needs_user: "a review" })).toMatchObject({ user: "User is away: work autonomously" });
     expect(await account.update(bob, { status: "idle" })).not.toHaveProperty("user");
 
     const instance = await runInDurableObject(account, async (_i, state) => String(state.storage.sql.exec("SELECT instance FROM agents WHERE name = 'ada'").one().instance));

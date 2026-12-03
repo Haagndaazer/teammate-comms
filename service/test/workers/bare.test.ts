@@ -53,7 +53,7 @@ describe("a call that changes something answers with success and nothing else", 
     expect((await tools({ emailSend: { sent: true, already_sent: true } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true, already_sent: true });
     expect((await tools({ emailSend: { sent: true, attachments_dropped: 2 } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true, attachments_dropped: 2 });
     expect((await tools({ emailSend: { sent: true, attachments_dropped: 0 } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true });
-    expect((await tools({ send: { id: "m", to: "Bob", delivered: ["Bob"], offline: ["Bob"] } })("send", { to: "Bob", message: "hi" })).said).toEqual({ ok: true, offline: ["Bob"] });
+    expect((await tools({ send: { id: "m", to: "Bob", delivered: ["Bob"], offline: ["Bob"] } })("send", { to: "Bob", message: "hi" })).said).toEqual({ ok: true, offline: ["Bob"], next: "An offline agent is not running and reads this when it next starts. Do not wait for its reply." });
     expect(await tools({ send: { error: "Bob has 200 unread messages. Nothing was sent" } })("send", { to: "Bob", message: "hi" }))
       .toEqual({ said: { refused: "Bob has 200 unread messages. Nothing was sent" }, failed: true });
   });

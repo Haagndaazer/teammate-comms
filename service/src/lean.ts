@@ -13,7 +13,7 @@ const DEFAULTS: Record<string, readonly unknown[]> = {
 };
 
 const EMPTY_LISTS = new Set(["from", "muted", "skipped", "told"]);
-const INTERNAL = new Set(["seq", "now", "latest", "at", "reply_to"]);
+const INTERNAL = new Set(["seq", "now", "latest", "at", "reply_to", "updated"]);
 const KEEP_NULL = new Set(["link_ticket"]);
 
 export interface LeanOptions {

@@ -139,7 +139,9 @@ describe("dashboard state and actions", () => {
 
   it("tells an agent to set up its project after registering, and what it may change", async () => {
     const account = fresh();
-    const said = (await account.register({ name: "ada" })) as { agent: string; key: string; project_setup?: string };
+    const said = (await account.register({ name: "ada" })) as { agent: string; key: string; project_setup?: string; next?: string };
+    expect(said.next).toBe("Set a one-line status now with status.");
+    expect(await account.register({ name: "sub", temporary: true, status: "" })).not.toHaveProperty("next");
     expect(said.project_setup).toContain("you are in no project");
     expect(said.project_setup).toContain("action list");
     const ada = { agent: said.agent, key: said.key };
@@ -147,8 +149,13 @@ describe("dashboard state and actions", () => {
     expect(await account.update(ada, { status: "busy" })).not.toHaveProperty("project_setup");
     expect(await account.projects(ada, { action: "set", name: "Site", summary: "s" })).toMatchObject({ error: expect.stringContaining("location") });
     expect(await account.projects(ada, { action: "set", name: "Site", summary: "The site", location: "git@github.com:t/site.git" })).toMatchObject({ project: "Site" });
-    const again = (await account.register({ name: "ada" })) as { agent: string; key: string };
+    await account.send(ada, { to: "ada", message: "note to self" });
+    const again = (await account.register({ name: "ada", status: "busy" })) as { agent: string; key: string; next?: string };
     expect(again).not.toHaveProperty("project_setup");
+    expect(again.next).toBe("You have unread mail: call inbox now.");
+    await account.userAvailability(again, { in_minutes: 20 });
+    expect(await account.update(again, { needs_user: "a review" })).toMatchObject({ user: "User leaves in 20 min: ask now for what you need. After that: work autonomously" });
+    await account.userAvailability(again, { status: "available" });
 
     const bob = (await account.register({ name: "bob", location: "https://github.com/t/site" })) as { agent: string; key: string };
     expect(bob).not.toHaveProperty("project_setup");

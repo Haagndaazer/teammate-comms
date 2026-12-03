@@ -259,13 +259,13 @@ def test_rules():
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 1362) == (True, True) and hooks.due(memory, {"unread": 1, "latest": 6}, 1850) == (True, True), "and eight")
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 99999) == (False, False), "and then no more")
     check(hooks.due(memory, {"unread": 0, "latest": 6}, 99999) == (False, True) and memory["nudges"] == 0, "reading the inbox resets that")
-    check("3 unread" in hooks.wake_text("Ada", 3, True) and "Urgent." in hooks.wake_text("Ada", 3, True) and "Urgent" not in hooks.wake_text("Ada", 1, False), "the wake line counts and flags urgent mail")
+    check(hooks.wake_text(False) == "New message, check comms inbox." and hooks.wake_text(True) == "New message, check comms inbox. Urgent.", "the wake line is one sentence, and flags urgent mail")
 
 
 def test_senders():
-    line = hooks.wake_text("Ada", 2, False, ["Bob", 'x"; rm -rf', "Cy", "Di", "Ed"])
-    check("unread message(s) from Bob, Cy, Di." in line and "rm -rf" not in line and "Ed" not in line and "Ada" not in line, f"the wake line names up to three safe senders: {line!r}")
-    check("message(s). Call" in hooks.wake_text("Ada", 1, False, "Bob") and "message(s). Call" in hooks.wake_text("Ada", 1, False, []), "and none when the service gives none")
+    line = hooks.wake_text(False)
+    check("Bob" not in line and "unread" not in line and not hooks.typed_by_user(line), f"the wake line names nobody and is never taken for the user typing: {line!r}")
+    check(hooks.typed_by_user("please check comms") is True, "while what the user types still counts as theirs")
 
 
 def test_status_line():
@@ -331,7 +331,7 @@ def test_attachments():
         if os.name == "nt":
             zone = open(str(saved) + ":Zone.Identifier", "rb").read()
             check(b"ZoneId=3" in zone, "and marked as coming from the internet")
-        check(sorted(shown) == ["not_saved", "saved"] and "url" not in json.dumps(shown) and not list(saved.parent.glob("*.partial")), "the agent sees only the saved paths, never the addresses")
+        check(sorted(shown) == ["next", "not_saved", "saved"] and "action delete" in shown["next"] and "url" not in json.dumps(shown) and not list(saved.parent.glob("*.partial")), "the agent sees only the saved paths, never the addresses")
 
         for label, body, kwargs in [
             ("another agent's name", reply(), {"agent": "Bob"}),
@@ -606,7 +606,7 @@ def test_listen_hook():
         check(first.is_alive() and out.getvalue() == "", "mail already announced does not wake")
         gate.set()
         first.join(5)
-        check(result == [hooks.WAKE_EXIT] and "1 unread" in out.getvalue() and "Urgent." in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
+        check(result == [hooks.WAKE_EXIT] and "check comms inbox" in out.getvalue() and "Urgent." in out.getvalue(), f"new mail ends the listener with the wake line: {result} {out.getvalue()!r}")
         check(store.seen("s1")["announced"] == 6 and store.load("s1")["ticket"] == TICKET, "and is remembered as announced, without touching the link")
         service.close()
 
@@ -669,7 +669,7 @@ def test_listen_hook():
         store.save("s1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         store.pause("s1", False)
         out = io.StringIO()
-        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "1 unread" in out.getvalue(), "a link that drops during the hold still announces the mail")
+        check(hooks.listen(event("s1"), env, out=out) == hooks.WAKE_EXIT and "check comms inbox" in out.getvalue(), "a link that drops during the hold still announces the mail")
         hooks.HOLD_SECONDS = 0
         service.close()
 
@@ -742,7 +742,7 @@ def test_listen_hook():
         service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": 'x"; rm -rf', "unread": 2, "latest": 9}).encode())), time.sleep(0.5)))
         store.save("s9", {"ticket": TICKET, "url": service.url, "agent": None})
         out = io.StringIO()
-        check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "unread" in out.getvalue(), "an unsafe agent name never reaches the wake line")
+        check(hooks.listen(event("s9"), env, out=out) == hooks.WAKE_EXIT and "rm -rf" not in out.getvalue() and "check comms inbox" in out.getvalue(), "an unsafe agent name never reaches the wake line")
         service.close()
 
         service = FakeService(lambda s, conn, n: None, status=401)
@@ -761,9 +761,9 @@ def test_codex():
     class Done:
         returncode = 0
 
-    took = hooks.queue_wake("thread-1", hooks.wake_text("Ada", 2, False, ["Bob"]),
+    took = hooks.queue_wake("thread-1", hooks.wake_text(False),
                             run=lambda args, **kw: asked.append(args) or Done(), which=lambda name: "codex")
-    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "Teammate Comms notice: 2 unread message(s) from Bob. Call inbox."]],
+    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "New message, check comms inbox."]],
           f"a wake is queued for the session's own thread in plain words: {asked}")
     check(hooks.queue_wake("thread-1", "x", run=lambda *a, **k: asked.append(1), which=lambda name: None) is False and len(asked) == 1, "and not at all when Codex is not installed")
     check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,
@@ -814,7 +814,7 @@ def test_codex():
         worker.start()
         check(wait_for(lambda: service.connections >= 1), "the Codex listener links like any other")
         gate.set()
-        check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "1 unread message(s)" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
+        check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "check comms inbox" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
         check(worker.is_alive(), "and the listener keeps running after a wake")
         alive["table"] = {}
         worker.join(15 if os.name == "nt" else 0.1)

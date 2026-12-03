@@ -23,13 +23,14 @@ LEAVE_TOTAL_SECONDS = 10
 NEEDS_MAX_CHARS = 120
 ASK_MARK = "Teammate Comms check"
 NOTICE_MARK = "Teammate Comms notice"
+WAKE_MARK = "New message, check comms inbox."
 ASK = (f"{ASK_MARK}, not a task or an error. If you cannot go on without your user, call status with needs_user set to one line "
        "on what you need. If your status on comms no longer says what you are doing, give a new one-line status, in that same call "
        "when both apply. If neither applies, call nothing. Write no reply.")
 ASK_AFTER_SECONDS = 600
 ASK_TURN_SECONDS = 120
 INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<system-reminder", "Stop hook blocking error",
-            NOTICE_MARK, "<local-command", "<command-name>", ASK_MARK)
+            NOTICE_MARK, WAKE_MARK, "<local-command", "<command-name>", ASK_MARK)
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
@@ -70,10 +71,8 @@ def origin_for(ticket, env):
     return ORIGINS.get(stage) if isinstance(stage, str) else None
 
 
-def wake_text(agent, unread, urgent, senders=None):
-    names = [s for s in senders if isinstance(s, str) and SENDER_RE.match(s)][:3] if isinstance(senders, list) else []
-    who = f" from {', '.join(names)}" if names else ""
-    return f"{NOTICE_MARK}, not an error: {unread} unread message(s){who}.{' Urgent.' if urgent else ''} Call inbox."
+def wake_text(urgent):
+    return f"{WAKE_MARK}{' Urgent.' if urgent else ''}"
 
 
 class Store:
@@ -713,8 +712,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             held = None
 
             def wake_now():
-                named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
-                tell(wake_text(named or data.get("agent") or "this agent", state.get("unread"), state.get("urgent") is True, state.get("from")), out)
+                tell(wake_text(state.get("urgent") is True), out)
                 store.save_idle(session, None)
                 return WAKE_EXIT
 
