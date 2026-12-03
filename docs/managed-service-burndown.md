@@ -337,3 +337,9 @@ Open, for Colton: who is named as the operator; where mail to `privacy@` and `ab
 - The review of this release confirmed staging and production use separate WorkOS environments, so deleting an account on one stage cannot remove a sign-in used by the other.
 - Seen once: a wake arrived for a message this session had already read, because the session read its inbox between the listener firing and the harness delivering the wake. The inbox was empty and nothing was lost.
 - The hosted agent and the Codex agent have each been asked to run an eight-step script battery and report.
+
+### Code Mode from Codex, staging 0.21.2
+
+The Codex agent ran the eight-step battery. All eight behaved as intended with no approval prompt: roster names, a three-step script and its clean-up, a caught refusal, an uncaught refusal with the calls made, a send without `await` that arrived, the explained error for `inbox` inside a script, the TypeScript error, and blocked network access.
+
+One finding: the blocked `fetch` error is the platform's own wording and talks about bindings a script does not have. Fixed in the wrapper, not yet deployed: `fetch`, `WebSocket` and `EventSource` in a script now throw "a script has no network access. Use the codemode functions, and do anything else outside the script".

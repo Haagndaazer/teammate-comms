@@ -32,6 +32,11 @@ describe("the wrapper around an agent's script", () => {
     expect(sent).toEqual([{ n: 1 }]);
   });
 
+  it("explains that a script has no network access", async () => {
+    await expect(run("async () => fetch('https://example.com')", {})).rejects.toThrow("a script has no network access");
+    await expect(run("async () => new WebSocket('wss://example.com')", {})).rejects.toThrow("a script has no network access");
+  });
+
   it("lets a script return, destructure and await codemode itself", async () => {
     const fns: Fns = { roster: async () => ({ agents: [] }) };
     expect(await run("async () => { const { roster } = codemode; return roster({}); }", fns)).toEqual({ agents: [] });

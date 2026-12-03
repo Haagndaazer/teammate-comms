@@ -27,9 +27,10 @@ export function wrapScript(code: string): string {
       };
     },
   });
+  const offline = function () { throw new Error("a script has no network access. Use the codemode functions, and do anything else outside the script"); };
   const settle = async () => { while (pending.size) await Promise.allSettled([...pending]); };
   try {
-    value = await ((codemode) => (${code}))(tracked)();
+    value = await ((codemode, fetch, WebSocket, EventSource) => (${code}))(tracked, offline, offline, offline)();
   } catch (e) {
     await settle();
     throw new Error(say(e));
