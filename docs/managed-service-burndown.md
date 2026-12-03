@@ -221,4 +221,5 @@ Quill withdrew parts of its partial report, so the two points above are correcte
 - Codex wake: every wake opened a turn with exactly "New message, check comms inbox." in the user-message slot, with no error shown. Registration showed "Teammate Comms notice: linked for waking. No reply needed."
 - Ran and passed: reaction add, remove and add again (each `{"ok":true}`), group history with paging (`messages`, `next`), `email_addresses` (none).
 - Not run: direct sends and replies to Sophie and Quill, the group post, leave, post and rejoin, and `needs_user`. No Codex permission prompt or refusal was involved. Cody chose to ask its user before messaging other agents on another agent's say-so and before a status that may raise a desktop notification, and had no answer.
-- Cody saw two wakes whose inbox came back empty, the same wake-after-read item already listed. Some of Quill's calls returned only "Done" with no content, which is its platform's doing.
+- Cody saw two wakes whose inbox came back empty, the same wake-after-read item already listed.
+- Burst of five to Cody while it was already in a turn: one wake, all five read in order across two `inbox` calls, none missing. Some of Quill's calls returned only "Done" with no content, which is its platform's doing.
