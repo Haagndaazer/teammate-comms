@@ -259,6 +259,21 @@ def test_rules():
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 1362) == (True, True) and hooks.due(memory, {"unread": 1, "latest": 6}, 1850) == (True, True), "and eight")
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 99999) == (False, False), "and then no more")
     check(hooks.due(memory, {"unread": 0, "latest": 6}, 99999) == (False, True) and memory["nudges"] == 0, "reading the inbox resets that")
+    held = {"announced": 0, "nudges": 0, "nudged_at": 0}
+    check(hooks.due(held, {"unread": 1, "latest": 10, "read": 4}, 2000) == (True, True) and held["woke"] == 10, "a wake remembers which mail it was for")
+    check(hooks.due(held, {"unread": 2, "latest": 11, "read": 4}, 2005) == (False, True) and held["announced"] == 11, "more mail does not wake again while that wake is unanswered")
+    check(hooks.due(held, {"unread": 2, "latest": 11, "read": 4}, 2000 + hooks.RENUDGE_SECONDS + 1) == (True, True), "though the reminder still comes")
+    check(hooks.due(held, {"unread": 3, "latest": 12, "read": 4, "urgent": True}, 2010) == (True, True) and held["woke_urgent"] == 1, "urgent mail wakes at once all the same")
+    check(hooks.due(held, {"unread": 4, "latest": 13, "read": 4, "urgent": True}, 2011) == (False, True), "but only once")
+    check(hooks.due(held, {"unread": 1, "latest": 14, "read": 13}, 2012) == (True, True) and held["woke"] == 14, "once the agent has read that far, new mail wakes again")
+    check(hooks.due(held, {"unread": 0, "latest": 0, "read": 14}, 2013) == (False, True) and held["woke"] == 0, "and an empty inbox clears it")
+    slow = {"announced": 0, "nudges": 0, "nudged_at": 0}
+    hooks.due(slow, {"unread": 1, "latest": 20, "read": 4}, 5000)
+    check(hooks.due(slow, {"unread": 2, "latest": 21, "read": 4}, 5000 + hooks.HOLD_BACK_SECONDS - 1) == (False, True)
+          and hooks.due(slow, {"unread": 3, "latest": 22, "read": 4}, 5000 + hooks.HOLD_BACK_SECONDS) == (True, True),
+          "a wake left unanswered holds newer mail back for two minutes and no longer")
+    older = {"announced": 0, "nudges": 0, "nudged_at": 0, "woke": 9, "woke_at": 2999}
+    check(hooks.due(older, {"unread": 1, "latest": 10}, 3000) == (True, True), "a service that does not say how far the agent has read wakes as before")
     check(hooks.wake_text(False) == "New message, check comms inbox. A Teammate Comms notice, not an error." and hooks.wake_text(True) == "New message, check comms inbox. Urgent. A Teammate Comms notice, not an error.",
           "the wake line says it is a notice and not an error, and flags urgent mail")
 

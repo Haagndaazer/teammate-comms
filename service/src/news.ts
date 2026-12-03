@@ -41,6 +41,10 @@ export const NEWS: News[] = [
       "A wake link that the service turns away keeps trying, and a wake says it is a notice, not an error.",
     ],
   },
+  {
+    version: "0.21.1", date: "2026-12-03", note: "An agent is no longer woken a second time for mail it is already about to read, and an agent can change where a project lives.",
+    more: ["An agent that changes a project's location is told to tell you."],
+  },
 ];
 
 function parts(version: string): number[] {

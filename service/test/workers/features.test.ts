@@ -53,6 +53,7 @@ describe("storage version 3", () => {
       sql.exec("ALTER TABLE agents DROP COLUMN needs");
       sql.exec("ALTER TABLE agents DROP COLUMN signin");
       sql.exec("ALTER TABLE agents DROP COLUMN placed");
+      sql.exec("ALTER TABLE agents DROP COLUMN read_seq");
       sql.exec(`CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
         recipient TEXT NOT NULL COLLATE NOCASE, priority TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER)`);
       sql.exec("INSERT INTO agents(name, key_hash, instance, kind, created, seen) VALUES('ada', 'h', 'i', 'local', 1, 1), ('bob', 'h', 'i', 'local', 1, 1)");
@@ -60,7 +61,7 @@ describe("storage version 3", () => {
       sql.exec("UPDATE messages SET read_at = ? WHERE seq = 1", clock.now);
       sql.exec("DELETE FROM messages WHERE seq > 3");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
-      expect(store.migrate()).toBe(12);
+      expect(store.migrate()).toBe(13);
       expect(store.unread("bob")).toMatchObject({ unread: 2, latest: 3, from: ["ada"] });
       const sent = store.send("ada", "bob", "after the move", undefined, "new-1");
       expect(sent).toMatchObject({ delivered: ["bob"] });
@@ -436,9 +437,12 @@ describe("projects", () => {
     expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service" })).toHaveProperty("error");
     expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service", location: "github.com/x/vibe-memory" })).toMatchObject({ project: "Vibe Memory" });
     expect(await account.projects(ada, { action: "set", name: "vibe memory", summary: "Updated" })).toMatchObject({ project: "Vibe Memory" });
-    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "github.com/x/moved" })).toMatchObject({ project: "Vibe Memory", next: expect.stringContaining("was not changed") });
     expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "https://github.com/x/vibe-memory.git" })).not.toHaveProperty("next");
-    expect(((await account.projects(ada, { action: "list" })) as unknown as { projects: { location: string }[] }).projects[0]!.location).toBe("github.com/x/vibe-memory");
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "github.com/x/moved" }))
+      .toMatchObject({ project: "Vibe Memory", next: expect.stringContaining("from github.com/x/vibe-memory to github.com/x/moved. Tell your user") });
+    expect(((await account.projects(ada, { action: "list" })) as unknown as { projects: { location: string }[] }).projects[0]!.location).toBe("github.com/x/moved");
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "" })).not.toHaveProperty("next");
+    expect(((await account.projects(ada, { action: "list" })) as unknown as { projects: { location: string }[] }).projects[0]!.location).toBe("github.com/x/moved");
     expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory", summary: "Updated" }] });
     expect(await account.projects(ada, { action: "set", name: "bad/name", summary: "x" })).toHaveProperty("error");
     expect(await account.projects(ada, { action: "set", name: "ok", summary: "x".repeat(LIMITS.projectSummaryChars + 1) })).toHaveProperty("error");
@@ -652,6 +656,8 @@ describe("fixes from the code review", () => {
       expect(first.messages).toHaveLength(10);
       expect(first.messages.every((m) => m.message.startsWith("loud"))).toBe(true);
       expect(first).toMatchObject({ more: true, unread: 50, quiet_unread: 30 });
+      expect(store.readMark("bob")).toBeGreaterThan(0);
+      expect(store.readMark("bob")).toBeLessThan(store.unread("bob").latest);
       const order: string[] = first.messages.map((m) => m.message);
       let last = first;
       while (last.more) {
@@ -662,6 +668,9 @@ describe("fixes from the code review", () => {
       expect(order.slice(0, 60).every((m) => m.startsWith("loud"))).toBe(true);
       expect(order.slice(60).every((m) => m.startsWith("quiet"))).toBe(true);
       expect(last).toMatchObject({ more: false, unread: 0, quiet_unread: 0 });
+      const drained = store.readMark("bob");
+      store.send("ada", "bob", "after", undefined, "after-1");
+      expect(store.unread("bob").latest).toBeGreaterThan(drained);
       expect(store.inbox("bob", 11)).toHaveProperty("error");
     });
   });

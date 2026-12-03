@@ -256,6 +256,7 @@ const MIGRATIONS: string[][] = [
     `INSERT OR IGNORE INTO projects(name, summary, updated, auto) SELECT DISTINCT substr(project, 1, 64), NULL, 0, 1 FROM agents WHERE project IS NOT NULL`,
     `UPDATE agents SET project = (SELECT name FROM projects WHERE name = substr(agents.project, 1, 64)) WHERE project IS NOT NULL`,
   ],
+  [`ALTER TABLE agents ADD COLUMN read_seq INTEGER NOT NULL DEFAULT 0`],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -781,6 +782,11 @@ export class AccountStore {
     return { unread: Number(row.n), latest: Number(row.latest), urgent: Number(row.urgent) === 1, from };
   }
 
+  // How far the agent has read its waking mail: the plugin holds back a second wake until the first is answered.
+  readMark(agent: string): number {
+    return this.count("SELECT COALESCE(MAX(read_seq), 0) AS n FROM agents WHERE name = ?", agent);
+  }
+
   unreadAll(agent: string): number {
     return this.count("SELECT COUNT(*) AS n FROM deliveries WHERE recipient = ? AND read_at IS NULL", agent);
   }
@@ -994,12 +1000,16 @@ export class AccountStore {
         return { messages: this.items(rows), more: false, unread: loud, quiet_unread: all - loud };
       }
       const rows = this.rows(
-        `SELECT d.seq, p.* FROM deliveries d JOIN posts p ON p.n = d.post
+        `SELECT d.seq, d.quiet AS hushed, p.* FROM deliveries d JOIN posts p ON p.n = d.post
           WHERE d.recipient = ? AND d.read_at IS NULL ORDER BY d.quiet, d.seq LIMIT ?`,
         agent, size as number,
       );
       for (const r of rows) this.sql.exec("UPDATE deliveries SET read_at = ? WHERE seq = ?", now, Number(r.seq));
       const loud = this.unread(agent).unread;
+      const reached = loud === 0
+        ? this.count("SELECT COALESCE(MAX(seq), 0) AS n FROM deliveries")
+        : Math.max(0, ...rows.filter((r) => Number(r.hushed) === 0).map((r) => Number(r.seq)));
+      if (reached > 0) this.sql.exec("UPDATE agents SET read_seq = MAX(read_seq, ?) WHERE name = ?", reached, agent);
       const all = this.unreadAll(agent);
       return { messages: this.items(rows), more: all > 0, unread: loud, quiet_unread: all - loud };
     });
@@ -1518,7 +1528,7 @@ export class AccountStore {
   }
 
   // owner is true for the person on the dashboard, who may rename a project and change where it lives.
-  // An agent (by) must say where a new project lives, is put in the project it creates, and may fill in a missing location.
+  // An agent (by) must say where a new project lives, is put in the project it creates, and may set or change where a project lives, but not clear it.
   projectsFor(
     input: { action?: unknown; name?: unknown; summary?: unknown; rename?: unknown; location?: unknown }, owner = false, by: string | null = null,
   ): Record<string, unknown> | Refusal {
@@ -1547,9 +1557,7 @@ export class AccountStore {
         return { error: `there is already a project named ${rename}` };
       }
       let location: string | null | undefined;
-      const asked = !owner && existing && existing.location !== null && typeof input.location === "string" ? normalLocation(clean(input.location)) : null;
-      const kept = asked !== null && asked.toLowerCase() !== String(existing!.location).toLowerCase();
-      if (input.location !== undefined && (owner || !existing || existing.location === null)) {
+      if (input.location !== undefined) {
         if (input.location !== null && typeof input.location !== "string") return { error: "location must be text" };
         location = input.location ? normalLocation(clean(input.location)) : null;
         if (input.location && !location) return { error: `a location is a repository address or a folder path of at most ${LOCATION_CHARS} characters` };
@@ -1579,9 +1587,11 @@ export class AccountStore {
         this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ? AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.project = projects.name COLLATE NOCASE)", called);
         this.pruneProjects();
       }
+      const before = existing && existing.location !== null ? String(existing.location) : null;
+      const moved = !owner && before !== null && typeof location === "string" && location.toLowerCase() !== before.toLowerCase();
       return {
         project: called, projects: list(),
-        ...(kept ? { next: `The location of ${called} was not changed: only your user moves a project, on the dashboard. If it has really moved, confirm with your user.` } : {}),
+        ...(moved ? { next: `You changed where ${called} lives, from ${before} to ${location}. Tell your user now, so they know it happened.` } : {}),
       };
     }
     return { error: "action must be one of list, set, delete" };

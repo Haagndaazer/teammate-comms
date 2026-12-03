@@ -168,7 +168,7 @@ describe("dashboard state and actions", () => {
     expect(await account.projects(again, { action: "set", name: "Site", summary: "x", rename: "two", location: "github.com/a/b" } as object)).toMatchObject({ project: "Site" });
     expect(await dash(account, "state")).toMatchObject({
       agents: [{ name: "ada", project: "Site" }, { name: "bob", project: "Site" }, { name: "cat", project: "new" }, { name: "dan", project: "Site" }, { name: "sub", project: null }],
-      projects: [{ name: "new", location: "github.com/t/new" }, { name: "Site", location: "github.com/t/site", summary: "x" }],
+      projects: [{ name: "new", location: "github.com/t/new" }, { name: "Site", location: "github.com/a/b", summary: "x" }],
     });
     expect(await dash(account, "projects/set", { name: "Loose" })).toMatchObject({ project: "Loose" });
     expect(await account.projects(again, { action: "set", name: "loose", location: "D:/loose" })).toMatchObject({ project: "Loose" });

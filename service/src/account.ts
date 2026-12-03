@@ -125,7 +125,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   private frame(agent: string) {
     const needs = this.store.needsOf(agent);
-    return { t: "state", agent, ...this.store.unread(agent), user: this.short(), ...(needs === null ? {} : { needs }) };
+    return { t: "state", agent, ...this.store.unread(agent), read: this.store.readMark(agent), user: this.short(), ...(needs === null ? {} : { needs }) };
   }
 
   // Tells every live socket of the agent how much unread mail it has.

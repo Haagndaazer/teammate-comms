@@ -282,7 +282,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
   server.registerTool(
     "projects",
     {
-      description: `Your user's projects, shared by all their agents: each has a name, a short summary and the location it lives at. action is one of: list; set (name, summary, location). set on a new name creates the project and puts you in it: location is then required, and you must have checked with list that the project is not already there under another name. set on an existing name updates its summary and leaves its location as it is. Your user renames, moves and deletes projects on the dashboard.`,
+      description: `Your user's projects, shared by all their agents: each has a name, a short summary and the location it lives at. action is one of: list; set (name, summary, location). set on a new name creates the project and puts you in it: location is then required, and you must have checked with list that the project is not already there under another name. set on an existing name updates its summary, and its location if you give a different one: tell your user whenever you change a location. Your user renames, moves and deletes projects on the dashboard.`,
       inputSchema: z.object({
         ...me,
         action: z.string().describe("list or set."),

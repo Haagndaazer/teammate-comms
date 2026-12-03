@@ -35,6 +35,7 @@ INJECTED = ("<task-notification", "<agent-message", "[SYSTEM NOTIFICATION", "<sy
 SETTLE_SECONDS = 12
 TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
+HOLD_BACK_SECONDS = 120
 HOLD_SECONDS = 3
 RENUDGES = 3
 REFUSED_RETRY_SECONDS = 60
@@ -150,7 +151,7 @@ class Store:
 
     def seen(self, session):
         data = self._read(session, ".seen") or {}
-        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at", "refused_at", "refused_for")}
+        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at", "refused_at", "refused_for", "woke", "woke_urgent", "woke_at")}
 
     def save_seen(self, session, seen):
         return self._write(session, ".seen", seen)
@@ -661,11 +662,17 @@ def due(seen, state, now):
     unread = state.get("unread") if isinstance(state.get("unread"), int) else 0
     latest = state.get("latest") if isinstance(state.get("latest"), int) else 0
     if unread <= 0:
-        changed = seen.get("nudges", 0) != 0
-        seen["nudges"] = 0
+        changed = seen.get("nudges", 0) != 0 or seen.get("woke", 0) != 0
+        seen.update(nudges=0, woke=0, woke_urgent=0, woke_at=0)
         return False, changed
     if latest > seen.get("announced", 0):
-        seen.update(announced=latest, nudges=0, nudged_at=now)
+        read = state.get("read")
+        urgent = state.get("urgent") is True
+        unanswered = isinstance(read, int) and seen.get("woke", 0) > read and 0 <= now - seen.get("woke_at", 0) < HOLD_BACK_SECONDS
+        if unanswered and not (urgent and not seen.get("woke_urgent")):
+            seen["announced"] = latest
+            return False, True
+        seen.update(announced=latest, nudges=0, nudged_at=now, woke=latest, woke_urgent=1 if urgent else 0, woke_at=now)
         return True, True
     nudges = seen.get("nudges", 0)
     if nudges < RENUDGES and now >= seen.get("nudged_at", 0) + RENUDGE_SECONDS * 2 ** nudges:
@@ -1071,7 +1078,7 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
             if not took:
                 if WAKE_MARK in line:
                     seen = store.seen(session)
-                    seen["announced"] = 0
+                    seen.update(announced=0, woke=0, woke_urgent=0, woke_at=0)
                     store.save_seen(session, seen)
                 if stop.wait(retry) or store.paused(session):
                     return 0

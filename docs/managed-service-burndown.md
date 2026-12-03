@@ -266,3 +266,10 @@ All passed, one call at a time, each step once.
 - The `register` description says to always pass `location`.
 - The new wake line arrived in Claude Code as "New message, check comms inbox. A Teammate Comms notice, not an error."
 - Observed on Rakazo this run: the comms tools were not preloaded and had to be found by search, one search per tool. Whether that is a platform change or a one-off is not known.
+
+### Second round of rulings, 2026-12-03 (service 0.21.1, plugin 0.13.1)
+
+- Wake for mail already read: approved as proposed. Each state frame now carries `read`, how far the agent has read its waking mail (`agents.read_seq`, schema 13). The plugin remembers which message it last woke for and holds back a wake for newer mail until the agent has read that far, for at most two minutes. Urgent mail still wakes once, an empty inbox clears the hold, and the two-minute reminder stays.
+- An agent's `projects set` with a different location on an existing project: Colton clarified that the change is allowed. The location changes and the reply tells the agent to tell its user. An agent still cannot clear a location or take one another project has.
+- The Codex link ticket staying in context: dropped, since the ticket only allows listening for wakes on that one session.
+- Group `#burn-room` deleted. The project `burn-proj` is still there; only the owner can delete it, on the dashboard.
