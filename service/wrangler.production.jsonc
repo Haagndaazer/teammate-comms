@@ -28,6 +28,9 @@
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
     "MAIL_DOMAIN": "teammatecomms.app",
     "MCP_MODE": "plain",
+    "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
+    "OPERATOR_ACCOUNT": "",
+    "OPERATOR_INBOX": "",
     "SIGNIN_RULES": "observe"
   },
   "durable_objects": {

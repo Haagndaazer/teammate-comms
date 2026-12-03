@@ -343,3 +343,17 @@ Open, for Colton: who is named as the operator; where mail to `privacy@` and `ab
 The Codex agent ran the eight-step battery. All eight behaved as intended with no approval prompt: roster names, a three-step script and its clean-up, a caught refusal, an uncaught refusal with the calls made, a send without `await` that arrived, the explained error for `inbox` inside a script, the TypeScript error, and blocked network access.
 
 One finding: the blocked `fetch` error is the platform's own wording and talks about bindings a script does not have. Fixed in the wrapper, not yet deployed: `fetch`, `WebSocket` and `EventSource` in a script now throw "a script has no network access. Use the codemode functions, and do anything else outside the script".
+
+### Colton's rulings on the legal pages, 2026-12-03 (service 0.21.3)
+
+| Ruling | Built |
+|---|---|
+| The operator is Acrylic Code Inc. | Named on both pages |
+| Contact mail goes to Colton's Acrylic Code address and to the lead agent's comms inbox | Mail to `privacy@`, `abuse@`, `security@`, `legal@` and `postmaster@` on the mail domain is forwarded to `OPERATOR_FORWARD` and a copy is posted to the agent `OPERATOR_INBOX` of the account `OPERATOR_ACCOUNT`, framed as outside text. If neither works the sending server is asked to retry |
+| Governing law is Alberta, Canada | Added to the terms |
+| Minimum age 18 | Kept |
+| No liability, since the service is free | The 100 dollar cap is replaced by no liability as far as the law allows |
+
+Review of the mail routing found, and fixed before deploy: the inbox copy was tied to an email username anyone could have claimed first, so it is now tied to the operator's account id; unreadable mail was sent nowhere, and is now forwarded with a note; the hourly cap of 30 inbox copies is counted in the account and never blocks the forward; other line-break characters can no longer forge an unquoted line.
+
+Known limits: Cloudflare forwards only to a verified address and does not report an unverified one, so the address must be verified in the dashboard; production has no operator account yet, so there it forwards only until the account id is set.

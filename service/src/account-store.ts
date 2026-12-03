@@ -21,6 +21,7 @@ export const LIMITS = {
   senderNoticeHoldMs: 90 * 86_400_000,
   troubleNoticeHoldMs: 86_400_000,
   scriptsPerHour: 600,
+  operatorMailPerHour: 30,
   tempIdleMs: 6 * 3_600_000,
   tempEvictIdleMs: 30 * 60_000,
   messages: 20_000,
@@ -1709,6 +1710,14 @@ export class AccountStore {
       "UPDATE wakes SET verified = ?, off = 0, fails = 0, last_at = ?, last_ok = ? WHERE agent = ? AND address = ?",
       ok ? 1 : 0, this.now(), ok ? 1 : 0, agent, address,
     );
+  }
+
+  allowOperatorMail(): boolean {
+    return this.rate("u|opmail", Math.floor(this.now() / 3_600_000), LIMITS.operatorMailPerHour);
+  }
+
+  hasAgent(name: unknown): string | null {
+    return this.agent(name)?.name ?? null;
   }
 
   allowCode(): boolean {

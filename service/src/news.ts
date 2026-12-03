@@ -53,6 +53,10 @@ export const NEWS: News[] = [
       "The data download also holds reactions, sign-ins and wake addresses.",
     ],
   },
+  {
+    version: "0.21.3", date: "2026-12-03", note: "A script that tries to use the network is told plainly that it cannot, and mail to the service's privacy, abuse and security addresses now reaches the operator.",
+    more: ["The terms now name the operator and the governing law."],
+  },
 ];
 
 function parts(version: string): number[] {

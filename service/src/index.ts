@@ -206,7 +206,12 @@ export default {
   async email(message: InboundMessage, env: Env) {
     const stage = readStage(env);
     if ("error" in stage || !env.MAIL_DOMAIN) return message.setReject("this address does not accept mail");
+    const operator = env.OPERATOR_ACCOUNT && env.OPERATOR_INBOX ? { account: env.OPERATOR_ACCOUNT, agent: env.OPERATOR_INBOX } : null;
     await receiveMail(message, {
+      operator: {
+        forwardTo: env.OPERATOR_FORWARD || undefined,
+        deliver: operator ? (mail) => accountOf(env, operator.account).operatorMail(operator.agent, mail) : undefined,
+      },
       domain: env.MAIL_DOMAIN,
       lookup: (username) => directoryOf(env).lookup(username),
       knows: (account, to) => accountOf(env, account).emailKnows(to),

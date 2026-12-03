@@ -3,9 +3,21 @@ import { MAIL, validUsername, type Outcome } from "./email-store";
 
 export interface InboundMessage {
   to: string;
+  from?: string;
   rawSize: number;
   raw: ReadableStream<Uint8Array> | ArrayBuffer;
   setReject(reason: string): void;
+  forward?(to: string): Promise<unknown>;
+}
+
+// Mail for the people who run the service, not for an agent.
+export const OPERATOR_BOXES = ["privacy", "abuse", "security", "legal", "postmaster"] as const;
+
+export interface OperatorMail {
+  box: string;
+  from: string;
+  subject: string;
+  text: string;
 }
 
 export interface Parsed {
@@ -26,10 +38,56 @@ export interface MailParts {
   receive(account: string, mail: Parsed): Promise<Outcome>;
   parse?: (raw: ReadableStream<Uint8Array> | ArrayBuffer) => Promise<Omit<Parsed, "to" | "rawSize">>;
   now?: () => number;
+  // Where operator mail goes: forwarded to a mailbox, handed to an agent's inbox, or both.
+  operator?: { forwardTo?: string; deliver?(mail: OperatorMail): Promise<boolean> };
 }
 
 const MISS_MS = 60_000;
 const misses = new Map<string, number>();
+
+// The operator mailbox a recipient address names on this mail domain, or null.
+export function operatorBox(to: unknown, domain: string): string | null {
+  if (typeof to !== "string" || !domain) return null;
+  const text = to.trim().toLowerCase();
+  const at = text.lastIndexOf("@");
+  if (at < 1 || text.slice(at + 1) !== domain.toLowerCase()) return null;
+  const local = text.slice(0, at).split("+")[0]!;
+  return (OPERATOR_BOXES as readonly string[]).includes(local) ? local : null;
+}
+
+async function receiveOperatorMail(message: InboundMessage, parts: MailParts, box: string): Promise<void> {
+  const to = parts.operator ?? {};
+  if (!to.forwardTo && !to.deliver) return message.setReject("no such address");
+  let body: Omit<Parsed, "to" | "rawSize"> | null = null;
+  if (message.rawSize <= MAIL.rawBytes) {
+    try {
+      body = await (parts.parse ?? parseMime)(message.raw);
+    } catch {
+      body = null;
+    }
+  }
+  let reached = false;
+  if (to.forwardTo && message.forward) {
+    try {
+      await message.forward(to.forwardTo);
+      reached = true;
+    } catch {
+      reached = false;
+    }
+  }
+  if (to.deliver) {
+    const mail = {
+      box, from: message.from || body?.parsedFrom || "unknown", subject: body?.subject ?? "",
+      text: body ? body.text : "(This email was too large or too damaged to show here.)",
+    };
+    try {
+      reached = (await to.deliver(mail)) || reached;
+    } catch {
+      reached = reached || false;
+    }
+  }
+  if (!reached) throw new Error("operator mail could not be delivered; the sender is asked to retry");
+}
 
 // The username a recipient address names on this mail domain, or null.
 export function usernameOf(to: unknown, domain: string): string | null {
@@ -65,6 +123,8 @@ async function parseMime(raw: ReadableStream<Uint8Array> | ArrayBuffer): Promise
 // Handles one incoming message. A refused message is rejected to the sending server; a throw asks it to try again later.
 export async function receiveMail(message: InboundMessage, parts: MailParts): Promise<void> {
   const now = (parts.now ?? Date.now)();
+  const box = operatorBox(message.to, parts.domain);
+  if (box) return receiveOperatorMail(message, parts, box);
   const username = usernameOf(message.to, parts.domain);
   if (!username) return message.setReject("no such address");
   if ((misses.get(username) ?? 0) > now) return message.setReject("no such address");

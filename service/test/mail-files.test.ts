@@ -48,6 +48,38 @@ describe("the mail handler", () => {
     };
   }
 
+  it("forwards operator mail and hands it to the operator's agent, and asks for a retry when neither worked", async () => {
+    const forwarded: string[] = [];
+    const delivered: unknown[] = [];
+    const mail = (to: string, forwardFails = false) => {
+      const m = message(to);
+      return { ...m, message: { ...m.message, from: "pat@example.com", forward: async (dest: string) => { if (forwardFails) throw new Error("no"); forwarded.push(dest); } } };
+    };
+    const operator = (ok: boolean) => ({ forwardTo: "owner@example.com", deliver: async (got: unknown) => { delivered.push(got); return ok; } });
+    const one = mail(`Privacy+tag@${DOMAIN}`);
+    const { parts: p, seen } = parts();
+    await receiveMail(one.message, { ...p, operator: operator(true) });
+    expect(one.state.rejected).toBeNull();
+    expect(forwarded).toEqual(["owner@example.com"]);
+    expect(delivered).toEqual([{ box: "privacy", from: "pat@example.com", subject: "s", text: "t" }]);
+    expect(seen.lookups).toEqual([]);
+    await receiveMail(mail(`abuse@${DOMAIN}`, true).message, { ...p, operator: operator(true) });
+    await receiveMail(mail(`abuse@${DOMAIN}`).message, { ...p, operator: operator(false) });
+    await expect(receiveMail(mail(`abuse@${DOMAIN}`, true).message, { ...p, operator: operator(false) })).rejects.toThrow("retry");
+    const unset = mail(`privacy@${DOMAIN}`);
+    await receiveMail(unset.message, p);
+    expect(unset.state.rejected).toBe("no such address");
+    const elsewhere = mail("privacy@other.example");
+    await receiveMail(elsewhere.message, { ...p, operator: operator(true) });
+    expect(elsewhere.state.rejected).toBe("no such address");
+    forwarded.length = 0;
+    delivered.length = 0;
+    await receiveMail(mail(`legal@${DOMAIN}`).message, { ...p, parse: async () => { throw new Error("bad mime"); }, operator: operator(true) });
+    await receiveMail({ ...mail(`legal@${DOMAIN}`).message, rawSize: 1e9 }, { ...p, operator: operator(true) });
+    expect(forwarded).toHaveLength(2);
+    expect(delivered).toEqual(Array(2).fill({ box: "legal", from: "pat@example.com", subject: "", text: "(This email was too large or too damaged to show here.)" }));
+  });
+
   it("hands a message to the account that owns the username", async () => {
     const { parts: p, seen } = parts();
     const m = message(`ada-colton@${DOMAIN}`);
