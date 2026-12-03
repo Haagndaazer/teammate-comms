@@ -325,3 +325,15 @@ Also changed in code: sign-in records unused for 90 days, and removed ones after
 The terms gained: who may use it, your content, the software licence, suspension with notice, a fuller no-warranty section, a limit of liability, responsibility for misuse, an abuse contact and a closing-down notice period.
 
 Open, for Colton: who is named as the operator; where mail to `privacy@` and `abuse@teammatecomms.app` is delivered (today mail to those addresses reaches nobody, and `abuse@` is already named in every wake request); the governing law; the minimum age (the pages say 18).
+
+### Live check of 0.21.2 on staging
+
+- A script with TypeScript syntax: "the script is not valid JavaScript: Missing initializer in const declaration. Write plain JavaScript with no TypeScript syntax", no calls made.
+- A send started without `await`: the message arrived in the inbox.
+- A refused send started without `await`: the script fails, names the call and its reason, and lists `send: refused`.
+- `codemode.inbox({})` inside a script: "inbox is its own tool, not a script function. Call it as a tool, outside the script".
+- An empty script is refused with "code is empty".
+- Destructuring `codemode` and calls started together still work.
+- The review of this release confirmed staging and production use separate WorkOS environments, so deleting an account on one stage cannot remove a sign-in used by the other.
+- Seen once: a wake arrived for a message this session had already read, because the session read its inbox between the listener firing and the harness delivering the wake. The inbox was empty and nothing was lost.
+- The hosted agent and the Codex agent have each been asked to run an eight-step script battery and report.
