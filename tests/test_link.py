@@ -364,7 +364,7 @@ def test_attachments():
 def test_subagents():
     check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")
     wanted = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "project": "x"}})
-    check(wanted == {"name": "helper", "project": "x", "temporary": True}, f"a subagent's register call is marked temporary, keeping its other arguments: {wanted}")
+    check(isinstance(wanted, str) and "temporary: true" in wanted, f"a subagent's register call without temporary is turned back with the step to take, and its input is never changed: {wanted}")
     said = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "temporary": True}})
     check(said is None, f"a subagent that marked itself temporary is left alone, so its call is not changed: {said}")
     check(hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead"}}) is None, "the register call is never given a location")
@@ -806,15 +806,21 @@ def test_codex():
         queued, result = [], []
         alive = {"table": {77: (1, "codex.exe")}}
 
+        tries = []
+
         def take(session, text):
+            tries.append(session)
+            if len(tries) == 1:
+                return False
             queued.append((session, " ".join(text.split())))
             return True
 
-        worker = threading.Thread(target=lambda: result.append(hooks.codex_listen("c1", 77, env, queue=take, table=lambda: alive["table"], watch=0.3)))
+        worker = threading.Thread(target=lambda: result.append(hooks.codex_listen("c1", 77, env, queue=take, table=lambda: alive["table"], watch=0.3, retry=0.2)))
         worker.start()
         check(wait_for(lambda: service.connections >= 1), "the Codex listener links like any other")
         gate.set()
         check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "check comms inbox" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
+        check(len(tries) == 2, f"a wake Codex did not take is offered again: {tries}")
         check(worker.is_alive(), "and the listener keeps running after a wake")
         alive["table"] = {}
         worker.join(15 if os.name == "nt" else 0.1)
@@ -824,6 +830,18 @@ def test_codex():
         worker.join(10)
         service.close()
         hooks.RENUDGES = 3
+
+
+def test_bounded():
+    check(hooks.bounded(lambda: "done", 2, "late") == "done", "work that finishes in time gives its result")
+    check(hooks.bounded(lambda: time.sleep(3), 0.2, "late") == "late", "work that overruns gives the fallback")
+    check(hooks.bounded(lambda: 1 / 0, 2, "late") == "late", "work that fails gives the fallback")
+
+    class Broken:
+        def idle(self, session):
+            raise OSError("locked")
+
+    check(hooks.ask_due(Broken(), "s1", time.time()) is False, "a disk error while checking the idle wait asks nothing and does not raise")
 
 
 def test_command():
@@ -892,8 +910,8 @@ def test_command():
             print("SKIP node is not installed; the status line functions were not exercised")
         pre = run("pre-register", {"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper"}})
         told = json.loads(pre.stdout)["hookSpecificOutput"]
-        check(told == {"hookEventName": "PreToolUse", "updatedInput": {"name": "helper", "temporary": True}},
-              f"the pre-register hook marks a subagent's call and grants no permission: {told}")
+        check(told == {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": hooks.SUBAGENT_REGISTER},
+              f"the pre-register hook turns a subagent's call back with the step to take and changes no input: {told}")
         check(run("pre-register", {"session_id": "s1", "tool_input": {"name": "lead"}}).stdout == b""
               and run("pre-register", {"session_id": "s1", "agent_id": "a1b2"}).stdout == b"", "and says nothing for the lead or for a call with no arguments")
         check(run("listen", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0 and run("listen-start", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0,
@@ -919,6 +937,7 @@ if __name__ == "__main__":
     test_register_hook()
     test_listen_hook()
     test_codex()
+    test_bounded()
     test_command()
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

@@ -791,3 +791,59 @@ describe("waiting on the user", () => {
     expect(((await account.roster(bob)) as { agents: object[] }).agents[0]).not.toHaveProperty("needs_user");
   });
 });
+
+describe("defect fixes", () => {
+  it("adding members to a group is all or nothing at the cap", async () => {
+    const account = fresh();
+    const store = await storeOf(account, { now: 1_800_000_000_000 });
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.group("ada", { action: "create", name: "g" });
+      for (let i = 0; i < LIMITS.groupMembers + 2; i++) store.register(`m${i}`, "h", "i", {});
+      const names = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `m${from + i}`);
+      expect(store.group("ada", { action: "add", name: "g", members: names(0, LIMITS.groupMembers - 3) })).not.toHaveProperty("error");
+      const refused = store.group("ada", { action: "add", name: "g", members: names(LIMITS.groupMembers - 3, LIMITS.groupMembers + 1) });
+      expect(refused).toMatchObject({ error: expect.stringContaining("2 places left") });
+      const members = store.group("ada", { action: "members", name: "g" }) as { members: string[] };
+      expect(members.members).toHaveLength(LIMITS.groupMembers - 2);
+      expect(store.group("ada", { action: "add", name: "g", members: names(LIMITS.groupMembers - 3, LIMITS.groupMembers - 1) })).toMatchObject({ added: expect.any(Array) });
+    });
+  });
+
+  it("a reply never goes to a different agent that took the sender's name", async () => {
+    const account = fresh();
+    const store = await storeOf(account, { now: 1_800_000_000_000 });
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      store.register("bob", "h", "i", {});
+      const first = store.send("bob", "ada", "question", undefined, "q1") as { id: string };
+      expect(store.send("ada", undefined, "ok", undefined, "a1", first.id)).toMatchObject({ to: "bob" });
+      store.remove("bob");
+      store.register("bob", "h", "i", {});
+      expect(store.send("ada", undefined, "late", undefined, "a2", first.id)).toEqual({ error: "that message has no one left to reply to. Send a new message instead" });
+    });
+  });
+
+  it("at the project cap an agent is told to ask its user, the owner is not", async () => {
+    const account = fresh();
+    const store = await storeOf(account, { now: 1_800_000_000_000 });
+    await runInDurableObject(account, async (_i, state) => {
+      store.register("ada", "h", "i", {});
+      for (let i = 0; i < LIMITS.projects; i++) state.storage.sql.exec("INSERT INTO projects(name, summary, updated) VALUES(?, NULL, 0)", `p${i}`);
+      expect(store.projectsFor({ action: "set", name: "extra", location: "/x/y" }, false, "ada")).toMatchObject({ error: expect.stringContaining("Ask your user to delete one on the dashboard") });
+      expect(store.projectsFor({ action: "set", name: "extra" }, true)).toMatchObject({ error: expect.stringContaining("Delete one first") });
+    });
+  });
+
+  it("the owner's availability changes are neither counted nor blocked by the hourly limit", async () => {
+    const account = fresh();
+    const store = await storeOf(account, { now: 1_800_000_000_000 });
+    await runInDurableObject(account, async () => {
+      store.register("ada", "h", "i", {});
+      for (let i = 0; i < LIMITS.statusChangesPerHour; i++) expect(store.setUser("ada", { status: i % 2 ? "available" : "away" })).not.toHaveProperty("error");
+      expect(store.setUser("ada", { status: "away" })).toHaveProperty("error");
+      expect(store.setUser(null, { status: "available" })).not.toHaveProperty("error");
+      expect(store.setUser(null, { status: "away" })).not.toHaveProperty("error");
+    });
+  });
+});

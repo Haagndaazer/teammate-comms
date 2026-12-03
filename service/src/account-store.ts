@@ -89,6 +89,7 @@ export const BAD_KEY =
 export const NO_RECIPIENT = "there is no agent by that name in this account. Call roster to see who is registered";
 export const NO_MESSAGE = "there is no message with that id that you can see. Use an id from inbox, thread or group history";
 export const NO_GROUP = "there is no group by that name. Call group with action list to see the groups";
+const GROUP_ACTIONS = ["list", "create", "join", "leave", "add", "members", "history", "mute", "unmute", "delete"];
 export const NOT_MEMBER = "you are not a member of that group. Call group with action join first";
 
 type Row = Record<string, string | number | null>;
@@ -867,7 +868,11 @@ export class AccountStore {
         parent = String(root.id);
         thread = text(root.thread) ?? parent;
         if (root.grp !== null) group = String(root.grp);
-        else if (String(root.sender).toLowerCase() !== who.name.toLowerCase()) target = String(root.sender);
+        else if (String(root.sender).toLowerCase() !== who.name.toLowerCase()) {
+          const author = this.agent(String(root.sender));
+          if (!author || author.born !== Number(root.born)) return { error: "that message has no one left to reply to. Send a new message instead" };
+          target = author.name;
+        }
         else {
           const other = this.rows("SELECT recipient FROM deliveries WHERE post = ? LIMIT 1", Number(root.n))[0];
           target = other ? String(other.recipient) : null;
@@ -883,7 +888,8 @@ export class AccountStore {
       } else if (typeof to === "string" && to.startsWith("#")) {
         group = to.slice(1);
       } else {
-        target = typeof to === "string" ? to : null;
+        if (typeof to !== "string" || !to.trim()) return { error: 'give "to" (an agent name from roster, or "#group"), or reply_to with a message id' };
+        target = to;
       }
 
       if (group !== null) {
@@ -1056,6 +1062,7 @@ export class AccountStore {
     return this.transaction((): Record<string, unknown> | Refusal => {
       const who = this.agent(agent);
       if (!who) return { error: BAD_KEY };
+      if (typeof action !== "string" || !GROUP_ACTIONS.includes(action)) return { error: `action must be one of ${GROUP_ACTIONS.join(", ")}` };
       if (action === "list") {
         const groups = this.rows(
           `SELECT g.name, g.topic, (SELECT COUNT(*) FROM members m WHERE m.grp = g.name) AS members,
@@ -1132,12 +1139,13 @@ export class AccountStore {
         for (const entry of wanted) {
           const found = this.agent(entry);
           if (!found) unknown.push(String(entry).slice(0, 40));
-          else if (!this.member(name, found.name)) {
-            if (size() >= LIMITS.groupMembers) return { error: `${name} already has ${LIMITS.groupMembers} members` };
-            this.sql.exec("INSERT INTO members(grp, agent, joined) VALUES(?, ?, ?)", name, found.name, this.now());
-            added.push(found.name);
-          }
+          else if (!this.member(name, found.name) && !added.some((n) => n.toLowerCase() === found.name.toLowerCase())) added.push(found.name);
         }
+        const room = Math.max(0, LIMITS.groupMembers - size());
+        if (added.length > room) {
+          return { error: `${name} has ${room} place${room === 1 ? "" : "s"} left of ${LIMITS.groupMembers}, and ${added.length} members would be added. Nobody was added` };
+        }
+        for (const agent of added) this.sql.exec("INSERT INTO members(grp, agent, joined) VALUES(?, ?, ?)", name, agent, this.now());
         return { group: name, added, ...(unknown.length ? { unknown } : {}) };
       }
       return { error: "action must be one of list, create, join, leave, add, members, history, mute, unmute, delete" };
@@ -1434,7 +1442,7 @@ export class AccountStore {
       const quietChange = s.away === previous.away && s.leave_at === previous.leave_at;
       const visible = !quietChange || (before.state !== "available" && (s.reason !== previous.reason || s.behaviour !== previous.behaviour));
       if (quietChange && s.reason === previous.reason && s.behaviour === previous.behaviour) return { ...before, told: [] };
-      if (visible && !this.rate("u|account", Math.floor(now / 3_600_000), LIMITS.statusChangesPerHour)) {
+      if (visible && agent !== null && !this.rate("u|account", Math.floor(now / 3_600_000), LIMITS.statusChangesPerHour)) {
         return { error: `the user's status changed ${LIMITS.statusChangesPerHour} times this hour already. Try again later` };
       }
       s.set_by = who.name;
@@ -1529,7 +1537,7 @@ export class AccountStore {
         return { error: "a new project needs location: the repository address, or the folder path when the project is not under version control" };
       }
       if (!existing && this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
-        return { error: `this account already has ${LIMITS.projects} projects. Delete one first` };
+        return { error: owner ? `this account already has ${LIMITS.projects} projects. Delete one first` : `this account already has ${LIMITS.projects} projects. Ask your user to delete one on the dashboard` };
       }
       if (!existing) this.sql.exec("INSERT INTO projects(name, summary, updated) VALUES(?, NULL, ?)", called, this.now());
       this.sql.exec("UPDATE projects SET auto = ? WHERE name = ? AND (auto = 1 OR ?)", owner ? 0 : 1, called, existing ? 0 : 1);

@@ -475,3 +475,48 @@ describe("settings saved one field at a time", () => {
     });
   });
 });
+
+describe("send retries", () => {
+  it("the same request_id with different attachments is a different email", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: [addresses.bob] } });
+    await dash(account, "email/settings", { address: addresses.bob, settings: { agents_from: [addresses.ada] } });
+    const data = bytes(1_000, 3);
+    const digest = await sha(data);
+    const upload = async () => {
+      const made = (await account.emailAttach(keys.ada!, { from: addresses.ada, name: "n.txt", size: 1_000, sha256: digest })) as { attachment: string; ticket: string };
+      expect(await account.emailUpload(made.ticket, data)).toBe(true);
+      return made.attachment;
+    };
+    const one = await upload();
+    const two = await upload();
+    const base = { from: addresses.ada, to: addresses.bob, subject: "Files", body: "x", request_id: "files-1" };
+    expect(await account.emailSend(keys.ada!, { ...base, attachments: [one] })).toMatchObject({ sent: true });
+    expect(await account.emailSend(keys.ada!, { ...base, attachments: [two] })).toMatchObject({ error: expect.stringContaining("different email") });
+  });
+
+  it("a failure after the reservation lets the same request_id retry", async () => {
+    const { account, keys, addresses } = await setup();
+    await dash(account, "email/settings", { address: addresses.ada, settings: { send_to: ["pat@example.com"] } });
+    const sent: object[] = [];
+    await runInDurableObject(account, async (instance) => {
+      (instance as unknown as { env: Record<string, unknown> }).env.EMAIL = { async send(message: object) { sent.push(message); } };
+      instance.sendAllowed = async () => { throw new Error("cap unavailable"); };
+    });
+    const input = { from: addresses.ada, to: "pat@example.com", subject: "Hi", body: "x", request_id: "cap-1" };
+    expect(await account.emailSend(keys.ada!, input)).toHaveProperty("error");
+    await runInDurableObject(account, async (instance) => { instance.sendAllowed = async () => true; });
+    expect(await account.emailSend(keys.ada!, input)).toMatchObject({ sent: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("an agent's address list leaves out the other agents, and the dashboard keeps them", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await dash(account, "email/settings", { address: addresses.ada, settings: { attachments_from: ["pat@example.com"], agents_from: [addresses.bob] } });
+    const mine = ((await account.emailAddresses(keys.ada!)) as unknown as { addresses: { attachments_from: string[]; agents_from: string[] }[] }).addresses[0]!;
+    expect(mine.attachments_from).toEqual(["pat@example.com"]);
+    expect(mine.agents_from).toEqual([addresses.bob]);
+    const all = ((await dash(account, "state")) as { email: { addresses: { address: string; attachments_from: string[] }[] } }).email.addresses.find((a) => a.address === addresses.ada)!;
+    expect(all.attachments_from).toEqual(["pat@example.com", addresses.bob]);
+  });
+});

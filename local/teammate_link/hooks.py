@@ -15,6 +15,7 @@ SILENCE_SECONDS = 90
 POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
 PROBE_SECONDS = 8
+PROBE_TOTAL_SECONDS = 10
 LEAVE_SECONDS = 5
 LOCATE_SECONDS = 2
 LOCATE_TOTAL_SECONDS = 6
@@ -270,6 +271,23 @@ def first_text(response):
     return None
 
 
+def bounded(work, seconds, fallback):
+    """The result of work, or fallback when it has not finished in time."""
+    import threading
+    box = []
+
+    def run():
+        try:
+            box.append(work())
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return box[0] if box else fallback
+
+
 def probe(url, ticket, connect=None, seconds=None):
     """'linked', 'refused' or 'pending' after one short connection."""
     from . import ws
@@ -357,14 +375,15 @@ def project_location(folder, run=None):
     return folder
 
 
+SUBAGENT_REGISTER = "You are a subagent, so your registration must be temporary. Call register again with the same input plus temporary: true."
+
+
 def before_register(event):
-    """For a subagent that did not say so itself: the register input with temporary set. None leaves the call as it is."""
+    """For a subagent that did not mark its register call temporary: why the call is turned back. None lets the call through."""
     given = event.get("tool_input")
     if event.get("agent_id") is None or not isinstance(given, dict) or given.get("temporary") is True:
         return None
-    wanted = dict(given)
-    wanted["temporary"] = True
-    return wanted
+    return SUBAGENT_REGISTER
 
 
 def place(event, url, ticket, reply, locate=project_location, opener=None):
@@ -451,12 +470,15 @@ def working(event, env, now=None):
 
 def ask_due(store, session, now):
     """Whether to ask now: the session has sat idle for the whole wait, has not been asked since it last worked, and is not already waiting."""
-    idle = store.idle(session)
-    since = idle.get("since")
-    if not isinstance(since, (int, float)) or now - since < ASK_AFTER_SECONDS or store.idle(session) != idle:
+    try:
+        idle = store.idle(session)
+        since = idle.get("since")
+        if not isinstance(since, (int, float)) or now - since < ASK_AFTER_SECONDS or store.idle(session) != idle:
+            return False
+        store.save_idle(session, {"asked": now})
+        return not (store.status(session) or {}).get("needs")
+    except OSError:
         return False
-    store.save_idle(session, {"asked": now})
-    return not (store.status(session) or {}).get("needs")
 
 
 def typed_by_user(prompt):
@@ -581,7 +603,7 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
     store.save_status(session, agent, reply)
     reply.pop("from", None)
     reply.pop("urgent", None)
-    outcome = probe(url, ticket, connect)
+    outcome = bounded(lambda: probe(url, ticket, connect), PROBE_TOTAL_SECONDS, "pending")
     if outcome == "refused":
         store.forget(session, ticket)
         reply["wake"] = "not linked for waking: the service refused the link. Call register once more; if this repeats, tell your user and read mail with inbox"
@@ -805,6 +827,7 @@ CODEX_SERVER = "comms"
 CODEX_HOSTS = ("codex.exe", "codex")
 CODEX_LIFETIME_SECONDS = 3 * 86400
 CODEX_WATCH_SECONDS = 15
+CODEX_RETRY_SECONDS = 30
 
 
 def codex_env(env):
@@ -950,7 +973,8 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked." if added else None
 
 
-def codex_listen(session, parent, env, queue=queue_wake, table=process_table, clock=time.monotonic, watch=CODEX_WATCH_SECONDS):
+def codex_listen(session, parent, env, queue=queue_wake, table=process_table, clock=time.monotonic, watch=CODEX_WATCH_SECONDS,
+                 retry=CODEX_RETRY_SECONDS):
     """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session."""
     import io
     import threading
@@ -966,6 +990,7 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
             gone = bool(parent) and os.name == "nt" and table().get(parent, (0, ""))[1] not in CODEX_HOSTS
             if gone or clock() - started > CODEX_LIFETIME_SECONDS:
                 store.pause(session, True)
+                stop.set()
                 return
 
     threading.Thread(target=guard, daemon=True).start()
@@ -975,9 +1000,17 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
             code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda *a: None)
             if code != WAKE_EXIT or store.paused(session):
                 return 0
-            queue(session, out.getvalue())
+            line = out.getvalue()
+            took = queue(session, line)
             if store.load(session) is None:
                 return 0
+            if not took:
+                if WAKE_MARK in line:
+                    seen = store.seen(session)
+                    seen["announced"] = 0
+                    store.save_seen(session, seen)
+                if stop.wait(retry) or store.paused(session):
+                    return 0
     finally:
         stop.set()
 
@@ -1047,10 +1080,10 @@ def main(argv=None, env=None):
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
         return 0
     if mode == "pre-register":
-        wanted = before_register(event)
-        if wanted is not None:
+        reason = before_register(event)
+        if reason is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "updatedInput": wanted,
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
             }}))
         return 0
     if mode == "idle":

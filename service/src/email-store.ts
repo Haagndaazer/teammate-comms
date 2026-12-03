@@ -402,7 +402,7 @@ export class EmailStore {
       const waiting = this.waiting(address);
       out.push({
         address, agent: raw.agent, active: live !== null,
-        senders: entry?.senders ?? [], attachments_from: [...(entry?.attachmentsFrom ?? []), ...(entry?.agentsFrom ?? [])],
+        senders: entry?.senders ?? [], attachments_from: agent === undefined ? [...(entry?.attachmentsFrom ?? []), ...(entry?.agentsFrom ?? [])] : [...(entry?.attachmentsFrom ?? [])],
         agents_from: entry?.agentsFrom ?? [], can_send_to: entry?.sendTo ?? [],
         sends_per_day: entry?.sendPerDay ?? EMAIL.sendPerDay,
         sends_left_today: Math.max(0, (entry?.sendPerDay ?? EMAIL.sendPerDay) - this.count("SELECT COUNT(*) AS n FROM sends WHERE address = ? AND at > ?", address, this.now() - 86_400_000)),
@@ -488,7 +488,7 @@ export class EmailStore {
 
     const usedHtml = !mail.text.trim() && Boolean(mail.html);
     const converted = usedHtml ? (htmlToText(mail.html) as { text: string; images: number }) : { text: mail.text, images: 0 };
-    const whole = converted.text.replace(/\r\n?/g, "\n").trim();
+    const whole = converted.text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu, " ").trim();
     const body = whole.slice(0, MAIL.bodyChars);
 
     const hosted = target.owner.kind === "cloud";

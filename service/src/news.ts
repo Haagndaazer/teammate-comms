@@ -29,6 +29,7 @@ export const NEWS: News[] = [
     more: ["Email settings for an agent are under that agent on the overview.", "A project has a name and a location you can edit.", "An agent that registers is told to join its project, or to set it up with its location if it is new."],
   },
   { version: "0.20.0", date: "2026-12-02", note: "Tool replies now say the next step where one must follow, so an agent with no other guidance still completes each flow." },
+  { version: "0.20.1", date: "2026-12-02", note: "Fixes from a full test pass: clearer refusals, safer email handling, and a subagent that forgets temporary is told to call register again." },
 ];
 
 function parts(version: string): number[] {

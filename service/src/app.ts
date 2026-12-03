@@ -5,7 +5,7 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.20.0";
+export const SERVICE_VERSION = "0.20.1";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
@@ -13,6 +13,27 @@ export const LEAVE_PATH = "/link/leave";
 export const ANSWERED_PATH = "/link/answered";
 export const PROJECT_PATH = "/link/project";
 const PROJECT_BODY_MAX = 2048;
+
+async function readUpTo(request: Request, max: number): Promise<string> {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  while (size < max) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    size += value.length;
+  }
+  await reader.cancel().catch(() => undefined);
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return new TextDecoder().decode(all).slice(0, max);
+}
 
 export interface AppParts {
   keysFor(issuer: string): JWTVerifyGetKey;
@@ -60,7 +81,8 @@ export function createApp(parts: AppParts) {
       const claims = await readTicket(
         [env.LINK_KEY, env.LINK_KEY_PREVIOUS], stage.name, bearer(request.headers.get("authorization")), Date.now() / 1000,
       );
-      const sent = (await request.text()).slice(0, PROJECT_BODY_MAX + 1);
+      if (!claims) return json({ ok: true });
+      const sent = await readUpTo(request, PROJECT_BODY_MAX + 1);
       let location: unknown;
       try {
         location = sent.length <= PROJECT_BODY_MAX ? (JSON.parse(sent) as { location?: unknown })?.location : undefined;

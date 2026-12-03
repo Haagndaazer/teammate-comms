@@ -113,9 +113,11 @@ describe("messages", () => {
     const ada = await join(account, "ada");
     await join(account, "bob");
     expect(await account.send(ada, { to: "nobody", message: "hi" })).toEqual({ error: NO_RECIPIENT });
-    expect(await account.send(ada, { to: 7, message: "hi" })).toEqual({ error: NO_RECIPIENT });
+    expect(await account.send(ada, { to: 7, message: "hi" })).toMatchObject({ error: expect.stringContaining("reply_to") });
     expect(await account.send(ada, { to: "bob", message: "   " })).toHaveProperty("error");
     expect(await account.send(ada, { to: "bob", message: "hi", priority: "loud" })).toHaveProperty("error");
+    expect(await account.send(ada, { message: "hi" })).toMatchObject({ error: expect.stringContaining("reply_to") });
+    expect(await account.group(ada, { action: "explode" })).toMatchObject({ error: expect.stringContaining("action must be one of") });
     expect(await account.send(ada, { to: "bob", message: "é".repeat(LIMITS.bodyBytes / 2 + 1) })).toHaveProperty("error");
     expect(await account.send(ada, { to: "bob", message: "é".repeat(LIMITS.bodyBytes / 2) })).toMatchObject({ sent: true });
     for (const limit of [0, 51, 1.5, "2"]) expect(await account.inbox(ada, { limit })).toHaveProperty("error");

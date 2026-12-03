@@ -282,7 +282,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     if (refused(who)) return who;
     const from = typeof input?.from === "string" ? input.from.trim().toLowerCase() : "";
     const request = typeof input?.request_id === "string" && input.request_id ? await sha256(`${from}\n${input.request_id}`) : null;
-    const print = await sha256(JSON.stringify([input?.to, input?.subject, input?.body, Array.isArray(input?.attachments) ? input.attachments.length : 0]));
+    const print = await sha256(JSON.stringify([input?.to, input?.subject, input?.body, Array.isArray(input?.attachments) ? input.attachments.map(String).sort() : []]));
     const sender = (this.env as { EMAIL?: { send(message: object): Promise<unknown> } }).EMAIL;
     const done = this.mail.prepareSend(who.agent, input ?? {}, { request, print, id: hexId(), hashes: new Map() }, Boolean(sender));
     if (refused(done)) {
@@ -297,15 +297,17 @@ export class Account extends DurableObject<Record<string, unknown>> {
     const mail = done.outside as { from: string; to: string; subject: string; text: string; reserved_at: number; attachments: { id: string; filename: string; content: ArrayBuffer }[] };
     let error: string | null = null;
     const cap = (this.env as { SENDCAP?: DurableObjectNamespace<SendCap> }).SENDCAP;
-    const allowed = this.sendAllowed
-      ? await this.sendAllowed()
-      : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
-    if (!allowed) return this.mail.finishSend(mail, request, "this service has sent as much outside email as it may today. Try again tomorrow");
     try {
-      await sender!.send({
-        from: mail.from, to: mail.to, subject: mail.subject, text: mail.text,
-        attachments: mail.attachments.map((a) => ({ content: a.content, filename: a.filename, type: "application/octet-stream", disposition: "attachment" })),
-      });
+      const allowed = this.sendAllowed
+        ? await this.sendAllowed()
+        : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
+      if (!allowed) error = "this service has sent as much outside email as it may today. Try again tomorrow";
+      else {
+        await sender!.send({
+          from: mail.from, to: mail.to, subject: mail.subject, text: mail.text,
+          attachments: mail.attachments.map((a) => ({ content: a.content, filename: a.filename, type: "application/octet-stream", disposition: "attachment" })),
+        });
+      }
     } catch (e) {
       const code = (e as { code?: unknown })?.code;
       error = typeof code === "string" && /^[A-Za-z0-9_ .-]{1,80}$/.test(code) ? code : "the sending service refused it";
