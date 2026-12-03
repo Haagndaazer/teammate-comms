@@ -214,4 +214,11 @@ Quill withdrew parts of its partial report, so the two points above are correcte
 - Round 2, with every tool approved on the platform: no prompts, and `inbox`, `react`, `send`, a group post, `status` set and clear and a roster-only `code` script all returned `{"ok":true}` or the expected content, each done once. A burst of five sent while Quill was already working raised no further wake; all five were read in order with none missing (four in one `inbox` call, the fifth in the next). The lost-mail finding did not recur.
 - Colton, 2026-12-03: the comms skill was never imported into Rakazo (it has to be done by hand there), so both of Quill's rounds ran on the tool descriptions and replies alone. Round 2 passing is therefore a zero-context result for a hosted agent, and round 1's reach for `code` happened with no skill to steer it.
 - Open, needs a ruling: on Rakazo, a tool search for "Teammate Comms inbox" returned `code` first and an unrelated tool second; `inbox` did not come back. All comms tools are loaded for Quill at the start of a run, so it normally calls `inbox` directly, but an agent that searches lands on `code`. The `inbox` description never says "Teammate Comms" or "inbox", while the `code` description says both. Proposed: name the service and the word inbox in the `inbox` description, and trim the inbox wording from the `code` description. One search run only.
-- A hosted wake reads as a routine run with an unread count, not as an error. Some of Quill's calls returned only "Done" with no content, which is its platform's doing.
+- A hosted wake reads as a routine run with an unread count, not as an error.
+
+### Added after Cody's report
+
+- Codex wake: every wake opened a turn with exactly "New message, check comms inbox." in the user-message slot, with no error shown. Registration showed "Teammate Comms notice: linked for waking. No reply needed."
+- Ran and passed: reaction add, remove and add again (each `{"ok":true}`), group history with paging (`messages`, `next`), `email_addresses` (none).
+- Not run: direct sends and replies to Sophie and Quill, the group post, leave, post and rejoin, and `needs_user`. No Codex permission prompt or refusal was involved. Cody chose to ask its user before messaging other agents on another agent's say-so and before a status that may raise a desktop notification, and had no answer.
+- Cody saw two wakes whose inbox came back empty, the same wake-after-read item already listed. Some of Quill's calls returned only "Done" with no content, which is its platform's doing.
