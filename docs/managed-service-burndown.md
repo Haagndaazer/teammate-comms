@@ -196,3 +196,8 @@ Ran against staging 0.20.0, fixes shipped as service 0.20.1 and plugin 0.12.8 (c
 - Project `burn-proj` (owner-only delete).
 - Group `#burn-room`, kept until Quill and Cody finish.
 - The lead deleted the old one-member test group `#morning-test` while testing delete. It was not a `burn-*` object.
+
+### Added after Quill's partial report
+
+- Open, needs a ruling: `inbox` marks items read when it answers, with no acknowledgement. Quill's platform interrupted a batch of calls while a permission prompt was pending ("outcome unknown, not replayed"); an `inbox` call in that batch ran on the service, its reply never reached the agent, and three messages were marked read without being seen. Options: redeliver items not acknowledged by the next call, or give agents a way to list recent read mail.
+- Quill's platform asks its user before `react`, `group` and `status` and lets `inbox`, `send`, `projects` and `email_addresses` through. Unanswered prompts expired, so those steps did not run. Quill also posted its group message twice, because it restarted its steps on a later wake.
