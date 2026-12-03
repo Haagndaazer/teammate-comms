@@ -69,6 +69,7 @@ export class Directory extends DurableObject<Record<string, unknown>> {
     const taken = { error: "that username is not available. Choose another" };
     if (RESERVED.has(username)) return taken;
     sql.exec("DELETE FROM claims WHERE at < ?", now - 86_400_000);
+    sql.exec("DELETE FROM usernames WHERE released IS NOT NULL AND released < ?", now - DIRECTORY.holdMs);
     if (Number(sql.exec("SELECT COUNT(*) AS n FROM claims WHERE account = ?", account).one().n) >= DIRECTORY.claimsPerAccountPerDay) {
       return { error: "too many tries today. Try again tomorrow" };
     }
@@ -86,6 +87,8 @@ export class Directory extends DurableObject<Record<string, unknown>> {
 
   // Used when an account is deleted: the name is held, not freed.
   async release(account: string): Promise<void> {
-    this.ctx.storage.sql.exec("UPDATE usernames SET released = ? WHERE account = ? AND released IS NULL", Date.now(), account);
+    const now = Date.now();
+    this.ctx.storage.sql.exec("DELETE FROM usernames WHERE released IS NOT NULL AND released < ?", now - DIRECTORY.holdMs);
+    this.ctx.storage.sql.exec("UPDATE usernames SET released = ? WHERE account = ? AND released IS NULL", now, account);
   }
 }

@@ -109,7 +109,7 @@ describe("running a script", () => {
     const { run, calls } = setup({
       "bad-args": async (codemode) => codemode.send!({ to: 7, message: "x" }),
       "internal": async (codemode) => codemode.projects!({ action: "list" }),
-      "plain": async (codemode) => (codemode.email_send ?? codemode.inbox ?? codemode.register ?? (async () => "not offered"))({}),
+      "plain": async (codemode) => codemode.inbox!({}),
     });
     const bad = await run("bad-args");
     expect(bad.isError).toBe(true);
@@ -119,7 +119,12 @@ describe("running a script", () => {
     const internal = await run("internal");
     expect(text(internal)).toContain("the service could not do that");
     expect(text(internal)).not.toContain("table projects");
-    expect(text(await run("plain"))).toBe("not offered");
+    const plain = await run("plain");
+    expect(plain.isError).toBe(true);
+    expect(text(plain)).toContain("inbox is its own tool, not a script function");
+    expect(text(plain)).toContain("No calls were made");
+    const empty = await run("  ");
+    expect(JSON.parse(text(empty))).toEqual({ refused: "code is empty. Pass one JavaScript async arrow function" });
   });
 
   it("stops at the call limit even when calls are started together, and refuses an oversized script", async () => {
@@ -180,6 +185,22 @@ describe("fixes from the code review of Code Mode", () => {
     expect(text(crashed)).not.toContain("isolate");
     expect(text(crashed)).toContain("send: done; send: started");
     expect(text(crashed)).toContain("may have taken effect");
+    const broken = (message: string, first = false): CodeParts => ({
+      ...parts,
+      async execute(_code, fns) {
+        if (first) await fns.send!({ to: "Bob", message: "first" });
+        const e = new Error(message);
+        e.name = "SyntaxError";
+        throw e;
+      },
+    });
+    const unparsed = await codeHandler(scripted(defs), broken("Unexpected token ':'\n    at executor.js:14:9"))({ agent: "Ada", key: "k", code: "x" });
+    expect(text(unparsed)).toContain("not valid JavaScript: Unexpected token ':'. Write plain JavaScript");
+    expect(text(unparsed)).not.toContain("executor.js");
+    expect(text(unparsed)).toContain("No calls were made");
+    const later = await codeHandler(scripted(defs), broken("Unexpected end of stream", true))({ agent: "Ada", key: "k", code: "x" });
+    expect(text(later)).toContain("could not be run to the end");
+    expect(text(later)).toContain("send: done");
   });
 
   it("ignores identity and odd keys a script passes", async () => {

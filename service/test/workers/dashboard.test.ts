@@ -525,7 +525,9 @@ describe("a hosted agent whose receiver takes its own key", () => {
     const state = await dash(account, "state");
     expect((state.agents as { name: string; wake?: object }[]).find((a) => a.name === "rak")!.wake).toMatchObject({ address: ADDRESS, verified: true, bearer: true });
     expect(JSON.stringify(state)).not.toContain(KEY);
-    expect(JSON.stringify(await dash(account, "export"))).not.toContain(KEY);
+    const exported = await dash(account, "export");
+    expect(JSON.stringify(exported)).not.toContain(KEY);
+    expect(exported.wake_addresses).toEqual([{ agent: "rak", address: ADDRESS, verified: true, off: false }]);
 
     await account.send(ada, { to: "rak", message: "the secret text", priority: "urgent" });
     await runDurableObjectAlarm(account);

@@ -10,6 +10,7 @@ export const LIMITS = {
   needsChars: 120,
   signIns: 100,
   signInKeepMs: 90 * 86_400_000,
+  revokedSignInKeepMs: 400 * 86_400_000,
   signInMailsPerHour: 4,
   noticesQueued: 20,
   noticeKeepMs: 3 * 86_400_000,
@@ -1997,7 +1998,14 @@ export class AccountStore {
         id: String(p.id), kind: String(p.kind), from: String(p.sender), group: text(p.grp), thread: text(p.thread), reply_to: text(p.reply_to),
         priority: String(p.priority), message: String(p.body), at: Number(p.at), deleted: Number(p.deleted) === 1,
         to: this.rows("SELECT recipient FROM deliveries WHERE post = ?", Number(p.n)).map((d) => String(d.recipient)),
+        reactions: this.rows("SELECT agent, emoji, at FROM reactions WHERE post = ? AND active = 1 ORDER BY at", Number(p.n))
+          .map((r) => ({ from: String(r.agent), emoji: String(r.emoji), at: Number(r.at) })),
       })),
+      sign_ins: this.signIns().map(({ id: _id, ...rest }) => rest),
+      wake_addresses: this.rows("SELECT agent, address, verified, off FROM wakes ORDER BY agent").map((w) => ({
+        agent: String(w.agent), address: String(w.address), verified: Number(w.verified) === 1, off: Number(w.off) === 1,
+      })),
+      approvals_waiting: this.pendingApprovals(),
     };
   }
 
@@ -2055,6 +2063,10 @@ export class AccountStore {
         this.sql.exec("DELETE FROM approvals WHERE (state != 'pending' AND decided < ?) OR (state = 'pending' AND expires < ?)", now - APPROVALS.keepMs, now - APPROVALS.keepMs);
         this.sql.exec("DELETE FROM reactions WHERE post NOT IN (SELECT n FROM posts)");
         this.sql.exec("DELETE FROM notice_holds WHERE until < ?", now);
+        this.sql.exec(
+          "DELETE FROM signins WHERE (revoked = 0 AND last_seen < ?) OR (revoked = 1 AND last_seen < ?)",
+          now - LIMITS.signInKeepMs, now - LIMITS.revokedSignInKeepMs,
+        );
         this.setMeta("messages_total", this.count("SELECT COUNT(*) AS n FROM deliveries"));
         this.setMeta("posts_total", this.count("SELECT COUNT(*) AS n FROM posts"));
       }

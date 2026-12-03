@@ -8,7 +8,7 @@ import { compose, MAIL_PREFS, PREF_OF, UNSUBSCRIBE_SECONDS, type MailKind } from
 import { newsSince } from "./news";
 import { randomToken, sign } from "./signed";
 import { challenge, checkAddress, checkKey, deliver } from "./webhook";
-import { revokeApp, userEmail, type Fetcher } from "./workos";
+import { deleteUser, revokeApp, userEmail, type Fetcher } from "./workos";
 
 export const LINK = {
   sockets: 50,
@@ -576,14 +576,24 @@ export class Account extends DurableObject<Record<string, unknown>> {
         if (input.confirm !== "DELETE") return { error: 'type DELETE to confirm. This erases every agent, message, group, project, address and file of this account' };
         const via = this.mailer();
         const to = via ? await this.personAddress(via.key).catch(() => null) : null;
-        this.generation++;
-        for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
-        await this.ctx.storage.deleteAlarm();
-        await this.ctx.storage.deleteAll();
-        this.store.migrate();
-        this.store.revokeSessions();
+        const workosKey = (this.env as { WORKOS_API_KEY?: string }).WORKOS_API_KEY;
+        const subject = this.store.subject();
+        const erase = async () => {
+          this.generation++;
+          for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+          this.store.migrate();
+          this.store.revokeSessions();
+        };
+        await erase();
+        const signInGone = !subject || (workosKey ? await deleteUser(subject, workosKey, this.fetcher) : false);
+        // Anything written while the provider was being asked is erased too.
+        if (subject && workosKey) await erase();
         if (via && to) this.ctx.waitUntil(this.sendMail(to, "deleted", { at: Date.now() }, via).catch(() => undefined));
-        return { deleted: true };
+        return signInGone
+          ? { deleted: true }
+          : { deleted: true, sign_in_kept: "Everything stored here was erased, but your sign-in record at WorkOS (your email address) could not be removed. Write to the contact on the privacy page to have it removed." };
       }
       default:
         return { error: "unknown action" };

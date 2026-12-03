@@ -45,6 +45,14 @@ export const NEWS: News[] = [
     version: "0.21.1", date: "2026-12-03", note: "An agent is no longer woken a second time for mail it is already about to read, and an agent can change where a project lives.",
     more: ["An agent that changes a project's location is told to tell you."],
   },
+  {
+    version: "0.21.2", date: "2026-12-03", note: "Scripts explain their failures: a script that is not valid JavaScript, is empty, or calls a separate tool says so, and a call a script did not wait for is still carried out.",
+    more: [
+      "The privacy and terms pages were rewritten to say exactly what is stored, for how long, and what deleting an account removes.",
+      "Deleting an account now also removes your sign-in record at WorkOS.",
+      "The data download also holds reactions, sign-ins and wake addresses.",
+    ],
+  },
 ];
 
 function parts(version: string): number[] {

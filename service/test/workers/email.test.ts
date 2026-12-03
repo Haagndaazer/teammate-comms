@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Account } from "../../src/account";
-import type { Directory } from "../../src/directory";
+import { DIRECTORY, type Directory } from "../../src/directory";
 import { AccountStore, type Item } from "../../src/account-store";
 import { EMAIL_SENDER, EmailStore, MAIL, SEND, localFor, validUsername } from "../../src/email-store";
 
@@ -71,6 +71,16 @@ describe("usernames and addresses", () => {
     expect(await directory.lookup("colton")).toBeNull();
     expect(await directory.claim("acct-2", "colton")).toEqual({ error: "that username is not available. Choose another" });
     expect(await directory.claim("acct-1", "colton")).toEqual({ username: "colton" });
+    await directory.release("acct-1");
+    await runInDurableObject(directory, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE usernames SET released = released - ? WHERE username = 'colton'", DIRECTORY.holdMs + 1);
+    });
+    expect(await directory.claim("acct-3", "third")).toEqual({ username: "third" });
+    await directory.release("acct-3");
+    await directory.release("acct-9");
+    expect(await directory.claim("acct-4", "third")).toEqual({ error: "that username is not available. Choose another" });
+    await runInDurableObject(directory, async (_instance, state) => { state.storage.sql.exec("DELETE FROM usernames WHERE username = 'third'"); });
+    expect(await runInDurableObject(directory, async (_instance, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM usernames").one().n)).toBe(0);
   });
 
   it("needs a username first, creates one address per agent, and refuses a collision", async () => {

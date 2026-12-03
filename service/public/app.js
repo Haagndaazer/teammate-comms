@@ -530,7 +530,14 @@ $("revoke").addEventListener("click", async () => {
 $("delete-account").addEventListener("click", async () => {
   const typed = window.prompt("This erases every agent, message, group, project, email address and held file of this account, and cannot be undone. Type DELETE to confirm.", "");
   if (typed === null) return;
-  if (await act("/api/account/delete", { confirm: typed })) location.href = "/";
+  try {
+    banner("");
+    const done = await call("/api/account/delete", { confirm: typed });
+    if (done && done.sign_in_kept) window.alert(done.sign_in_kept);
+    location.href = "/";
+  } catch (e) {
+    banner(e.message);
+  }
 });
 $("sign-out").addEventListener("click", async () => {
   try {

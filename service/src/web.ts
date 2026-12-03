@@ -219,5 +219,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   const done = (await parts.dashboard(env, account, action, body)) as { error?: string };
   const own = action === "signins/revoke" && body.id === found.session.signIn;
   if ((action === "sessions/revoke" || action === "account/delete" || own) && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
-  return done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
+  const answer = done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
+  if (action === "account/delete" && !done?.error) answer.headers.append("set-cookie", clearCookie(DEVICE_COOKIE));
+  return answer;
 }

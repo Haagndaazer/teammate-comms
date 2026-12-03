@@ -90,6 +90,14 @@ export async function userEmail(user: string, apiKey: string, fetcher: Fetcher =
   }
 }
 
+// Removes the person's record at the sign-in provider, with their email address and every grant. true when it is gone.
+export async function deleteUser(user: string, apiKey: string, fetcher: Fetcher = (url, init) => fetch(url, init)): Promise<boolean> {
+  if (!apiKey || !USER_ID.test(user)) return false;
+  const response = await ask(`${USERS}/${user}`, "DELETE", apiKey, fetcher);
+  await response?.body?.cancel().catch(() => undefined);
+  return response !== null && (response.ok || response.status === 404);
+}
+
 // Ends an app's grant for this person at the sign-in provider, so it cannot fetch new tokens. true when it is gone.
 export async function revokeApp(user: string, client: string, apiKey: string, fetcher: Fetcher = (url, init) => fetch(url, init)): Promise<boolean> {
   if (!apiKey || !USER_ID.test(user) || !client || client.length > 200 || /^\.+$/.test(client)) return false;

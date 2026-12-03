@@ -274,3 +274,54 @@ All passed, one call at a time, each step once.
 - The Codex link ticket staying in context: dropped, since the ticket only allows listening for wakes on that one session.
 - Group `#burn-room` deleted. The project `burn-proj` is still there; only the owner can delete it, on the dashboard.
 - Live on staging 0.21.1: an agent's `projects set` moved `burn-proj` and the reply named both locations and said to tell the user. Three messages sent seconds apart by the hosted agent produced one wake and one `inbox` call returned all three. A first attempt gave two wakes because the listener that announced the first message had started before the fix and was still running the old code; a listener only picks up new plugin code when it next starts.
+
+## Towards production, 2026-12-03 (service 0.21.2)
+
+Colton's rulings: waking is never optional; Code Mode is tested thoroughly on staging before production leaves plain mode; the agent does the legal review; the branch is merged to `main` and work continues there.
+
+- Waking: the `LINK` on/off setting is removed from both stage files and from the stage reader. No stage can ship without waking.
+- `wp/managed-service` was fast-forwarded into `main`.
+
+### Code Mode test on staging 0.21.1
+
+Run from a Claude Code session with the `code` tool. Passed:
+
+- Every script function on its normal path: `roster`, `status`, `send` (to an agent, to a group, as a reply, to self), `thread`, `group` (create, list, members, history, mute, unmute), `react` and its removal, `delete_message`, `projects` (list), `email_addresses`.
+- Refusals arrive as thrown errors with the same words as the plain tools: unknown recipient, empty message, no target, wrong argument type, missing arguments, bad emoji, unknown message id, limit out of range, bad group action, unknown group.
+- Identity: `agent` and `key` passed inside a script are ignored and the message is sent as the caller. A wrong key, a missing key and another agent's name with the caller's key are each refused before the script runs.
+- Sandbox: `fetch` to an outside host and to the service itself, a WebSocket and a module import are all refused. No environment values are visible. Plain tools cannot be reached from a script.
+- Limits: the 51st call in one script throws and the first 50 are carried out. A result of 200,000 characters is cut to the reply limit. Console output on a failure is cut at 2,000 characters.
+- Failures: a runtime error reports its message, the calls made and the console output. A script that waits forever ends at 30 seconds with the calls made. A loop that never yields is ended by the platform with the calls made. A value that refers to itself and a BigInt are refused with a reason. A thrown string keeps its text.
+- Four calls started together finish in about 160 ms; a refused call beside a good one settles as rejected and fulfilled.
+
+Found, and fixed in 0.21.2:
+
+| Found | Fix |
+|---|---|
+| Calling a plain tool inside a script said only `Tool "inbox" not found` | The error says it is its own tool and to call it outside the script |
+| TypeScript syntax, or any script that does not parse, said "could not be run to the end. It may have run too long" | A script that does not parse is reported as not valid JavaScript, with the parser's message |
+| A call the script started but did not wait for was silently never carried out | The wrapper finishes every started call before the script returns |
+| An empty script returned `null` with no error | Refused: "code is empty" |
+| A BigInt result was described as "a value that refers to itself" | The message names both causes |
+
+Still to run after 0.21.2 is on staging: the four fixes above, live; the same battery from the hosted agent and from the Codex agent; the hourly script limit is covered by unit tests only.
+
+### Legal review of the privacy and terms pages
+
+Every factual claim on both pages was checked against the code. Not true as written, and what was done:
+
+| Claim | Fact | Done |
+|---|---|---|
+| Deleting the account erases everything | The WorkOS user record, the reserved username row and the browser's device cookie survived | Deletion now removes the WorkOS user and says so if that fails; the device cookie is cleared; the page names what outlasts deletion (username reserved a year, day-long counters) |
+| Only an identifier derived from the sign-in is stored | The WorkOS user id is stored as given, with a list of sign-ins holding a browser or app label and an approximate place | The page says so |
+| Read messages go after 7 days | True for direct messages; group posts stay 90 days; received email text follows the message rule, not 14 days | The page says so |
+| Email is deleted after 14 days | Only attachments and the sender-and-subject record | The page says so |
+| The download holds your data | It left out reactions, sign-ins, wake addresses and waiting approvals | Added to the download; the page lists what it holds and leaves out |
+| Sign out everywhere | Ends dashboard sessions only | The page says "sign out of the dashboard everywhere" and names removing a browser or app as the separate step |
+| Not mentioned | Cookies, third-party senders' addresses, wake addresses and keys, other companies and countries, security, rights, age | Added |
+
+Also changed in code: sign-in records unused for 90 days, and removed ones after 400 days, are deleted by the daily sweep (before, only when a new sign-in arrived, and removed ones never); a released username is deleted once its year is up.
+
+The terms gained: who may use it, your content, the software licence, suspension with notice, a fuller no-warranty section, a limit of liability, responsibility for misuse, an abuse contact and a closing-down notice period.
+
+Open, for Colton: who is named as the operator; where mail to `privacy@` and `abuse@teammatecomms.app` is delivered (today mail to those addresses reaches nobody, and `abuse@` is already named in every wake request); the governing law; the minimum age (the pages say 18).

@@ -258,6 +258,48 @@ describe("emails sent to the person", () => {
     expect(await queued(account)).toEqual([]);
   });
 
+  it("removes the sign-in record at the provider when an account is deleted, and says so when it could not", async () => {
+    const account = fresh();
+    await wired(account);
+    const asked: string[] = [];
+    let ok = true;
+    await runInDurableObject(account, async (instance) => {
+      (instance as unknown as Account).fetcher = async (url, init) => {
+        asked.push(`${init?.method ?? "GET"} ${url.slice(url.indexOf("/users/"))}`);
+        return init?.method === "DELETE" && !ok ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ email: "me@example.com" }));
+      };
+    });
+    await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" });
+    expect(await dash(account, "account/delete", { confirm: "DELETE" })).toEqual({ deleted: true });
+    expect(asked).toContain("DELETE /users/user_01ABC");
+    ok = false;
+    await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" });
+    const kept = await dash(account, "account/delete", { confirm: "DELETE" });
+    expect(kept.deleted).toBe(true);
+    expect(String(kept.sign_in_kept)).toContain("could not be removed");
+  });
+
+  it("exports sign-ins without their ids, and forgets old sign-in records on the daily sweep", async () => {
+    const account = fresh();
+    const clock = { now: 1_000_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async () => {
+      store.seeSignIn(A, { kind: "dashboard", subject: "user_01ABC", label: "Chrome on Windows", place: "Calgary, AB, CA" });
+      store.seeSignIn(B, { kind: "app", subject: "user_01ABC", client: "client_1" });
+      store.revokeSignIn(B, "dead", () => "i");
+      const out = store.exportAll() as unknown as { sign_ins: Record<string, unknown>[] };
+      expect(out.sign_ins).toHaveLength(2);
+      expect(out.sign_ins[0]).toMatchObject({ kind: "dashboard", label: "Chrome on Windows", place: "Calgary, AB, CA" });
+      expect(JSON.stringify(out.sign_ins)).not.toContain(A);
+      clock.now += LIMITS.signInKeepMs + 1;
+      store.sweep();
+      expect(store.signIns().map((s) => s.id)).toEqual([B]);
+      clock.now += LIMITS.revokedSignInKeepMs;
+      store.sweep();
+      expect(store.signIns()).toEqual([]);
+    });
+  });
+
   it("checks for a release on the daily sweep", async () => {
     const account = fresh();
     await account.register({ name: "ada" });

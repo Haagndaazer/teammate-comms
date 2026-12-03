@@ -447,6 +447,7 @@ export function codeDescription(defs: ToolDef[], parts: Pick<CodeParts, "types">
 // What the code tool does with one script: checks the caller, runs it, and reports what was called if it failed.
 export function codeHandler(inside: ToolDef[], parts: CodeParts) {
   return async ({ agent, key, code }: { agent: string; key?: string; code: string }): Promise<ToolReply> => {
+    if (!code.trim()) return reply({ error: "code is empty. Pass one JavaScript async arrow function" });
     if (code.length > CODE.maxChars) return reply({ error: `the script is too long: at most ${CODE.maxChars} characters` });
     const stopped = await parts.allow({ agent, key });
     if (stopped) return reply(stopped);
@@ -480,11 +481,22 @@ export function codeHandler(inside: ToolDef[], parts: CodeParts) {
       made[at] = `${def.name}: done`;
       return value;
     }]));
+    for (const name of PLAIN_TOOLS) {
+      fns[name] = async () => {
+        throw new Error(`${name} is its own tool, not a script function. Call it as a tool, outside the script`);
+      };
+    }
     let done: { result: unknown; error?: string; logs?: string[] };
     try {
       done = await parts.execute(code, fns);
-    } catch {
-      done = { result: undefined, error: "the script could not be run to the end. It may have run too long or returned something that cannot be sent back" };
+    } catch (e) {
+      const parse = made.length === 0 && e instanceof Error && /SyntaxError/.test(`${e.name} ${e.message}`);
+      done = {
+        result: undefined,
+        error: parse
+          ? `the script is not valid JavaScript: ${(e as Error).message.split("\n")[0]!.replace(/\s+at .*$/, "").slice(0, 120)}. Write plain JavaScript with no TypeScript syntax`
+          : "the script could not be run to the end. It ran too long, used too much processing time, or is not valid JavaScript",
+      };
     }
     if (done.error !== undefined) {
       const logs = (done.logs ?? []).join("\n").slice(0, CODE.logChars);
