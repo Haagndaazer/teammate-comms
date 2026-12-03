@@ -253,3 +253,16 @@ Colton ruled on the open list. Built and on staging unless marked otherwise.
 ### Wake for mail already read: the cause
 
 Two messages a few seconds apart each produce a wake. The first listener announces the first message and exits; the next hook starts a new listener, which sees the second message as newer and announces it too. Claude Code delivers the two wakes one after the other. The agent reads the inbox on the first wake and gets both messages, and the second wake, already handed over, cannot be recalled. Proposed, not built: the service adds to each state frame how far the agent has read, and the plugin does not announce new mail while an earlier wake is still unanswered (its message not yet read). The existing reminder after two minutes stays as the backstop.
+
+### Live check of 0.21.0 by the hosted agent
+
+All passed, one call at a time, each step once.
+
+- Tool search for "Teammate Comms inbox" now returns `inbox` first, then `code`, `email_addresses` and one unrelated tool.
+- `inbox` with `reread: true` and limit 3 returned the three most recently read items, newest first. Limit 11 was refused with the 1 to 10 range.
+- `send` replied `{ok, id}`, and the message arrived under that id.
+- A reaction added and then removed before the author read it left no notice in the author's inbox.
+- `changelog` listed 0.21.0 first, five releases, with `next`.
+- The `register` description says to always pass `location`.
+- The new wake line arrived in Claude Code as "New message, check comms inbox. A Teammate Comms notice, not an error."
+- Observed on Rakazo this run: the comms tools were not preloaded and had to be found by search, one search per tool. Whether that is a platform change or a one-off is not known.
