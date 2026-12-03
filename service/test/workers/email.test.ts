@@ -300,18 +300,36 @@ describe("sending", () => {
     expect(await account.emailAttach(keys.ada!, { from: addresses.ada, name: "notes.txt", size: SEND.fileBytes + 1, sha256: digest })).toHaveProperty("error");
     expect(await account.emailAttach(keys.bob!, { from: addresses.ada, name: "notes.txt", size: 3_000, sha256: digest })).toHaveProperty("error");
     const first = (await account.emailAttach(keys.ada!, { from: addresses.ada, name: "notes.txt", size: 3_000, sha256: digest })) as { attachment: string; ticket: string };
-    expect(await account.emailUpload(first.ticket, bytes(3_000, 1))).toBe(false);
-    expect(await account.emailUpload(first.ticket, data)).toBe(false);
+    expect(await account.emailUpload(first.ticket, bytes(3_000, 1))).toBe("digest");
+    expect(await account.emailUpload(first.ticket, data)).toBe("gone");
     const second = (await account.emailAttach(keys.ada!, { from: addresses.ada, name: "notes.txt", size: 3_000, sha256: digest })) as { attachment: string; ticket: string };
     expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Files", body: "see attached", attachments: [second.attachment] })).toMatchObject({ error: expect.stringContaining("not an uploaded attachment") });
-    expect(await account.emailUpload(second.ticket, data)).toBe(true);
-    expect(await account.emailUpload(second.ticket, data)).toBe(false);
+    expect(await account.emailUpload(second.ticket, data)).toBe("stored");
+    expect(await account.emailUpload(second.ticket, data)).toBe("gone");
     expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Files", body: "see attached", attachments: [second.attachment] }))
       .toMatchObject({ sent: true, attachments_kept: 1, attachments_dropped: 0 });
     expect(await account.emailSend(keys.ada!, { from: addresses.ada, to: addresses.bob, subject: "Files", body: "again", attachments: [second.attachment] })).toHaveProperty("error");
     const id = /id ([0-9a-f]{32})/.exec((await inbox(account, keys.bob!))[0]!.message)![1]!;
     const ready = (await account.emailAttachments(keys.bob!, { action: "fetch", id })) as { approved_by: string; files: { name: string; sha256: string; ticket: string }[] };
     expect(ready).toMatchObject({ approved_by: "trusted sender", files: [{ name: "notes.txt", sha256: digest }] });
+  });
+
+  it("says why an attachment was dropped when the recipient is a hosted agent", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    await join(account, "canary", { kind: "cloud" });
+    await dash(account, "email/username", { username: "colton" });
+    const from = String((await dash(account, "email/address-create", { agent: "ada" })).address);
+    const to = String((await dash(account, "email/address-create", { agent: "canary" })).address);
+    await dash(account, "email/settings", { address: from, settings: { send_to: [to] } });
+    await dash(account, "email/settings", { address: to, settings: { agents_from: [from] } });
+    const data = bytes(500, 3);
+    const made = (await account.emailAttach(ada, { from, name: "a.txt", size: 500, sha256: await sha(data) })) as { attachment: string; ticket: string };
+    expect(await account.emailUpload(made.ticket, data)).toBe("stored");
+    const sent = await account.emailSend(ada, { from, to, subject: "Files", body: "see attached", attachments: [made.attachment] });
+    expect(sent).toMatchObject({ sent: true, attachments_kept: 0, attachments_dropped: 1, dropped_why: expect.stringContaining("hosted agent") });
+    const clean = await account.emailSend(ada, { from, to, subject: "None", body: "no files" });
+    expect(clean).not.toHaveProperty("dropped_why");
   });
 
   it("refuses outside recipients until the stage can send, then sends, and gives everything back on failure", async () => {
@@ -407,7 +425,7 @@ describe("fixes from the code review of email", () => {
     expect(await account.emailUploadSize(made.ticket)).toBe(1_234);
     expect(await account.emailUploadSize(made.ticket)).toBe(1_234);
     expect(await account.emailUploadSize("not-a-ticket")).toBeNull();
-    expect(await account.emailUpload(made.ticket, data)).toBe(true);
+    expect(await account.emailUpload(made.ticket, data)).toBe("stored");
     expect(await account.emailUploadSize(made.ticket)).toBeNull();
   });
 
@@ -485,7 +503,7 @@ describe("send retries", () => {
     const digest = await sha(data);
     const upload = async () => {
       const made = (await account.emailAttach(keys.ada!, { from: addresses.ada, name: "n.txt", size: 1_000, sha256: digest })) as { attachment: string; ticket: string };
-      expect(await account.emailUpload(made.ticket, data)).toBe(true);
+      expect(await account.emailUpload(made.ticket, data)).toBe("stored");
       return made.attachment;
     };
     const one = await upload();

@@ -87,17 +87,18 @@ describe("one-time file addresses", () => {
   const ORIGIN = "https://staging.teammatecomms.app";
   const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", LINK: "off" };
   const calls: { kind: string; account: string; ticket: string; size?: number }[] = [];
+  const USED = "u".repeat(43);
   const app = createApp({
     keysFor: () => { throw new Error("not used"); },
     serveMcp: async () => new Response("mcp"),
     serveLink: async () => new Response("link"),
     files: {
       async uploadSize(_env, _account, ticket) {
-        return ticket === TICKET ? 4 : null;
+        return ticket === TICKET || ticket === USED ? 4 : null;
       },
       async upload(_env, account, ticket, bytes) {
         calls.push({ kind: "up", account, ticket, size: bytes.byteLength });
-        return bytes.byteLength === 4;
+        return bytes.byteLength !== 4 ? "size" : new Uint8Array(bytes)[0] === 9 ? "digest" : ticket === USED ? "gone" : "stored";
       },
       async download(_env, account, ticket) {
         calls.push({ kind: "dl", account, ticket });
@@ -113,17 +114,46 @@ describe("one-time file addresses", () => {
 
   it("accepts an upload once the bytes arrive, and refuses a wrong file", async () => {
     const good = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]), headers: { "content-length": "4" } });
-    expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]) })).status).toBe(404);
     expect(good.status).toBe(200);
     expect(await good.json()).toEqual({ uploaded: true });
-    const bad = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "POST", body: new Uint8Array([1]), headers: { "content-length": "1" } });
-    expect(bad.status).toBe(404);
-    expect((await call(`/up/${ACCOUNT}.${"u".repeat(43)}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]) })).status).toBe(404);
     expect(calls.filter((c) => c.kind === "up")).toHaveLength(1);
     expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "GET" })).status).toBe(404);
     expect((await call(`/up/not-an-account.${TICKET}`, { method: "PUT", body: "x" })).status).toBe(404);
     expect((await call(`/up/${ACCOUNT}.short`, { method: "PUT", body: "x" })).status).toBe(404);
-    expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: "x", headers: { "content-length": String(30 * 1024 * 1024) } })).status).toBe(404);
+  });
+
+  it("says in plain words why an upload was refused", async () => {
+    const put = (ticket: string, bytes: number[], headers: Record<string, string> = { "content-length": String(bytes.length) }) =>
+      call(`/up/${ACCOUNT}.${ticket}`, { method: "PUT", body: new Uint8Array(bytes), headers });
+    const said = async (response: Response) => ((await response.json()) as { error: string }).error;
+
+    const unknown = await put("x".repeat(43), [1, 2, 3, 4]);
+    expect(unknown.status).toBe(410);
+    expect(unknown.headers.get("content-type")).toContain("application/json");
+    const unknownSaid = await said(unknown);
+    expect(unknownSaid).toContain("expired or was already used");
+    expect(unknownSaid).toContain("email_attach");
+    const used = await put(USED, [1, 2, 3, 4]);
+    expect(used.status).toBe(410);
+    expect(await said(used)).toBe(unknownSaid);
+
+    const short = await put(TICKET, [1]);
+    expect(short.status).toBe(400);
+    expect(await said(short)).toContain("the file is 1 bytes but email_attach was told 4");
+    const long = await put(TICKET, [1, 2, 3, 4, 5, 6]);
+    expect(long.status).toBe(413);
+    expect(await said(long)).toContain("the file is 6 bytes but email_attach was told 4");
+    const huge = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: "x", headers: { "content-length": String(30 * 1024 * 1024) } });
+    expect(huge.status).toBe(413);
+    expect(await said(huge)).toContain("email_attach");
+    const unsized = await put(TICKET, [1, 2, 3, 4], {});
+    expect(unsized.status).toBe(411);
+    expect(await said(unsized)).toContain("curl --upload-file");
+
+    const wrong = await put(TICKET, [9, 2, 3, 4]);
+    expect(wrong.status).toBe(422);
+    expect(await said(wrong)).toContain("SHA-256 does not match");
+    expect((await put(TICKET, [9, 2, 3, 4])).status).toBe(422);
   });
 
   it("serves a download as an attachment that a browser will not open, and nothing for a bad ticket", async () => {

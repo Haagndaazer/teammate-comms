@@ -4,6 +4,7 @@ export const MAIL_KINDS = ["welcome", "release", "signin", "sender", "limit", "f
 export type MailKind = (typeof MAIL_KINDS)[number];
 
 export const MAIL_PREFS = ["releases", "senders", "trouble"] as const;
+export const UNSUBSCRIBE_SECONDS = 365 * 86_400;
 export type MailPref = (typeof MAIL_PREFS)[number];
 
 // The switch that turns a kind off. A kind that is not here is always sent.

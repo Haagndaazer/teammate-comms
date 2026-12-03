@@ -30,7 +30,7 @@ export const LIMITS = {
   groupPostsPerMinute: 10,
   reactionsPerMinute: 20,
   reactionNoticesUnread: 20,
-  inboxPage: 50,
+  inboxPage: 10,
   historyPage: 50,
   fieldChars: 200,
   topicChars: 200,
@@ -975,13 +975,24 @@ export class AccountStore {
     });
   }
 
-  inbox(agent: string, limit: unknown): { messages: Item[]; more: boolean; unread: number; quiet_unread: number } | Refusal {
+  inbox(agent: string, limit: unknown, reread: unknown = false): { messages: Item[]; more: boolean; unread: number; quiet_unread: number } | Refusal {
     const size = limit === undefined || limit === null ? LIMITS.inboxPage : limit;
     if (!Number.isInteger(size) || (size as number) < 1 || (size as number) > LIMITS.inboxPage) {
       return { error: `limit must be a whole number from 1 to ${LIMITS.inboxPage}` };
     }
+    if (reread !== undefined && reread !== null && typeof reread !== "boolean") return { error: "reread must be true or false" };
     const now = this.now();
     return this.transaction(() => {
+      if (reread === true) {
+        const rows = this.rows(
+          `SELECT d.seq, p.* FROM deliveries d JOIN posts p ON p.n = d.post
+            WHERE d.recipient = ? AND d.read_at IS NOT NULL ORDER BY d.read_at DESC, d.seq DESC LIMIT ?`,
+          agent, size as number,
+        );
+        const loud = this.unread(agent).unread;
+        const all = this.unreadAll(agent);
+        return { messages: this.items(rows), more: false, unread: loud, quiet_unread: all - loud };
+      }
       const rows = this.rows(
         `SELECT d.seq, p.* FROM deliveries d JOIN posts p ON p.n = d.post
           WHERE d.recipient = ? AND d.read_at IS NULL ORDER BY d.quiet, d.seq LIMIT ?`,
@@ -1164,7 +1175,18 @@ export class AccountStore {
       const message = String(post.id);
       const existing = this.rows("SELECT active FROM reactions WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji)[0];
       if (input.remove === true) {
-        if (existing) this.sql.exec("UPDATE reactions SET active = 0 WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji);
+        if (!existing) return { message, emoji, reacted: false };
+        const unseen = this.rows(
+          `SELECT p.n FROM posts p JOIN deliveries d ON d.post = p.n
+            WHERE p.kind = 'reaction' AND p.sender = ? AND p.born = ? AND p.ref = ? AND p.emoji = ? AND d.read_at IS NULL LIMIT 50`,
+          who.name, who.born, message, emoji,
+        ).map((r) => Number(r.n));
+        if (unseen.length) {
+          this.dropPosts(unseen);
+          this.sql.exec("DELETE FROM reactions WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji);
+        } else {
+          this.sql.exec("UPDATE reactions SET active = 0 WHERE post = ? AND agent = ? AND emoji = ?", n, who.name, emoji);
+        }
         return { message, emoji, reacted: false };
       }
       if (existing) {
@@ -1525,6 +1547,8 @@ export class AccountStore {
         return { error: `there is already a project named ${rename}` };
       }
       let location: string | null | undefined;
+      const asked = !owner && existing && existing.location !== null && typeof input.location === "string" ? normalLocation(clean(input.location)) : null;
+      const kept = asked !== null && asked.toLowerCase() !== String(existing!.location).toLowerCase();
       if (input.location !== undefined && (owner || !existing || existing.location === null)) {
         if (input.location !== null && typeof input.location !== "string") return { error: "location must be text" };
         location = input.location ? normalLocation(clean(input.location)) : null;
@@ -1555,7 +1579,10 @@ export class AccountStore {
         this.sql.exec("UPDATE projects SET auto = 0 WHERE name = ? AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.project = projects.name COLLATE NOCASE)", called);
         this.pruneProjects();
       }
-      return { project: called, projects: list() };
+      return {
+        project: called, projects: list(),
+        ...(kept ? { next: `The location of ${called} was not changed: only your user moves a project, on the dashboard. If it has really moved, confirm with your user.` } : {}),
+      };
     }
     return { error: "action must be one of list, set, delete" };
   }
@@ -1589,8 +1616,16 @@ export class AccountStore {
     return told;
   }
 
-  sessionsValidAfter(): number {
-    return this.meta("sessions_valid_after");
+  sessionsValidAfter(signIn: string | null = null): number {
+    const own = signIn && SIGNIN_ID.test(signIn) ? this.meta(`signed_out:${signIn}`) : 0;
+    return Math.max(this.meta("sessions_valid_after"), own);
+  }
+
+  endSession(signIn: string | null): number {
+    if (!signIn || !SIGNIN_ID.test(signIn)) return this.revokeSessions();
+    const at = Math.floor(this.now() / 1000) + 1;
+    this.setMeta(`signed_out:${signIn}`, at);
+    return at;
   }
 
   revokeSessions(): number {

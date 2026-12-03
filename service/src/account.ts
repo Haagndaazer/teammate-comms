@@ -4,7 +4,7 @@ import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
 import { senderIdentity } from "./email-rules.js";
 import { EmailStore, type Outcome, type RawSettings } from "./email-store";
 import type { SendCap } from "./directory";
-import { compose, MAIL_PREFS, PREF_OF, type MailKind } from "./mails";
+import { compose, MAIL_PREFS, PREF_OF, UNSUBSCRIBE_SECONDS, type MailKind } from "./mails";
 import { newsSince } from "./news";
 import { randomToken, sign } from "./signed";
 import { challenge, checkAddress, checkKey, deliver } from "./webhook";
@@ -248,10 +248,10 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.mail.knows(to);
   }
 
-  // The body of PUT /up/<ticket>. true when the file was exactly what was declared.
-  async emailUpload(ticket: string, bytes: ArrayBuffer): Promise<boolean> {
+  // The body of PUT /up/<ticket>. "stored" when the file was exactly what was declared, else why it was refused.
+  async emailUpload(ticket: string, bytes: ArrayBuffer): Promise<"stored" | "gone" | "size" | "digest"> {
     const open = this.mail.openUpload(await sha256(ticket));
-    if (!open) return false;
+    if (!open) return "gone";
     return this.mail.closeUpload(open.id, bytes, await this.digest(bytes));
   }
 
@@ -324,7 +324,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
   }
 
   async sessionsValidAfter(signIn: string | null = null): Promise<number> {
-    return this.store.signInRevoked(signIn) ? Number.MAX_SAFE_INTEGER : this.store.sessionsValidAfter();
+    return this.store.signInRevoked(signIn) ? Number.MAX_SAFE_INTEGER : this.store.sessionsValidAfter(signIn);
+  }
+
+  async signOut(signIn: string | null): Promise<number> {
+    return this.store.endSession(signIn);
   }
 
   // Reached only from the Worker, for a verified token or a completed dashboard sign-in.
@@ -356,7 +360,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   // sent: delivered, or there was nothing to say. denied: the service may not send now. failed: the sending service refused it.
   private async sendMail(to: string, kind: MailKind, data: Record<string, unknown>, via: NonNullable<ReturnType<Account["mailer"]>>): Promise<"sent" | "denied" | "failed"> {
     const pref = PREF_OF[kind];
-    const token = pref ? await sign("unsub", this.env.SESSION_KEY, { d: this.ctx.id.toString(), k: pref, s: String(this.env.STAGE ?? "") }) : null;
+    const token = pref ? await sign("unsub", this.env.SESSION_KEY, { d: this.ctx.id.toString(), k: pref, s: String(this.env.STAGE ?? ""), e: Math.floor(Date.now() / 1000) + UNSUBSCRIBE_SECONDS }) : null;
     if (pref && !token) return "sent";
     const mail = compose(kind, data, { origin: via.origin, domain: via.domain, unsubscribe: token ? `${via.origin}/unsubscribe?t=${token}` : null });
     if (!mail) return "sent";
@@ -727,12 +731,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.store.projects(who.agent, input ?? {});
   }
 
-  async inbox(caller: Caller, input: { limit?: unknown }) {
+  async inbox(caller: Caller, input: { limit?: unknown; reread?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    const page = this.store.inbox(who.agent, input?.limit);
+    const page = this.store.inbox(who.agent, input?.limit, input?.reread);
     if (refused(page)) return page;
-    this.tell(who.agent);
+    if (input?.reread !== true) this.tell(who.agent);
     return { ...page, wake_linked: this.linked(who.agent), user: this.store.user().state };
   }
 

@@ -324,10 +324,10 @@ function projectPanel(p) {
   return el("div", { class: "panel stack" }, [
     el("div", { class: "fields" }, [
       el("label", { class: "field" }, [document.createTextNode("Name"), name]),
-      el("label", { class: "field wide" }, [document.createTextNode("Location"), location]),
+      el("label", { class: "field wide" }, [document.createTextNode("Repository"), location]),
       el("label", { class: "field wide" }, [document.createTextNode("Summary for your agents"), summary]),
     ]),
-    el("div", { class: "soft small", text: "An agent that registers from this location joins this project. The location is its repository address, or a folder path when the project is not under version control." }),
+    el("div", { class: "soft small", text: "An agent that registers from this repository joins this project. Enter its repository address, or a folder path when the project is not under version control." }),
     el("div", { class: "fields" }, [
       el("button", { type: "button", class: "primary", text: p ? "Save" : "Create project", on: { click: async () => {
         const wanted = name.value.trim();
@@ -368,7 +368,7 @@ function projectGroup(p, list, mails, froms) {
     el("div", { class: "group-head" }, [
       el("div", { class: "body" }, [
         el("div", { class: "title" }, [el("span", { text: p ? p.name : "No project" }), el("span", { class: "count", text: list.length === 1 ? "1 agent" : `${list.length} agents` })]),
-        p ? el("div", { class: "soft small", text: [p.location || "No location set", p.summary].filter(Boolean).join(" · ") }) : null,
+        p ? el("div", { class: "soft small", text: [p.location || "No repository set", p.summary].filter(Boolean).join(" · ") }) : null,
       ]),
       p ? el("button", { type: "button", text: open ? "Close" : "Edit", "aria-expanded": String(Boolean(open)), on: { click: () => {
         openProject = open ? null : p.name;

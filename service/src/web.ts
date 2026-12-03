@@ -27,6 +27,7 @@ const BODY_BYTES = 16_384;
 export interface WebParts {
   dashboard(env: StageEnv, accountId: string, action: string, input: Record<string, unknown>): Promise<unknown>;
   validAfter(env: StageEnv, accountId: string, signIn: string | null): Promise<number>;
+  signOut?(env: StageEnv, accountId: string, signIn: string | null): Promise<void>;
   // Notes a dashboard sign-in. revoked: the person removed this browser, so it must be noted afresh.
   signedIn?(env: StageEnv, accountId: string, about: Seen & { id: string; subject: string }): Promise<{ revoked: boolean }>;
   asset(env: StageEnv, request: Request, path: string): Promise<Response>;
@@ -124,6 +125,10 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   if (path === "/unsubscribe") {
     if (request.method !== "GET" && request.method !== "POST") return json({ error: "use GET or POST" }, 405);
     const claims = await verify("unsub", [env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], url.searchParams.get("t"));
+    const expires = typeof claims?.e === "number" && Number.isFinite(claims.e) ? claims.e : 0;
+    if (claims && expires <= now) {
+      return page(410, "This link has expired", "Unsubscribe links work for one year. You can change which emails you get in the notification settings on the dashboard.");
+    }
     const pref = MAIL_PREFS.find((p) => p === claims?.k);
     const id = typeof claims?.d === "string" && /^[0-9a-f]{64}$/.test(claims.d) ? claims.d : null;
     if (!pref || !id || claims?.s !== stage.name || !parts.unsubscribe) {
@@ -173,6 +178,8 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   if (path === "/auth/logout") {
     const refusal = refuseWrite(request, stage);
     if (refusal) return json({ error: refusal }, 403);
+    const held = await readSession([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, readCookie(request.headers.get("cookie"), SESSION_COOKIE), now);
+    if (held && parts.signOut) await parts.signOut(env, held.account, held.signIn).catch(() => undefined);
     return json({ ok: true }, 200, { "set-cookie": clearCookie(SESSION_COOKIE) });
   }
 

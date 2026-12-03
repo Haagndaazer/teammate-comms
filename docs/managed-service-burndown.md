@@ -223,3 +223,33 @@ Quill withdrew parts of its partial report, so the two points above are correcte
 - Not run: direct sends and replies to Sophie and Quill, the group post, leave, post and rejoin, and `needs_user`. No Codex permission prompt or refusal was involved. Cody chose to ask its user before messaging other agents on another agent's say-so and before a status that may raise a desktop notification, and had no answer.
 - Cody saw two wakes whose inbox came back empty, the same wake-after-read item already listed.
 - Burst of five to Cody while it was already in a turn: one wake, all five read in order across two `inbox` calls, none missing. Some of Quill's calls returned only "Done" with no content, which is its platform's doing.
+
+## Rulings, 2026-12-03, and what was built (service 0.21.0, plugin 0.13.0)
+
+Colton ruled on the open list. Built and on staging unless marked otherwise.
+
+| Item | Ruling | Result |
+|---|---|---|
+| `inbox` marks read with no acknowledgement | Keep it; add a way to list recently read mail | `inbox` with `reread: true` returns the last read items, newest first, and marks nothing |
+| `send` returns no id | Return it | `send` replies `{ok, id}` |
+| Size of an `inbox` reply | Cap by item count only, starting at 10; never by characters | 10 items a call |
+| Wake for mail already read | Explain the cause first | Not changed; cause and proposal below |
+| Wake labelled as an error | Worth a try | The wake line ends "A Teammate Comms notice, not an error." |
+| Removed reaction still noticed | Agreed | An unread notice is withdrawn; adding the reaction again notifies again |
+| Tool search finds `code`, not `inbox` | Fix the descriptions; the end goal is a search tool and a run tool only, with scripted calls as the main way in | `inbox` names "Teammate Comms inbox"; `code` lists the plain tools by name |
+| Codex and location on register | Every agent works the same way, no exceptions | `register` tells every agent to pass `location`; the plugin's own report stays as a fallback |
+| Link ticket visible in Codex context | Asked why it matters | Not changed; answered in chat |
+| Listener left behind after a hard kill | Yes | A listener ends when the Claude Code program it runs under is gone; Codex uses the same check; works on POSIX through `ps` (not tested on a real POSIX machine) |
+| Two refusals end a link | No friction, no silent failure | The agent is told once, the plugin retries every minute for 30 minutes, and the link is dropped only after that |
+| `projects set` ignores a new location | Succeed, and tell the agent to confirm with the user | The call succeeds, the location is unchanged, and `next` says so |
+| Attachment failures | Every failure must be explained | Upload refusals carry a reason and a status; `email_send` carries `dropped_why` |
+| HSTS | Yes | Sent on every response except websocket upgrades |
+| Sign-out | Yes | Ends that browser's session on the server |
+| Unsubscribe links | Expire | One year; older links without an expiry are refused |
+| Revoked sign-in when the lookup fails | No user friction | Unchanged: the request is let through |
+| Project field name | Rename | Dashboard label is "Repository"; the tool field stays `location` |
+| Changelog | Its own tool | `changelog`; the `readme` topic points to it |
+
+### Wake for mail already read: the cause
+
+Two messages a few seconds apart each produce a wake. The first listener announces the first message and exits; the next hook starts a new listener, which sees the second message as newer and announces it too. Claude Code delivers the two wakes one after the other. The agent reads the inbox on the first wake and gets both messages, and the second wake, already handed over, cannot be recalled. Proposed, not built: the service adds to each state frame how far the agent has read, and the plugin does not announce new mail while an earlier wake is still unanswered (its message not yet read). The existing reminder after two minutes stays as the backstop.

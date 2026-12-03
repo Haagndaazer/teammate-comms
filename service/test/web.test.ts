@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createApp } from "../src/app";
+import { createApp, withHsts } from "../src/app";
 import { uuidv5 } from "../src/auth";
 import { DEVICE_COOKIE, mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
 import { sign } from "../src/signed";
@@ -19,6 +21,7 @@ const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("="
 function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: string[] } = {}) {
   const seen: Record<string, unknown>[] = [];
   const off: { id: string; pref: string }[] = [];
+  const out: { account: string; signIn: string | null }[] = [];
   const calls: { account: string; action: string; input: Record<string, unknown> }[] = [];
   const app = createApp({
     keysFor: () => { throw new Error("not used"); },
@@ -31,6 +34,9 @@ function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: st
         if (action === "approval") return input.id === "a".repeat(32) ? { sentence: "s" } : { error: "nothing to approve" };
         if (action === "projects/set" && !input.name) return { error: "a project name is needed" };
         return { ok: true };
+      },
+      signOut: async (_env, account, signIn) => {
+        out.push({ account, signIn });
       },
       validAfter: async (_env, _account, signIn) => (signIn && overrides.revoked?.includes(signIn) ? Number.MAX_SAFE_INTEGER : overrides.validAfter ?? 0),
       signedIn: async (_env, account, about) => {
@@ -46,7 +52,7 @@ function build(overrides: { validAfter?: number; fetcher?: Fetcher; revoked?: st
     },
   });
   const call = (path: string, init: RequestInit = {}, with_: StageEnv = env) => app(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }), with_, ctx);
-  return { call, calls, seen, off };
+  return { call, calls, seen, off, out };
 }
 
 const cookies = (response: Response) => response.headers.getSetCookie();
@@ -117,7 +123,7 @@ describe("signing in to the dashboard", () => {
     const same = build();
     expect(valueOf(await again(same, id), DEVICE_COOKIE)).toBe(id);
     expect(same.seen.map((s) => s.id)).toEqual([id]);
-    const removed = { call: later, calls: [], seen: after, off: [] };
+    const removed = { call: later, calls: [], seen: after, off: [], out: [] };
     const fresh = valueOf(await again(removed, id), DEVICE_COOKIE);
     expect(fresh).toMatch(/^[0-9a-f]{32}$/);
     expect(fresh).not.toBe(id);
@@ -237,10 +243,55 @@ describe("dashboard requests", () => {
     expect(calls.at(-1)).toMatchObject({ action: "sessions/revoke" });
   });
 
+  it("signing out ends that session on the server, not only in the browser", async () => {
+    const { call, out } = build();
+    const at = now();
+    const signIn = "e".repeat(32);
+    const cookie = `${SESSION_COOKIE}=${await mintSession(KEY, "staging", "acct-1", at, at, signIn)}`;
+    const done = await call("/auth/logout", write(cookie));
+    expect(done.status).toBe(200);
+    expect(out).toEqual([{ account: "acct-1", signIn }]);
+    await call("/auth/logout", write("", {}));
+    await call("/auth/logout", write(`${SESSION_COOKIE}=garbage`));
+    expect(out).toHaveLength(1);
+  });
+
+  it("sends Strict-Transport-Security on every response, including refusals", async () => {
+    const { call } = build();
+    const wanted = "max-age=31536000; includeSubDomains";
+    for (const path of ["/health", "/mcp", "/nowhere", "/auth/login", "/app", "/unsubscribe"]) {
+      expect((await call(path)).headers.get("strict-transport-security"), path).toBe(wanted);
+    }
+    expect(wanted).not.toContain("preload");
+  });
+
+  it("keeps the header when the response headers cannot be changed, and leaves a socket upgrade alone", () => {
+    const wanted = "max-age=31536000; includeSubDomains";
+    const frozen = new Response("body", { status: 404, statusText: "Not Found", headers: { "x-a": "1" } });
+    const locked = new Headers({ "x-a": "1" });
+    locked.set = () => { throw new TypeError("immutable"); };
+    Object.defineProperty(frozen, "headers", { value: locked });
+    const copied = withHsts(frozen);
+    expect(copied).not.toBe(frozen);
+    expect(copied.status).toBe(404);
+    expect(copied.headers.get("strict-transport-security")).toBe(wanted);
+    const upgraded = { status: 101, headers: new Headers(), webSocket: {} } as unknown as Response;
+    expect(withHsts(upgraded)).toBe(upgraded);
+    expect(upgraded.headers.has("strict-transport-security")).toBe(false);
+  });
+
+  it("says Repository, not Location, for a project's address on the dashboard", () => {
+    const script = readFileSync(resolve(__dirname, "../public/app.js"), "utf8");
+    expect(script).toContain('createTextNode("Repository")');
+    expect(script).not.toContain('createTextNode("Location")');
+    expect(script).toContain("or a folder path when the project is not under version control");
+  });
+
   it("turns one kind of email off from a signed link, only on a POST, with no sign-in", async () => {
     const { call, off } = build();
     const id = "d".repeat(64);
-    const good = await sign("unsub", KEY, { d: id, k: "releases", s: "staging" });
+    const e = now() + 86_400;
+    const good = await sign("unsub", KEY, { d: id, k: "releases", s: "staging", e });
     const shown = await call(`/unsubscribe?t=${good}`);
     expect(shown.status).toBe(200);
     expect(await shown.text()).toContain('<form method="post">');
@@ -251,17 +302,33 @@ describe("dashboard requests", () => {
     expect(await done.text()).toContain("no more release emails");
     expect(off).toEqual([{ id, pref: "releases" }]);
     for (const bad of [
-      await sign("unsub", KEY, { d: id, k: "security", s: "staging" }),
-      await sign("unsub", KEY, { d: id, k: "releases", s: "production" }),
-      await sign("unsub", KEY, { d: "not-an-id", k: "releases", s: "staging" }),
-      await sign("unsub", "x".repeat(48), { d: id, k: "releases", s: "staging" }),
-      await sign("session", KEY, { d: id, k: "releases", s: "staging" }),
+      await sign("unsub", KEY, { d: id, k: "security", s: "staging", e }),
+      await sign("unsub", KEY, { d: id, k: "releases", s: "production", e }),
+      await sign("unsub", KEY, { d: "not-an-id", k: "releases", s: "staging", e }),
+      await sign("unsub", "x".repeat(48), { d: id, k: "releases", s: "staging", e }),
+      await sign("session", KEY, { d: id, k: "releases", s: "staging", e }),
       "",
     ]) {
       expect((await call(`/unsubscribe?t=${bad}`, { method: "POST" })).status).toBe(400);
     }
     expect((await call(`/unsubscribe?t=${good}`, { method: "DELETE" })).status).toBe(405);
     expect(off).toHaveLength(1);
+  });
+
+  it("refuses an unsubscribe link that is a year old or has no expiry, and says so", async () => {
+    const { call, off } = build();
+    const id = "d".repeat(64);
+    for (const claims of [{ e: now() - 1 }, { e: now() }, {}, { e: "never" }]) {
+      const link = await sign("unsub", KEY, { d: id, k: "releases", s: "staging", ...claims });
+      for (const method of ["GET", "POST"]) {
+        const answered = await call(`/unsubscribe?t=${link}`, { method });
+        expect(answered.status).toBe(410);
+        const words = await answered.text();
+        expect(words).toContain("This link has expired");
+        expect(words).toContain("notification settings on the dashboard");
+      }
+    }
+    expect(off).toEqual([]);
   });
 
   it("leaves the MCP and health routes as they were", async () => {

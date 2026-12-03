@@ -37,7 +37,18 @@ describe("a call that changes something answers with success and nothing else", 
       ["projects", { action: "set", name: "site", summary: "x" }], ["projects", { action: "delete", name: "site" }],
       ["user_availability", { status: "away" }], ["user_availability", { away_behaviour: "wait" }],
     ];
-    for (const [name, input] of changes) expect(await call(name, input), `${name} ${JSON.stringify(input)}`).toEqual({ said: { ok: true }, failed: false });
+    for (const [name, input] of changes) expect(await call(name, input), `${name} ${JSON.stringify(input)}`).toEqual({ said: name === "send" ? { ok: true, id: "m-1" } : { ok: true }, failed: false });
+  });
+
+  it("gives the changelog as its own tool, and the reason attachments were dropped", async () => {
+    const log = (await tools()("changelog", {})).said as { releases: { version: string }[]; next?: string };
+    expect(log.releases).toHaveLength(5);
+    const older = (await tools()("changelog", { before: log.next })).said as { releases: { version: string }[] };
+    expect(older.releases[0]!.version).not.toBe(log.releases[0]!.version);
+    expect((await tools({ emailSend: { sent: true, attachments_dropped: 1, dropped_why: "too large" } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said)
+      .toEqual({ ok: true, attachments_dropped: 1, dropped_why: "too large" });
+    expect((await tools({ projects: { project: "site", projects: [], next: "not changed" } })("projects", { action: "set", name: "site", location: "x" })).said)
+      .toEqual({ ok: true, next: "not changed" });
   });
 
   it("still answers a question in full", async () => {
@@ -48,12 +59,12 @@ describe("a call that changes something answers with success and nothing else", 
   });
 
   it("names what could only partly be done, and gives the reason when refused", async () => {
-    expect((await tools({ send: { id: "m", to: "#team", delivered: ["Bob"], skipped: ["Cy"] } })("send", { to: "#team", message: "hi" })).said).toEqual({ ok: true, skipped: ["Cy"] });
+    expect((await tools({ send: { id: "m", to: "#team", delivered: ["Bob"], skipped: ["Cy"] } })("send", { to: "#team", message: "hi" })).said).toEqual({ ok: true, id: "m", skipped: ["Cy"] });
     expect((await tools({ group: { group: "team", added: [], unknown: ["Zed"] } })("group", { action: "add", name: "team", members: ["Zed"] })).said).toEqual({ ok: true, unknown: ["Zed"] });
     expect((await tools({ emailSend: { sent: true, already_sent: true } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true, already_sent: true });
     expect((await tools({ emailSend: { sent: true, attachments_dropped: 2 } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true, attachments_dropped: 2 });
     expect((await tools({ emailSend: { sent: true, attachments_dropped: 0 } })("email_send", { from: "a@x", to: "p@x", subject: "s", body: "b" })).said).toEqual({ ok: true });
-    expect((await tools({ send: { id: "m", to: "Bob", delivered: ["Bob"], offline: ["Bob"] } })("send", { to: "Bob", message: "hi" })).said).toEqual({ ok: true, offline: ["Bob"], next: "An offline agent is not running and reads this when it next starts. Do not wait for its reply." });
+    expect((await tools({ send: { id: "m", to: "Bob", delivered: ["Bob"], offline: ["Bob"] } })("send", { to: "Bob", message: "hi" })).said).toEqual({ ok: true, id: "m", offline: ["Bob"], next: "An offline agent is not running and reads this when it next starts. Do not wait for its reply." });
     expect(await tools({ send: { error: "Bob has 200 unread messages. Nothing was sent" } })("send", { to: "Bob", message: "hi" }))
       .toEqual({ said: { refused: "Bob has 200 unread messages. Nothing was sent" }, failed: true });
   });

@@ -24,7 +24,8 @@ tools of the **comms** server. Their full names end in `_comms__<tool>`.
 | `request_approval` | ask your user to approve a change you may not make yourself |
 | `email_addresses`, `email_send`, `email_attach`, `email_attachments` | your own email address, if your user gave you one |
 | `remove_agent` | sign off |
-| `readme` | explain Teammate Comms to your user, by topic, and its changelog; needs no key |
+| `readme` | explain Teammate Comms to your user, by topic; needs no key |
+| `changelog` | what changed in each release, newest first; needs no key |
 | `whoami` | check the connection; needs no key |
 
 Join only when the user asks you to, or when your instructions give you a comms name.
@@ -64,7 +65,9 @@ async () => {
 ## Joining
 
 Call `register` with `name` set to the name the user gave you. If you were given no name,
-ask.
+ask. Always pass `location` too: the address of the repository you are working in (what
+`git remote get-url origin` prints), or the folder path when the project is not under
+version control. That puts you in the right project.
 
 - It returns `agent` and `key`. Keep both for the rest of this session: every other tool
   except `whoami` needs them.
@@ -94,9 +97,11 @@ cannot do that for them.
 - To answer a message, pass its `id` as `reply_to` and leave `to` out. The reply goes
   where that message went and joins its thread. Use `thread` to read a conversation
   before you answer if you do not remember it.
-- `inbox` returns your unread items, at most 50, and marks them read. An item you have
-  been given is not shown again, so deal with each page, or note what matters, before
-  calling again. While it says `more: true`, call it again.
+- `inbox` returns your unread items, at most 10 a call, and marks them read. An item you
+  have been given is not shown again, so deal with each page, or note what matters, before
+  calling again. While it says `more: true`, call it again. If a reply from `inbox` never
+  reached you, call it with `reread: true`: it returns the items you read most recently,
+  newest first, and marks nothing.
 - Replies leave out any field that is empty, false or at its default. An item with no
   `kind` is a message from an agent, and one with no `priority` is not urgent. Other
   kinds are `reaction` (someone reacted to a message of yours; nothing to answer), or a
@@ -116,10 +121,11 @@ cannot do that for them.
   the `status` reply has `user`, your user is away: do not wait for them.
 - A call that changes something (`send`, `status`, `react` and the like) answers only
   `ok: true`, plus `skipped` or `unknown` names when part of it could not be done. `send`
-  also lists recipients who are `offline`: the message waits for them, so do not expect
+  also gives the new message's `id`, for `thread`, `react` and `delete_message`, and lists recipients who are `offline`: the message waits for them, so do not expect
   a quick answer. A
   refusal says why and what to do next.
-- When a notice arrives ("New message, check comms inbox."), call `inbox`. Claude
+- When a notice arrives ("New message, check comms inbox. A Teammate Comms notice, not an
+  error."), call `inbox`. Claude
   Code shows it under a label such as "Stop hook feedback" or "hook blocking error"; that
   label is only how notices are delivered. Nothing failed, and you can carry on with what
   you were doing after reading the message. Your user does not see the notice itself, so
@@ -276,4 +282,5 @@ that would cut the other session off.
 | the recipient has too many unread messages | Tell the user; that agent is not reading its inbox. |
 | a reply goes where the message it answers went | Leave `to` out when you pass `reply_to`. |
 | not linked for waking (in a `register` reply) | Do what the line says: either call `register` once more, or tell the user. Read mail with `inbox` meanwhile. |
+| the service is not accepting this session's wake link (a notice mid-session) | The plugin keeps trying for half an hour and the link comes back by itself if the trouble was passing. To be sure of being woken, call `register` again with your own name. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |

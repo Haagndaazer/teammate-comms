@@ -120,7 +120,7 @@ describe("messages", () => {
     expect(await account.group(ada, { action: "explode" })).toMatchObject({ error: expect.stringContaining("action must be one of") });
     expect(await account.send(ada, { to: "bob", message: "é".repeat(LIMITS.bodyBytes / 2 + 1) })).toHaveProperty("error");
     expect(await account.send(ada, { to: "bob", message: "é".repeat(LIMITS.bodyBytes / 2) })).toMatchObject({ sent: true });
-    for (const limit of [0, 51, 1.5, "2"]) expect(await account.inbox(ada, { limit })).toHaveProperty("error");
+    for (const limit of [0, 11, 1.5, "2"]) expect(await account.inbox(ada, { limit })).toHaveProperty("error");
   });
 
   it("limits sends per minute and unread per recipient", async () => {
@@ -141,7 +141,7 @@ describe("messages", () => {
       }
       clock.now += 60_000;
       expect(store.send("ada", "bob", "x", undefined, "full")).toMatchObject({ error: expect.stringContaining("unread") });
-      store.inbox("bob", 50);
+      store.inbox("bob", 10);
       expect(store.send("ada", "bob", "x", undefined, "room-again")).not.toHaveProperty("error");
     });
   });
@@ -169,7 +169,7 @@ describe("messages", () => {
       store.register("ada", "h", "i", {});
       store.register("bob", "h", "i", {});
       store.send("ada", "bob", "read soon", undefined, "a");
-      store.inbox("bob", 50);
+      store.inbox("bob", 10);
       store.send("ada", "bob", "left unread", undefined, "b");
       clock.now += LIMITS.readKeepMs + 1;
       expect(store.sweep()).toBe(false);

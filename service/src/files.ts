@@ -4,11 +4,19 @@ import type { StageEnv } from "./stage";
 const ACCOUNT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TICKET_RE = /^[A-Za-z0-9_-]{40,64}$/;
 
+export type UploadOutcome = "stored" | "gone" | "size" | "digest";
+
 export interface FileParts {
   uploadSize(env: StageEnv, account: string, ticket: string): Promise<number | null>;
-  upload(env: StageEnv, account: string, ticket: string, bytes: ArrayBuffer): Promise<boolean>;
+  upload(env: StageEnv, account: string, ticket: string, bytes: ArrayBuffer): Promise<UploadOutcome>;
   download(env: StageEnv, account: string, ticket: string): Promise<{ name: string; size: number; sha256: string; bytes: ArrayBuffer[] } | null>;
 }
+
+const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), {
+  status, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+});
+
+const EXPIRED = "this upload link has expired or was already used. Call email_attach again to get a new link, then upload the file to it";
 
 const gone = () => new Response("not found", { status: 404, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 
@@ -57,13 +65,29 @@ export async function serveFiles(request: Request, env: StageEnv, path: string, 
     if (!target || (request.method !== "PUT" && request.method !== "POST")) return gone();
     const expected = await parts.uploadSize(env, target.account, target.ticket);
     const declared = Number(request.headers.get("content-length") ?? "NaN");
-    if (expected === null || expected > SEND.fileBytes || declared !== expected) return gone();
+    if (expected === null) return refusal(410, EXPIRED);
+    if (expected > SEND.fileBytes) {
+      return refusal(413, `email_attach was told a size over the ${SEND.fileBytes} byte limit. Call email_attach again with the file's exact size, and keep the file under that limit`);
+    }
+    if (!Number.isFinite(declared)) {
+      return refusal(411, "the upload did not say how long it is. Upload with curl --upload-file as email_attach's upload_with shows, which sends the length. If that was how you uploaded, call email_attach again and retry");
+    }
+    if (declared !== expected) {
+      return refusal(declared > expected ? 413 : 400, `the file is ${declared} bytes but email_attach was told ${expected}. Call email_attach again with the exact size of the file, then upload to the new link`);
+    }
     const bytes = await readCapped(request, expected);
-    if (!bytes) return gone();
-    const ok = await parts.upload(env, target.account, target.ticket, bytes);
-    return new Response(JSON.stringify(ok ? { uploaded: true } : { error: "upload_refused" }), {
-      status: ok ? 200 : 400, headers: { "content-type": "application/json", "cache-control": "no-store" },
-    });
+    if (!bytes) {
+      return refusal(400, `the upload was empty or longer than the ${expected} bytes email_attach was told. Call email_attach again with the file's exact size, then upload to the new link`);
+    }
+    const outcome = await parts.upload(env, target.account, target.ticket, bytes);
+    if (outcome === "stored") {
+      return new Response(JSON.stringify({ uploaded: true }), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
+    if (outcome === "gone") return refusal(410, EXPIRED);
+    if (outcome === "size") {
+      return refusal(400, `the file's size does not match the size email_attach was told. Call email_attach again with the file's exact size, then upload to the new link`);
+    }
+    return refusal(422, "the file's SHA-256 does not match what email_attach was told. Work out the SHA-256 of the exact file you are uploading, call email_attach again with it, then upload to the new link");
   }
   if (path.startsWith("/dl/")) {
     const target = split(path, "dl");

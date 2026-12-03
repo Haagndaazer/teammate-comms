@@ -37,6 +37,10 @@ TAKEOVER_SECONDS = 10
 RENUDGE_SECONDS = 120
 HOLD_SECONDS = 3
 RENUDGES = 3
+REFUSED_RETRY_SECONDS = 60
+REFUSED_GIVE_UP_SECONDS = 1800
+HOST_WATCH_SECONDS = 15
+CLAUDE_HOSTS = ("claude.exe", "claude")
 STALE_SECONDS = 8 * 86400
 TICKET_MAX_CHARS = 1024
 REPLY_MAX_CHARS = 16384
@@ -73,7 +77,7 @@ def origin_for(ticket, env):
 
 
 def wake_text(urgent):
-    return f"{WAKE_MARK}{' Urgent.' if urgent else ''}"
+    return f"{WAKE_MARK}{' Urgent.' if urgent else ''} A Teammate Comms notice, not an error."
 
 
 class Store:
@@ -146,7 +150,7 @@ class Store:
 
     def seen(self, session):
         data = self._read(session, ".seen") or {}
-        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at")}
+        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at", "refused_at", "refused_for")}
 
     def save_seen(self, session, seen):
         return self._write(session, ".seen", seen)
@@ -678,7 +682,19 @@ def tell(text, out):
     sys.stderr.buffer.flush()
 
 
-def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify):
+REFUSED_NOTICE = (f"{NOTICE_MARK}, not an error: the service is not accepting this session's wake link, so you may not be woken for mail. "
+                  "The plugin keeps trying. To be sure of being woken, register again with your own name.")
+
+
+def host_gone(pid, names, table=None):
+    """True only when the process list could be read and that program is no longer running under that id."""
+    if not pid:
+        return False
+    rows = (table or process_table)()
+    return bool(rows) and rows.get(pid, (0, ""))[1] not in names
+
+
+def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify, find_host=None, table=None):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
     store = Store(env)
     session = event.get("session_id")
@@ -720,9 +736,19 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
 
         delay = 0.0
         refusals = 0
+        host = find_host() if find_host is not None else None
+        watched = time.monotonic()
+
+        def orphaned():
+            nonlocal watched
+            if not host or time.monotonic() - watched < HOST_WATCH_SECONDS:
+                return False
+            watched = time.monotonic()
+            return host_gone(host, CLAUDE_HOSTS, table)
+
         while True:
             data = current()
-            if data is None:
+            if data is None or orphaned():
                 return 0
             if ask_due(store, session, clock()):
                 tell(ASK, out)
@@ -748,7 +774,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                         text = None
                     now = time.monotonic()
                     data = current()
-                    if data is None:
+                    if data is None or orphaned():
                         return 0
                     if data["ticket"] != ticket:
                         held = None
@@ -778,6 +804,9 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                             alert(named or data.get("agent") or "An agent", now_needs, env)
                         seen = store.seen(session)
                         wake, changed = due(seen, state, clock())
+                        if seen.get("refused_at"):
+                            seen.update(refused_at=0, refused_for=0)
+                            changed = True
                         if changed:
                             store.save_seen(session, seen)
                         unread = state.get("unread") if isinstance(state.get("unread"), int) else 0
@@ -795,7 +824,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
             except ws.Refused as e:
                 if e.status in (401, 403):
                     refusals += 1
-                    ended = "ticket" if refusals >= 2 else "retry"
+                    ended = "turned away" if refusals >= 2 else "retry"
             except (ws.WsError, OSError):
                 pass
             finally:
@@ -812,6 +841,24 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                     return 0
                 if ended == "retry":
                     continue
+                if ended == "turned away":
+                    import zlib
+                    mark = zlib.crc32(ticket.encode())
+                    seen = store.seen(session)
+                    since = seen.get("refused_at", 0) if seen.get("refused_for") == mark else 0
+                    if not since:
+                        seen.update(refused_at=clock(), refused_for=mark)
+                        store.save_seen(session, seen)
+                        tell(REFUSED_NOTICE, out)
+                        return WAKE_EXIT
+                    if clock() - since < REFUSED_GIVE_UP_SECONDS:
+                        rested = 0
+                        while rested < REFUSED_RETRY_SECONDS and current() is not None and not orphaned():
+                            sleep(POLL_SECONDS)
+                            rested += POLL_SECONDS
+                        continue
+                    store.forget(session, ticket)
+                    return 0
                 if not store.forget(session, ticket):
                     continue
                 tell(f"{NOTICE_MARK}, not an error: no longer linked for waking because {ENDINGS[ended]}. "
@@ -839,10 +886,26 @@ def codex_env(env):
     return made
 
 
-def process_table():
-    """Windows only: process id -> (parent id, executable name in lower case)."""
-    if os.name != "nt":
+def posix_table(run=None):
+    import subprocess
+    try:
+        done = (run or subprocess.run)(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except Exception:
         return {}
+    if done.returncode != 0:
+        return {}
+    table = {}
+    for line in (done.stdout or "").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), os.path.basename(parts[2].strip()).lower())
+    return table
+
+
+def process_table():
+    """Process id -> (parent id, executable name in lower case). Empty when it cannot be read."""
+    if os.name != "nt":
+        return posix_table()
     import ctypes
     from ctypes import wintypes
 
@@ -872,15 +935,16 @@ def process_table():
     return table
 
 
-def host_pid(table=None, start=None):
-    """The process id of the Codex program this hook runs under, or None when it cannot be told."""
+def host_pid(table=None, start=None, names=None):
+    """The process id of the program this hook runs under (Codex unless names says otherwise), or None when it cannot be told."""
+    names = CODEX_HOSTS if names is None else names
     table = process_table() if table is None else table
     pid = os.getpid() if start is None else start
     for _ in range(24):
         row = table.get(pid)
         if row is None:
             return None
-        if row[1] in CODEX_HOSTS:
+        if row[1] in names:
             return pid
         pid = row[0]
     return None
@@ -987,7 +1051,7 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
 
     def guard():
         while not stop.wait(watch):
-            gone = bool(parent) and os.name == "nt" and table().get(parent, (0, ""))[1] not in CODEX_HOSTS
+            gone = host_gone(parent, CODEX_HOSTS, table)
             if gone or clock() - started > CODEX_LIFETIME_SECONDS:
                 store.pause(session, True)
                 stop.set()
@@ -1120,7 +1184,7 @@ def main(argv=None, env=None):
         return 0
     if mode == "listen":
         working(event, env)
-        return listen(event, env)
+        return listen(event, env, find_host=lambda: host_pid(names=CLAUDE_HOSTS))
     if mode == "listen-start":
         try:
             from . import attachments
@@ -1128,7 +1192,7 @@ def main(argv=None, env=None):
         except Exception:
             pass
         Store(env).save_idle(event.get("session_id"), None)
-        return listen(event, env, take_over=True)
+        return listen(event, env, take_over=True, find_host=lambda: host_pid(names=CLAUDE_HOSTS))
     return 0
 
 

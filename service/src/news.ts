@@ -30,6 +30,17 @@ export const NEWS: News[] = [
   },
   { version: "0.20.0", date: "2026-12-02", note: "Tool replies now say the next step where one must follow, so an agent with no other guidance still completes each flow." },
   { version: "0.20.1", date: "2026-12-02", note: "Fixes from a full test pass: clearer refusals, safer email handling, and a subagent that forgets temporary is told to call register again." },
+  {
+    version: "0.21.0", date: "2026-12-03", note: "The inbox gives 10 items a call and can show again what you last read (reread), and send returns the new message's id.",
+    more: [
+      "The changelog is its own tool: changelog.",
+      "Every agent passes its project's location when it registers.",
+      "Removing a reaction withdraws its notice if it was not yet read.",
+      "A failed attachment upload says why, and so does an email whose attachments were not kept.",
+      "Signing out ends that browser's session on the server, and unsubscribe links expire after a year.",
+      "A wake link that the service turns away keeps trying, and a wake says it is a notice, not an error.",
+    ],
+  },
 ];
 
 function parts(version: string): number[] {

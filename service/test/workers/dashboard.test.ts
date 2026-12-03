@@ -201,6 +201,23 @@ describe("dashboard state and actions", () => {
   });
 });
 
+describe("signing out one browser", () => {
+  it("cuts off that browser's sessions only, and signing out with no sign-in id ends every session", async () => {
+    const account = fresh();
+    const mine = "a".repeat(32);
+    const other = "b".repeat(32);
+    expect(await account.sessionsValidAfter(mine)).toBe(0);
+    const at = await account.signOut(mine);
+    expect(at).toBeGreaterThan(1_700_000_000);
+    expect(await account.sessionsValidAfter(mine)).toBe(at);
+    expect(await account.sessionsValidAfter(other)).toBe(0);
+    expect(await account.sessionsValidAfter()).toBe(0);
+    const everyone = await account.signOut(null);
+    expect(await account.sessionsValidAfter(other)).toBe(everyone);
+    expect(await account.sessionsValidAfter()).toBe(everyone);
+  });
+});
+
 describe("approval links", () => {
   it("an agent asks, the person approves once, exactly what was shown is applied, and the agent is told", async () => {
     const account = fresh();
@@ -385,7 +402,7 @@ describe("webhook wake for hosted agents", () => {
       expect(store.dashboard().agents[1]).toMatchObject({ wake: { off: true, fails: WEBHOOK.failuresToStop } });
       store.send("ada", "canary", "after off", undefined, "off-1");
       expect(store.planWake("canary")).toBe(false);
-      const note = store.inbox("ada", 50) as { messages: Item[] };
+      const note = store.inbox("ada", 10) as { messages: Item[] };
       expect(note.messages[0]).toMatchObject({ kind: "notice-wake", from: WAKE_SENDER });
       store.markWakeVerified("canary", ADDRESS, true);
       expect(store.planWake("canary")).toBe(true);
@@ -404,7 +421,7 @@ describe("webhook wake for hosted agents", () => {
       clock.now += 120_000;
       store.send("ada", "canary", "one", undefined, "m-1");
       expect(store.planWake("canary")).toBe(true);
-      store.inbox("canary", 50);
+      store.inbox("canary", 10);
       expect(store.dueWakes()).toEqual([]);
       expect(store.wakeDueAt()).toBe(0);
       store.remove("canary");

@@ -67,7 +67,7 @@ describe("storage version 3", () => {
       expect(store.unread("bob").latest).toBe(11);
       expect(store.total()).toBe(4);
       expect(store.posts()).toBe(4);
-      expect(store.inbox("bob", 50)).toMatchObject({ messages: [{ id: "old-2", message: "m2" }, { id: "old-3" }, { id: "new-1" }] });
+      expect(store.inbox("bob", 10)).toMatchObject({ messages: [{ id: "old-2", message: "m2" }, { id: "old-3" }, { id: "new-1" }] });
     });
     await expectExact(account);
   });
@@ -249,7 +249,10 @@ describe("reactions", () => {
     expect(await account.react(bob, { message: note.id, emoji: "fire" })).toEqual({ message: note.id, emoji: "fire", reacted: true });
     expect(await account.roster(ada)).toMatchObject({ unread: 0, quiet_unread: 1 });
     expect(await account.react(bob, { message: note.id, emoji: "fire", remove: true })).toMatchObject({ reacted: false });
+    expect(await account.roster(ada)).toMatchObject({ unread: 0, quiet_unread: 0 });
+    expect(await account.react(bob, { message: note.id, emoji: "fire", remove: true })).toMatchObject({ reacted: false });
     expect(await account.react(bob, { message: note.id, emoji: "fire" })).toMatchObject({ reacted: true });
+    expect(await account.roster(ada)).toMatchObject({ unread: 0, quiet_unread: 1 });
     expect(await account.react(bob, { message: note.id, emoji: "fire" })).toMatchObject({ reacted: true });
     expect(await account.react(ada, { message: note.id, emoji: "100" })).toMatchObject({ reacted: true });
     const mine = await inbox(account, ada);
@@ -258,7 +261,24 @@ describe("reactions", () => {
     const thread = (await account.thread(bob, { message: note.id })) as { messages: Item[] };
     expect(thread.messages[0]!.reactions).toEqual({ fire: ["bob"], "100": ["ada"] });
     expect(await account.send(ada, { reply_to: mine.messages[0]!.id, message: "replying to a reaction" })).toEqual({ error: NO_MESSAGE });
+    expect(await account.react(bob, { message: note.id, emoji: "fire", remove: true })).toMatchObject({ reacted: false });
+    expect(await account.react(bob, { message: note.id, emoji: "fire" })).toMatchObject({ reacted: true });
+    expect(await account.roster(ada)).toMatchObject({ quiet_unread: 0 });
     await expectExact(account);
+  });
+
+  it("gives back what was read most recently, and marks nothing", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    for (const text of ["one", "two", "three"]) await send(account, ada, { to: "bob", message: text });
+    expect((await inbox(account, bob)).messages.map((m) => m.message)).toEqual(["one", "two", "three"]);
+    await send(account, ada, { to: "bob", message: "four" });
+    const again = (await account.inbox(bob, { reread: true, limit: 2 })) as Page;
+    expect(again.messages.map((m) => m.message)).toEqual(["three", "two"]);
+    expect(again).toMatchObject({ more: false, unread: 1 });
+    expect(await account.inbox(bob, { reread: "yes" })).toHaveProperty("error");
+    expect((await inbox(account, bob)).messages.map((m) => m.message)).toEqual(["four"]);
   });
 
   it("limits how many reaction notices wait for one author", async () => {
@@ -355,11 +375,11 @@ describe("the person's availability", () => {
       expect(store.setUser("ada", { in_minutes: 30, reason: "dentist" })).toMatchObject({ state: "leaving", minutes_until: 30, reason: "dentist" });
       expect(store.userDueAt()).toBe(clock.now + 20 * 60_000);
       expect(store.userTick()).toEqual([]);
-      store.inbox("bob", 50);
+      store.inbox("bob", 10);
       clock.now += 20 * 60_000;
       expect(store.userTick()).toEqual(["ada", "bob"]);
       expect(store.userTick()).toEqual([]);
-      expect(store.inbox("bob", 50).valueOf()).toMatchObject({ messages: [{ kind: "notice" }] });
+      expect(store.inbox("bob", 10).valueOf()).toMatchObject({ messages: [{ kind: "notice" }] });
       expect(store.userDueAt()).toBe(clock.now + 10 * 60_000);
       clock.now += 11 * 60_000;
       expect(store.user()).toMatchObject({ state: "away", reason: "dentist" });
@@ -416,6 +436,9 @@ describe("projects", () => {
     expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service" })).toHaveProperty("error");
     expect(await account.projects(ada, { action: "set", name: "Vibe Memory", summary: "A memory service", location: "github.com/x/vibe-memory" })).toMatchObject({ project: "Vibe Memory" });
     expect(await account.projects(ada, { action: "set", name: "vibe memory", summary: "Updated" })).toMatchObject({ project: "Vibe Memory" });
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "github.com/x/moved" })).toMatchObject({ project: "Vibe Memory", next: expect.stringContaining("was not changed") });
+    expect(await account.projects(ada, { action: "set", name: "Vibe Memory", location: "https://github.com/x/vibe-memory.git" })).not.toHaveProperty("next");
+    expect(((await account.projects(ada, { action: "list" })) as unknown as { projects: { location: string }[] }).projects[0]!.location).toBe("github.com/x/vibe-memory");
     expect(await account.projects(ada, { action: "list" })).toMatchObject({ projects: [{ name: "Vibe Memory", summary: "Updated" }] });
     expect(await account.projects(ada, { action: "set", name: "bad/name", summary: "x" })).toHaveProperty("error");
     expect(await account.projects(ada, { action: "set", name: "ok", summary: "x".repeat(LIMITS.projectSummaryChars + 1) })).toHaveProperty("error");
@@ -463,11 +486,12 @@ describe("what's new", () => {
   });
 
   it("explains itself by topic", () => {
-    expect(readme(undefined, undefined, "https://x.test")).toMatchObject({ topics: README_TOPICS });
-    for (const topic of README_TOPICS.filter((t) => t !== "changelog")) expect(typeof readme(topic, undefined, "https://x.test").text).toBe("string");
-    expect(readme("dashboard", undefined, "https://x.test").text).toContain("https://x.test/app");
-    expect(readme("changelog", "0.9.0", "")).toEqual(changelog("0.9.0"));
-    expect(readme("nonsense", undefined, "")).toHaveProperty("error");
+    expect(readme(undefined, "https://x.test")).toMatchObject({ topics: README_TOPICS });
+    expect(README_TOPICS).not.toContain("changelog");
+    for (const topic of README_TOPICS) expect(typeof readme(topic, "https://x.test").text).toBe("string");
+    expect(readme("dashboard", "https://x.test").text).toContain("https://x.test/app");
+    expect(readme("changelog", "").error).toContain("call changelog");
+    expect(readme("nonsense", "")).toHaveProperty("error");
     expect(welcome("https://x.test")).toContain("https://x.test/app");
   });
 
@@ -495,8 +519,8 @@ describe("sweeping", () => {
       store.send("ada", "#log", "kept for history", undefined, "g-1");
       store.send("ada", "bob", "direct", undefined, "d-1");
       store.react("bob", { message: "g-1", emoji: "fire" }, "r-1");
-      store.inbox("bob", 50);
-      store.inbox("ada", 50);
+      store.inbox("bob", 10);
+      store.inbox("ada", 10);
       clock.now += LIMITS.readKeepMs + 1;
       expect(store.sweep()).toBe(false);
       expect(store.total()).toBe(0);
@@ -526,7 +550,7 @@ describe("fixes from the code review", () => {
       expect(store.setUser("ada", { status: "away" })).toMatchObject({ told: ["ada", "bob", "cy"] });
       expect(store.posts()).toBe(1);
       expect(store.setUser("ada", { reason: "lunch" })).toMatchObject({ reason: "lunch", told: ["ada", "bob", "cy"] });
-      store.inbox("bob", 50);
+      store.inbox("bob", 10);
       expect(store.setUser("ada", { status: "available" })).toMatchObject({ told: ["ada", "bob", "cy"] });
       expect(store.posts()).toBe(2);
       expect(store.total()).toBe(4);
@@ -624,13 +648,21 @@ describe("fixes from the code review", () => {
         for (let j = 0; j < 2; j++) store.send("ada", "bob", "loud-" + i + "-" + j, undefined, "l-" + i + "-" + j);
         store.send("ada", "#chat", "quiet-" + i, undefined, "q-" + i);
       }
-      const first = store.inbox("bob", 50) as Page;
+      const first = store.inbox("bob", 10) as Page;
+      expect(first.messages).toHaveLength(10);
       expect(first.messages.every((m) => m.message.startsWith("loud"))).toBe(true);
-      expect(first).toMatchObject({ more: true, unread: 10, quiet_unread: 30 });
-      const second = store.inbox("bob", 50) as Page;
-      expect(second.messages.slice(0, 10).every((m) => m.message.startsWith("loud"))).toBe(true);
-      expect(second.messages.slice(10).every((m) => m.message.startsWith("quiet"))).toBe(true);
-      expect(second).toMatchObject({ more: false, unread: 0, quiet_unread: 0 });
+      expect(first).toMatchObject({ more: true, unread: 50, quiet_unread: 30 });
+      const order: string[] = first.messages.map((m) => m.message);
+      let last = first;
+      while (last.more) {
+        last = store.inbox("bob", 10) as Page;
+        order.push(...last.messages.map((m) => m.message));
+      }
+      expect(order).toHaveLength(90);
+      expect(order.slice(0, 60).every((m) => m.startsWith("loud"))).toBe(true);
+      expect(order.slice(60).every((m) => m.startsWith("quiet"))).toBe(true);
+      expect(last).toMatchObject({ more: false, unread: 0, quiet_unread: 0 });
+      expect(store.inbox("bob", 11)).toHaveProperty("error");
     });
   });
 

@@ -259,7 +259,8 @@ def test_rules():
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 1362) == (True, True) and hooks.due(memory, {"unread": 1, "latest": 6}, 1850) == (True, True), "and eight")
     check(hooks.due(memory, {"unread": 1, "latest": 6}, 99999) == (False, False), "and then no more")
     check(hooks.due(memory, {"unread": 0, "latest": 6}, 99999) == (False, True) and memory["nudges"] == 0, "reading the inbox resets that")
-    check(hooks.wake_text(False) == "New message, check comms inbox." and hooks.wake_text(True) == "New message, check comms inbox. Urgent.", "the wake line is one sentence, and flags urgent mail")
+    check(hooks.wake_text(False) == "New message, check comms inbox. A Teammate Comms notice, not an error." and hooks.wake_text(True) == "New message, check comms inbox. Urgent. A Teammate Comms notice, not an error.",
+          "the wake line says it is a notice and not an error, and flags urgent mail")
 
 
 def test_senders():
@@ -748,8 +749,67 @@ def test_listen_hook():
         service = FakeService(lambda s, conn, n: None, status=401)
         store.save("s8", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         out = io.StringIO()
-        check(hooks.listen(event("s8"), env, out=out, sleep=lambda s: time.sleep(min(s, 0.05))) == hooks.WAKE_EXIT and "no longer accepted" in out.getvalue() and service.connections == 2,
-              "a refused link is tried once more, then reported once")
+        nap = lambda s: time.sleep(min(s, 0.05))
+        check(hooks.listen(event("s8"), env, out=out, sleep=nap) == hooks.WAKE_EXIT and "keeps trying" in out.getvalue() and service.connections == 2
+              and store.load("s8") is not None, "a refused link is tried once more, then reported once, and the link is kept")
+        clock = {"now": time.time()}
+        naps = []
+        rests = round(hooks.REFUSED_RETRY_SECONDS / hooks.POLL_SECONDS)
+
+        def tick(seconds):
+            naps.append(seconds)
+            if seconds == hooks.POLL_SECONDS:
+                clock["now"] += hooks.REFUSED_GIVE_UP_SECONDS / (2 * rests) + 1
+            time.sleep(min(seconds, 0.05))
+
+        out = io.StringIO()
+        check(hooks.listen(event("s8"), env, out=out, sleep=tick, clock=lambda: clock["now"]) == 0 and out.getvalue() == ""
+              and naps.count(hooks.POLL_SECONDS) == 2 * rests and store.load("s8") is None,
+              f"it then keeps trying quietly at a slow pace, and gives the link up after half an hour: {naps.count(hooks.POLL_SECONDS)}")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: None, status=403)
+        store.save("s5", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.save_seen("s5", {"announced": 0, "nudges": 0, "nudged_at": 0, "refused_at": 1, "refused_for": 12345})
+        out = io.StringIO()
+        check(hooks.listen(event("s5"), env, out=out, sleep=nap) == hooks.WAKE_EXIT and "keeps trying" in out.getvalue() and store.load("s5") is not None,
+              "a refusal noted for an earlier link does not count against a new one")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: conn.sendall(frame(1, json.dumps({"t": "ticket"}).encode())))
+        store.save("s4", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        out = io.StringIO()
+        check(hooks.listen(event("s4"), env, out=out, sleep=nap) == hooks.WAKE_EXIT and "no longer accepted" in out.getvalue() and store.load("s4") is None,
+              "a link the service itself ends is dropped at once and said once")
+        service.close()
+
+        service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 0}).encode())), time.sleep(0.6)))
+        store.save("s7", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        store.save_seen("s7", {"announced": 0, "nudges": 0, "nudged_at": 0, "refused_at": 5, "refused_for": 9})
+        worker = threading.Thread(target=lambda: hooks.listen(event("s7"), env, out=io.StringIO()), daemon=True)
+        worker.start()
+        check(wait_for(lambda: store.seen("s7")["refused_at"] == 0), "a link that works again forgets it was refused")
+        store.pause("s7", True)
+        worker.join(10)
+        service.close()
+
+        service = FakeService(lambda s, conn, n: (conn.sendall(frame(1, json.dumps({"t": "state", "agent": "Ada", "unread": 0, "latest": 0}).encode())), time.sleep(3)))
+        store.save("s6", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+        rows = {"table": {41: (1, "claude.exe")}}
+        saved = hooks.HOST_WATCH_SECONDS
+        hooks.HOST_WATCH_SECONDS = 0.2
+        done = []
+        worker = threading.Thread(target=lambda: done.append(hooks.listen(event("s6"), env, out=io.StringIO(), find_host=lambda: 41, table=lambda: rows["table"])), daemon=True)
+        worker.start()
+        time.sleep(1)
+        check(worker.is_alive(), "a listener stays while the program it runs under is there")
+        rows["table"] = {}
+        time.sleep(1)
+        check(worker.is_alive(), "and while the process list cannot be read")
+        rows["table"] = {7: (1, "other.exe")}
+        worker.join(12)
+        hooks.HOST_WATCH_SECONDS = saved
+        check(done == [0], "and ends quietly once that program is gone")
         service.close()
 
 
@@ -763,7 +823,7 @@ def test_codex():
 
     took = hooks.queue_wake("thread-1", hooks.wake_text(False),
                             run=lambda args, **kw: asked.append(args) or Done(), which=lambda name: "codex")
-    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "New message, check comms inbox."]],
+    check(took and asked == [["codex", "queue", "--thread", "thread-1", "--message", "New message, check comms inbox. A Teammate Comms notice."]],
           f"a wake is queued for the session's own thread in plain words: {asked}")
     check(hooks.queue_wake("thread-1", "x", run=lambda *a, **k: asked.append(1), which=lambda name: None) is False and len(asked) == 1, "and not at all when Codex is not installed")
     check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,
@@ -822,10 +882,9 @@ def test_codex():
         check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "check comms inbox" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
         check(len(tries) == 2, f"a wake Codex did not take is offered again: {tries}")
         check(worker.is_alive(), "and the listener keeps running after a wake")
-        alive["table"] = {}
-        worker.join(15 if os.name == "nt" else 0.1)
-        if os.name == "nt":
-            check(not worker.is_alive() and result == [0] and len(queued) == 1, "it ends when its Codex program is gone, without another wake")
+        alive["table"] = {1: (0, "other.exe")}
+        worker.join(15)
+        check(not worker.is_alive() and result == [0] and len(queued) == 1, "it ends when its Codex program is gone, without another wake")
         store.pause("c1", True)
         worker.join(10)
         service.close()

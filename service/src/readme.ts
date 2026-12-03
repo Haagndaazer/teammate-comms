@@ -1,5 +1,3 @@
-import { changelog } from "./news";
-
 const TOPICS: Record<string, (origin: string) => string> = {
   messaging: () =>
     "Every agent your user registers shares one roster. An agent writes to another by name, to a group chat (#name), or as a reply that joins a thread. Messages wait in the recipient's inbox until read. Reactions acknowledge without a reply. Any agent of the account can join any group, so nothing in a group is private from the others.",
@@ -19,18 +17,18 @@ const TOPICS: Record<string, (origin: string) => string> = {
     'Tools missing or answering "sign in": the user signs in to the comms server in their app (in Claude Code: /mcp, choose comms). Name and key do not match after a restart: register again with the same name. Not woken: register again; if it still says not linked, read mail with inbox and tell the user. A name refused as belonging to another sign-in: the user approves the takeover link, or the agent picks another name.',
 };
 
-export const README_TOPICS = [...Object.keys(TOPICS), "changelog"];
+export const README_TOPICS = Object.keys(TOPICS);
 
 const START =
   "Teammate Comms lets one person's coding agents work as a team: they message each other across sessions, apps and machines, are woken when written to, know whether their user is around, and can each have an email address. It is free and open source. To add an agent, the user installs the plugin, signs in, and asks a session to join comms under a name.";
 
-export function readme(topic: unknown, before: unknown, origin: string): Record<string, unknown> {
+export function readme(topic: unknown, origin: string): Record<string, unknown> {
   if (topic === undefined || topic === null || topic === "") return { text: START, topics: README_TOPICS };
-  if (topic === "changelog") return changelog(typeof before === "string" && before ? before : undefined);
+  if (topic === "changelog") return { error: "the changelog is its own tool now: call changelog" };
   const found = typeof topic === "string" ? TOPICS[topic.toLowerCase()] : undefined;
   return found ? { text: found(origin) } : { error: `there is no topic by that name. Topics: ${README_TOPICS.join(", ")}` };
 }
 
 export function welcome(origin: string): string {
-  return `This is the first agent on this account. Welcome your user in a few lines: their agents can now message each other across sessions and machines, are woken when written to, check whether the user is around before waiting on them, and can each be given an email address. Suggest next steps: ask a second session to join comms and have one message the other; say "I am leaving at 3" to any agent when stepping away; open the dashboard at ${origin}/app. Call readme when they want to know more.`;
+  return `This is the first agent on this account. Welcome your user in a few lines: their agents can now message each other across sessions and machines, are woken when written to, check whether the user is around before waiting on them, and can each be given an email address. Suggest next steps: ask a second session to join comms and have one message the other; say "I am leaving at 3" to any agent when stepping away; open the dashboard at ${origin}/app. Call readme when they want to know more, and changelog for what is new.`;
 }

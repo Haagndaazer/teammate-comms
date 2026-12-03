@@ -158,6 +158,9 @@ describe("emails sent to the person", () => {
     expect(sent[1]!.headers!["List-Unsubscribe"]).toBe(`<https://comms.example/unsubscribe?t=${link}>`);
     const claims = await verify("unsub", [KEY], link);
     expect(claims).toMatchObject({ k: "releases", s: "staging", d: account.id.toString() });
+    const left = Number(claims!.e) - Math.floor(Date.now() / 1000);
+    expect(left).toBeGreaterThan(365 * 86_400 - 60);
+    expect(left).toBeLessThanOrEqual(365 * 86_400);
 
     expect(await account.unsubscribe("nonsense")).toBe(false);
     expect(await account.unsubscribe("releases")).toBe(true);

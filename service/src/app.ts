@@ -5,7 +5,7 @@ import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 
-export const SERVICE_VERSION = "0.20.1";
+export const SERVICE_VERSION = "0.21.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
@@ -56,8 +56,29 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
+const HSTS = "max-age=31536000; includeSubDomains";
+
+export function withHsts(response: Response): Response {
+  if (response.status === 101 || (response as Response & { webSocket?: unknown }).webSocket) return response;
+  try {
+    response.headers.set("strict-transport-security", HSTS);
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set("strict-transport-security", HSTS);
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+}
+
 export function createApp(parts: AppParts) {
+  const route = createRouter(parts);
   return async function fetch(request: Request, env: StageEnv, ctx: ExecutionContext): Promise<Response> {
+    return withHsts(await route(request, env, ctx));
+  };
+}
+
+function createRouter(parts: AppParts) {
+  return async function route(request: Request, env: StageEnv, ctx: ExecutionContext): Promise<Response> {
     const stage = readStage(env);
     if ("error" in stage) return json({ error: "the service is not configured" }, 503);
     const path = new URL(request.url).pathname;

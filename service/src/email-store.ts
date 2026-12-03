@@ -114,6 +114,7 @@ interface Meta {
   left_out: number;
   files: FileMeta[];
   dropped: number;
+  dropped_why?: string;
 }
 
 // The local part an agent's address gets: lower case, with underscores written as hyphens.
@@ -495,6 +496,7 @@ export class EmailStore {
     const usable = mail.files.filter((f) => f.bytes.byteLength > 0);
     let kept: IncomingFile[] = [];
     let dropped = 0;
+    let droppedWhy: string | undefined;
     if (usable.length) {
       const capMb = mail.listed ? (attachmentLimit(target.entry, mail.from) as number) : 10;
       const total = usable.reduce((n, f) => n + f.bytes.byteLength, 0);
@@ -505,6 +507,13 @@ export class EmailStore {
       if (fits) kept = usable;
       else {
         dropped = usable.length;
+        droppedWhy = hosted
+          ? "the recipient is a hosted agent, which cannot receive attachments"
+          : usable.length > MAIL.files
+            ? `the email had more than ${MAIL.files} attachments, which is the most a recipient keeps`
+            : total > capMb * MIB
+              ? `the attachments were larger than this recipient accepts (${capMb} MB in total)`
+              : "the recipient's mailbox has no room left for attachments";
         this.tally(target.address, "dropped");
       }
     }
@@ -515,7 +524,7 @@ export class EmailStore {
     const meta: Meta = {
       to: target.shown, from: mail.from, subject: cleanLine(mail.subject, EMAIL.subjectChars) as string, listed: mail.listed,
       internal: mail.internal, ...(mail.sent_by ? { sent_by: mail.sent_by } : {}), automatic: mail.automatic,
-      html: usedHtml, images: converted.images, left_out: whole.length - body.length, files, dropped,
+      html: usedHtml, images: converted.images, left_out: whole.length - body.length, files, dropped, ...(droppedWhy ? { dropped_why: droppedWhy } : {}),
     };
     const post = this.account.systemPost("email", EMAIL_SENDER, emailText(mail.id, meta, body, hosted), target.owner.name, !mail.listed, mail.id);
     if (post === null) {
@@ -680,20 +689,20 @@ export class EmailStore {
     return row ? { id: String(row.id), size: Number(row.size), sha256: String(row.sha256) } : null;
   }
 
-  // Stores what was uploaded when it is exactly what was declared, else discards it.
-  closeUpload(id: string, bytes: ArrayBuffer, sha256: string): boolean {
+  // Stores what was uploaded when it is exactly what was declared, else discards it and says which part differed.
+  closeUpload(id: string, bytes: ArrayBuffer, sha256: string): "stored" | "gone" | "size" | "digest" {
     return this.transaction(() => {
       const row = this.rows("SELECT size, sha256 FROM uploads WHERE id = ? AND state = 'busy'", id)[0];
-      if (!row) return false;
+      if (!row) return "gone";
       if (bytes.byteLength !== Number(row.size) || sha256 !== String(row.sha256)) {
         this.sql.exec("DELETE FROM uploads WHERE id = ?", id);
-        return false;
+        return bytes.byteLength !== Number(row.size) ? "size" : "digest";
       }
       for (let piece = 0; piece * MAIL.pieceBytes < bytes.byteLength; piece++) {
         this.rows("INSERT INTO blobs(owner, n, piece, bytes) VALUES(?, 0, ?, ?)", `up:${id}`, piece, bytes.slice(piece * MAIL.pieceBytes, (piece + 1) * MAIL.pieceBytes));
       }
       this.sql.exec("UPDATE uploads SET state = 'ready', at = ? WHERE id = ?", this.now(), id);
-      return true;
+      return "stored";
     });
   }
 
@@ -777,7 +786,7 @@ export class EmailStore {
         });
         if (!("accept" in done)) return { error: `the email was not delivered: ${"retry" in done ? `the recipient's address is ${done.retry === "rate" ? "receiving too much mail" : "full"}` : done.reject}. Nothing was sent` };
         const meta = JSON.parse(String(this.rows("SELECT meta FROM emails WHERE id = ?", keys.id)[0]!.meta)) as Meta;
-        const result = { sent: true, to: to.address, delivered_to: "an agent of this account", attachments_kept: meta.files.length, attachments_dropped: meta.dropped };
+        const result = { sent: true, to: to.address, delivered_to: "an agent of this account", attachments_kept: meta.files.length, attachments_dropped: meta.dropped, ...(meta.dropped && meta.dropped_why ? { dropped_why: meta.dropped_why } : {}) };
         this.settle(sender.address, keys, files.map((f) => f.id), result);
         return { ...result, told: target!.owner.name };
       }

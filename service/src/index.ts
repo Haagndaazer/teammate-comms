@@ -175,6 +175,7 @@ const app = createApp({
       const claimed = await directoryOf(env).claim(accountId, input.username);
       return "error" in claimed ? claimed : accountOf(env, accountId).dashboard(action, { username: claimed.username });
     },
+    signOut: (env, accountId, signIn) => accountOf(env, accountId).signOut(signIn).then(() => undefined),
     validAfter: (env, accountId, signIn) => accountOf(env, accountId).sessionsValidAfter(signIn),
     signedIn: (env, accountId, about) => accountOf(env, accountId).seeSignIn({ ...about, kind: "dashboard" }),
     async unsubscribe(env, id, pref) {
