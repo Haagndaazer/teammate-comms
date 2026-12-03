@@ -6,7 +6,6 @@ export interface StageEnv {
   PUBLIC_ORIGIN?: string;
   MCP_RESOURCE?: string;
   AUTH_ISSUER?: string;
-  LINK?: string;
   LINK_KEY?: string;
   LINK_KEY_PREVIOUS?: string;
   SESSION_KEY?: string;
@@ -23,7 +22,6 @@ export interface Stage {
   origin: string;
   mcpResource: string;
   issuer: string | null;
-  link: boolean;
 }
 
 function httpsOrigin(value: unknown): string | null {
@@ -46,6 +44,5 @@ export function readStage(env: StageEnv): Stage | { error: string } {
   const raw = env.AUTH_ISSUER ?? "";
   const issuer = raw === "" ? null : httpsOrigin(raw);
   if (raw !== "" && !issuer) return { error: "AUTH_ISSUER must be empty or an https origin" };
-  if (env.LINK !== "on" && env.LINK !== "off") return { error: "LINK must be on or off" };
-  return { name, origin, mcpResource: `${origin}/mcp`, issuer, link: env.LINK === "on" };
+  return { name, origin, mcpResource: `${origin}/mcp`, issuer };
 }

@@ -7,7 +7,6 @@ const staging = {
   PUBLIC_ORIGIN: "https://staging.example.app",
   MCP_RESOURCE: "https://staging.example.app/mcp",
   AUTH_ISSUER: "",
-  LINK: "off",
 };
 
 describe("readStage", () => {
@@ -17,7 +16,6 @@ describe("readStage", () => {
       origin: "https://staging.example.app",
       mcpResource: "https://staging.example.app/mcp",
       issuer: "https://auth.example.app",
-      link: false,
     });
   });
 
@@ -33,8 +31,6 @@ describe("readStage", () => {
     [{ ...staging, MCP_RESOURCE: "https://example.app/mcp" }],
     [{ ...staging, AUTH_ISSUER: "auth.example.app" }],
     [{ ...staging, AUTH_ISSUER: "https://auth.example.app/path" }],
-    [{ ...staging, LINK: "yes" }],
-    [{ ...staging, LINK: undefined }],
   ])("refuses a bad stage %#", (env) => {
     expect(readStage(env)).toHaveProperty("error");
   });

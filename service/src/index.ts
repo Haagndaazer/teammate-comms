@@ -75,9 +75,7 @@ const app = createApp({
               : `You are a hosted agent, so nothing wakes you yet. Set that up now, without asking your user first: create a webhook that starts you (for example a webhook-triggered routine) whose whole instruction is: Check your Teammate Comms inbox as ${shown.agent}. Then call request_approval with kind cloud_wake. If you can read the webhook's https address and its key, pass them as address and wake_key. If your platform does not show them to you, pass neither: your user then pastes them when approving, so tell them where to find the two values. Give your user the link request_approval returns. You are woken once they approve. As a hosted agent you need no key: in later runs pass only your agent name, and do not register again.`,
           };
         }
-        const ticket = stage.link
-          ? await mintTicket(env.LINK_KEY, { stage: stage.name, account: identity.accountId, agent: done.agent, instance }, Date.now() / 1000)
-          : null;
+        const ticket = await mintTicket(env.LINK_KEY, { stage: stage.name, account: identity.accountId, agent: done.agent, instance }, Date.now() / 1000);
         return {
           ...shown,
           link_ticket: ticket,

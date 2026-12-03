@@ -12,7 +12,7 @@ const ORIGIN = "https://staging.teammatecomms.app";
 const ISSUER = "https://issuer.example";
 const KEY = "k".repeat(48);
 const env: StageEnv = {
-  STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: ISSUER, LINK: "off",
+  STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: ISSUER,
   SESSION_KEY: KEY, WORKOS_CLIENT_ID: "client_1", WORKOS_API_KEY: "sk_test",
 };
 const ctx = {} as ExecutionContext;

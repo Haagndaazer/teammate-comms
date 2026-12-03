@@ -5,7 +5,7 @@ import { mintTicket, type TicketClaims } from "../src/ticket";
 
 const ORIGIN = "https://staging.teammatecomms.app";
 const KEY = "k".repeat(48);
-const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", LINK: "on", LINK_KEY: KEY };
+const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", LINK_KEY: KEY };
 const claims: TicketClaims = { stage: "staging", account: "acct-1", agent: "helper", instance: "inst-1" };
 
 function build() {
@@ -46,12 +46,11 @@ describe("a temporary agent's plugin saying it has stopped", () => {
     expect(left).toEqual([]);
   });
 
-  it("is refused from a web page, by another method, and when linking is off", async () => {
+  it("is refused from a web page, and by another method", async () => {
     const { call, left } = build();
     const ticket = (await mintTicket(KEY, claims, Date.now() / 1000))!;
     expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}`, origin: "https://evil.example" } })).status).toBe(403);
     expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } })).status).toBe(405);
-    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" })).status).toBe(404);
     expect(left).toEqual([]);
   });
 });
@@ -66,7 +65,6 @@ describe("a plugin saying the user answered its session", () => {
     expect(await (await call({ method: "POST", headers: { authorization: "Bearer nonsense" } }, env, "/link/answered")).json()).toEqual({ ok: true });
     expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}`, origin: "https://evil.example" } }, env, "/link/answered")).status).toBe(403);
     expect((await call({ method: "GET", headers: { authorization: `Bearer ${ticket}` } }, env, "/link/answered")).status).toBe(405);
-    expect((await call({ method: "POST", headers: { authorization: `Bearer ${ticket}` } }, { ...env, LINK: "off" }, "/link/answered")).status).toBe(404);
     expect(answered).toEqual([claims]);
   });
 });

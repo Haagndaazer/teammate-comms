@@ -9,7 +9,7 @@ const ISSUER = "https://auth.staging.example.app";
 const ORIGIN = "https://staging.example.app";
 const AUDIENCE = `${ORIGIN}/mcp`;
 const LINK_KEY = "k".repeat(43);
-const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER, LINK: "on", LINK_KEY };
+const env = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: AUDIENCE, AUTH_ISSUER: ISSUER, LINK_KEY };
 
 let keys: JWTVerifyGetKey;
 let sign: (claims: Record<string, unknown>, options?: { alg?: string; key?: CryptoKey; expires?: string | null }) => Promise<string>;
@@ -136,7 +136,6 @@ describe("app", () => {
     expect((await link({ authorization: `Bearer ${await mintTicket("x".repeat(43), claims, now)}`, upgrade: "websocket" })).status).toBe(401);
     expect((await link({ authorization })).status).toBe(426);
     expect((await link({ authorization, upgrade: "websocket", origin: "https://evil.example" })).status).toBe(403);
-    expect((await link({ authorization, upgrade: "websocket" }, { LINK: "off" })).status).toBe(404);
     expect((await link({ authorization, upgrade: "websocket" }, { LINK_KEY: undefined })).status).toBe(503);
     expect((await link({ authorization, upgrade: "websocket" }, { LINK_KEY: "short" })).status).toBe(503);
     const rotated = { LINK_KEY: "n".repeat(43), LINK_KEY_PREVIOUS: LINK_KEY };

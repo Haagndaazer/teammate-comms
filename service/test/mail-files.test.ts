@@ -85,7 +85,7 @@ describe("the mail handler", () => {
 
 describe("one-time file addresses", () => {
   const ORIGIN = "https://staging.teammatecomms.app";
-  const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", LINK: "off" };
+  const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "" };
   const calls: { kind: string; account: string; ticket: string; size?: number }[] = [];
   const USED = "u".repeat(43);
   const app = createApp({

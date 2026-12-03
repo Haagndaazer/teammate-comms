@@ -64,9 +64,8 @@ describe("wrangler configs", () => {
     for (const stage of STAGES) expect(configs[stage].observability.logs.invocation_logs).toBe(false);
   });
 
-  it("serves the link socket on staging only until PC linking exists", () => {
-    expect(configs.staging.vars.LINK).toBe("on");
-    expect(configs.production.vars.LINK).toBe("off");
+  it("has no setting that turns waking off", () => {
+    for (const stage of STAGES) expect(Object.keys(configs[stage].vars)).not.toContain("LINK");
   });
 
   // Until launch the zone's one catch-all feeds staging, so staging mail uses the apex domain.

@@ -96,7 +96,7 @@ function createRouter(parts: AppParts) {
       });
     }
 
-    if (path === PROJECT_PATH && parts.project && stage.link) {
+    if (path === PROJECT_PATH && parts.project) {
       if (request.method !== "POST") return json({ error: "use POST" }, 405);
       if (request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
       const claims = await readTicket(
@@ -115,7 +115,7 @@ function createRouter(parts: AppParts) {
     }
 
     const told = path === LEAVE_PATH ? parts.leave : path === ANSWERED_PATH ? parts.answered : undefined;
-    if (told && stage.link) {
+    if (told) {
       if (request.method !== "POST") return json({ error: "use POST" }, 405);
       if (request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
       const claims = await readTicket(
@@ -125,7 +125,7 @@ function createRouter(parts: AppParts) {
       return json({ ok: true });
     }
 
-    if (path === LINK_PATH && stage.link) {
+    if (path === LINK_PATH) {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected a websocket" }, 426);
       if (request.headers.has("origin")) return json({ error: "not available from a web page" }, 403);
       if (!(await canIssue(env.LINK_KEY))) return json({ error: "waking is not set up" }, 503);
