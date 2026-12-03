@@ -357,3 +357,18 @@ One finding: the blocked `fetch` error is the platform's own wording and talks a
 Review of the mail routing found, and fixed before deploy: the inbox copy was tied to an email username anyone could have claimed first, so it is now tied to the operator's account id; unreadable mail was sent nowhere, and is now forwarded with a note; the hourly cap of 30 inbox copies is counted in the account and never blocks the forward; other line-break characters can no longer forge an unquoted line.
 
 Known limits: Cloudflare forwards only to a verified address and does not report an unverified one, so the address must be verified in the dashboard; production has no operator account yet, so there it forwards only until the account id is set.
+
+### Code Mode from the hosted agent, staging 0.21.2
+
+The hosted agent ran the battery, one `code` call a step.
+
+| Step | Result |
+|---|---|
+| Roster | Worked |
+| `inbox` inside a script | Explained error, as intended |
+| TypeScript script | Explained error, "No calls were made" |
+| `fetch` in a script | Plain "no network access" error |
+| Group create, send and history | Not run: the hosting platform asked its user for approval, nobody answered, and it expired |
+| Caught refusal, uncaught refusal, send without `await` | Not run, same reason |
+
+Open: the hosting platform asked for approval on every script that sends or creates, and on none that only reads. The approval text is the platform's, not this service's. Not yet known whether the plain `send` tool is gated the same way; the agent has been asked to compare a plain send with a script send. The service's tools carry no MCP annotations (read-only, destructive), which a platform may use to decide.
