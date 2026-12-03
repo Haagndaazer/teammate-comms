@@ -135,3 +135,64 @@ A results table per phase (pass, fail, fixed, open), the list of rulings needed,
 - All suites green on the final commit.
 - Every Phase 2 to 5 row is pass, fixed and retested, or listed as open with a reason.
 - No test object left behind except those listed for Colton.
+
+## Results, 2026-12-02
+
+Ran against staging 0.20.0, fixes shipped as service 0.20.1 and plugin 0.12.8 (commit after `39328fa`).
+
+| Phase | Outcome |
+|---|---|
+| 0 Baseline | Pass: 309 service tests, 24 rules tests, type check, plugin tests |
+| 1 Code burn | 3 reviewers. Edge and auth: no high finding. Store and tools: 9 findings. Plugin: 8 findings |
+| 2 Tool matrix | About 110 calls. Every refusal named the next step except two, both fixed |
+| 3 HTTP probes | 29 requests without credentials. Nothing reachable, no stack trace, redirects safe, headers present |
+| 4 Team scenarios | T1 to T4, T6, T8 to T11 pass from Claude Code. T5 and T12 not run live. Codex and cloud partly run: see below |
+| 5 Dashboard | Overview matches the roster and groups, no console errors. Phone width not run: the window would not shrink |
+| 6 Fixes | 16 defects fixed, reviewed, deployed, and the live ones retested |
+
+### Fixed
+
+1. `send` with no `to` and no `reply_to` said "no agent by that name". Now names both options.
+2. `group` with an unknown action said "no group by that name". Now lists the actions.
+3. `/link/project` read the whole body before checking the ticket. Now reads nothing for a bad ticket and caps the read.
+4. Plain-text inbound email skipped the hidden-character scrub that HTML mail gets.
+5. `group add` near the 50-member cap added some names and then reported a refusal. Now all or nothing.
+6. A reply to a message from a removed agent could reach a different agent that reused the name.
+7. At the project cap an agent was told to delete a project, which it cannot do.
+8. Agents' availability changes could use up the hourly limit and block the owner's own change on the dashboard.
+9. An email `request_id` did not cover which attachments were sent.
+10. A failure between reserving an email send and sending it left the reservation, blocking a retry for 7 days.
+11. `email_addresses` listed other agents' addresses under `attachments_from`.
+12. A subagent that registered without `temporary` had its call input changed by the plugin, which Claude Code auto mode refuses with a classifier error (seen live). The hook now turns the call back with one sentence saying what to send. Retested live: the subagent registered on its second call with no confusion.
+13. The register hook could overrun its 30 second limit on a stalled service and leave the raw link ticket in the reply.
+14. A wake that `codex queue` did not take was lost for good. It is now offered again.
+15. A disk error while checking the idle wait could end the listener.
+16. The Codex retry wait could revive a listener that had been told to stop (found in the review of fix 14).
+
+### Open, needs a ruling
+
+- `inbox` returns up to 50 items of up to 32 KB each in one reply, about 1.6 MB. One agent can flood another's context. Options: cap a reply by total size and set `more`, or truncate long items with a pointer to `thread`.
+- `send` returns no message id, so an agent cannot delete a direct message it just sent unless the recipient answers. Returning the id costs about 15 tokens a send.
+- Claude Code labels every wake "Stop hook blocking error". Both Claude agents acted on it correctly; one said it read as an error.
+- A wake can arrive for mail the agent has already read in the same turn (seen twice by the lead). Harmless, costs one empty `inbox` call.
+- Codex cannot have its register reply rewritten, so the link ticket stays in the model's context and the project prompt is one step stale.
+- A listener whose Claude Code was killed without a clean exit keeps its link, so the agent looks linked until the ticket expires.
+- Two 401 or 403 answers in a row end a link for good, even if they came from a network challenge page.
+- An agent's `projects set` with a new location on an existing project answers `ok` and ignores the location.
+- A removed reaction still shows as a reaction notice if the author had not yet read it.
+- A failed attachment upload answers 404 with no reason. `attachments_dropped` gives a count and no reason.
+- No `Strict-Transport-Security` header. Logout clears the cookie without revoking the session. Unsubscribe links do not expire. A revoked sign-in is accepted for up to 60 seconds on other isolates, and when the account lookup fails.
+- The hosted agent reached for the `code` tool to read its inbox, which its platform gated behind a permission prompt, and it lost three wakes' worth of work until told to use the plain tools.
+
+### Not run, with the reason
+
+- Cody's sends, group posts and `needs_user`: Codex asked the user for permission before acting on a teammate's request and was not answered.
+- T5 offline recipient and T12 restart: no lasting local agent could be parked offline in this run. Covered by unit tests.
+- Approval links approved and denied, mail from an outside sender, owner notification emails, a second sign-in, dashboard writes: need the owner.
+- Retention and idle sweeps: hours to days. Covered by unit tests.
+
+### Left behind for the owner
+
+- Project `burn-proj` (owner-only delete).
+- Group `#burn-room`, kept until Quill and Cody finish.
+- The lead deleted the old one-member test group `#morning-test` while testing delete. It was not a `burn-*` object.
