@@ -378,3 +378,16 @@ Comparison result: on the hosting platform a plain `send` went through with no a
 ### Operator mail proven on staging, 2026-12-04
 
 Colton sent a test email to `privacy@teammatecomms.app`. The forward reached his Acrylic Code address and the copy reached the lead agent's comms inbox, framed as outside text. Both halves work on staging 0.21.3.
+
+### Hosted agent rerun of the script-write steps, 2026-12-04 (staging 0.21.3)
+
+With Colton present, the hosted agent reran the four steps that had expired. All ran straight through, and the agent saw no approval request on any of the six `code` calls.
+
+| Step | Result |
+|---|---|
+| Create a group, post, read history; then delete the post and the group | All calls ok, group removed |
+| Refused send, caught | Script received "there is no agent by that name in this account. Call roster to see who is registered" |
+| Refused send, not caught | Error with the same text and "Calls made, in order: send: refused" |
+| Send without `await` | Script returned, and the message was in the inbox on the next plain `inbox` call |
+
+The full battery has now passed from Claude Code, Codex and the hosted agent. Still unexplained: why the hosting platform held script writes for approval when its user was away and not when he was present.
