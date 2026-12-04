@@ -395,3 +395,18 @@ The full battery has now passed from Claude Code, Codex and the hosted agent. St
 Explained by Colton: the hosting platform asked him for approval once during the rerun, he approved, and the remaining script calls ran without asking. So the platform asks its user once per run before a script that writes, and the plain tools are not held. With its user away, a hosted agent can read by script but can send only with the plain tools.
 
 Corrected by Colton: the approval on the hosting platform is a one-time choice. He set the `code` tool to always approve, and script sends then ran without asking. So the hold is not per run: a hosted agent's user must allow the `code` tool once, and until they do, script writes wait for approval and expire while plain tools pass. Setup guidance for hosted agents should tell the user to do this.
+
+### Scripts only, 2026-12-04 (service 0.21.4, plugin 0.13.2)
+
+Colton's rulings: Code Mode goes to production without the plain copies of the scripted tools; production sign-in rules are enforced; failure alerts and account removal on a WorkOS user deletion are built before launch.
+
+| Change | State |
+|---|---|
+| `MCP_MODE` is `code` on both stages: the `code` tool plus `whoami`, `register`, `remove_agent`, `inbox`, `request_approval`, `email_send`, `email_attach`, `email_attachments`, `user_availability`, `readme`, `changelog` | Live on staging |
+| Production `SIGNIN_RULES` is `enforce`, as staging | In the config, not deployed |
+| Hosted setup text tells the user to set the `code` tool to always allow | Live on staging |
+| Texts that name `status` or `projects` say they run in a script when not listed as tools; the idle check in the plugin says the same | Service live on staging; plugin 0.13.2 in the repository |
+
+Live check: a script set the status, read the roster and messaged the three other agents. A session that has not reconnected and calls a removed tool gets the MCP layer's own "Tool status not found", which does not say to reconnect or use a script.
+
+Still to build before launch: failure alerts, account removal when WorkOS deletes a user, a tried restore procedure.
