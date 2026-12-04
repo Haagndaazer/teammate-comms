@@ -425,3 +425,20 @@ Review found and fixed before deploy: the username was released only if the eras
 Not yet known: whether deleting a user through the WorkOS API sends `user.deleted` (the docs do not say). To be seen in the staging test. Waiting on Colton: add the endpoint in the WorkOS staging dashboard and save its secret as field `webhook-secret` of item `workos` in the staging vault; then `node scripts/push-secrets.mjs staging`.
 
 Colton's other rulings today: no uptime check; no restore procedure for now; the goal is only `whoami` and `register` outside scripts (change list to be brought to him first).
+
+### Failure alerts, 2026-12-04 (service 0.21.6)
+
+A new object, one per stage, counts the service's own failures by kind in one-minute buckets over an hour. When a kind reaches its threshold the operator is emailed at `OPERATOR_FORWARD` and the operator's agent gets a notice in its inbox, then nothing more for an hour. A send that fails is tried again after a minute. The alert holds counts, stage and version, and nothing about a user.
+
+| Counted | Alerts at |
+|---|---|
+| Requests ending in an uncaught error | 5 |
+| Incoming email that could not be handled (not a full or rate-limited mailbox, which is a normal retry) | 3 |
+| User email the sending service refused | 5 |
+| Failures sending queued user email | 3 |
+| Failures waking hosted agents, telling agents their user's status, removing idle temporary agents | 5 each |
+| A failed daily clean-up of an account | 1 |
+
+Review found and fixed before deploy: a full or rate-limited mailbox would have raised alerts that any outside sender could cause; one row per failure made each report cost grow with the flood (now buckets, at most 480 rows); a failing send was retried on every report (now once a minute).
+
+Not covered: responses the service builds itself with a 5xx status, a wake the receiver refuses, and an outage of the whole Worker (no uptime check, by Colton's ruling). Not yet seen live: the real email and inbox notice, since nothing on staging can be made to fail on demand.
