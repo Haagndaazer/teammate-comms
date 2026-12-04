@@ -374,3 +374,7 @@ The hosted agent ran the battery, one `code` call a step.
 Open: the hosting platform asked for approval on every script that sends or creates, and on none that only reads. The approval text is the platform's, not this service's. Not yet known whether the plain `send` tool is gated the same way; the agent has been asked to compare a plain send with a script send. The service's tools carry no MCP annotations (read-only, destructive), which a platform may use to decide.
 
 Comparison result: on the hosting platform a plain `send` went through with no approval request and arrived; a script doing the same single `send` was held for approval and expired. Scripts that only read were never held. So the platform decides from what a `code` call contains, and holds the ones that write. This cannot be changed from the service: it needs the platform's permission setting for the `code` tool to allow it without asking. Until then a hosted agent with no user present can read by script but must send with the plain tools, so the plain tools cannot be removed for hosted agents.
+
+### Operator mail proven on staging, 2026-12-04
+
+Colton sent a test email to `privacy@teammatecomms.app`. The forward reached his Acrylic Code address and the copy reached the lead agent's comms inbox, framed as outside text. Both halves work on staging 0.21.3.
