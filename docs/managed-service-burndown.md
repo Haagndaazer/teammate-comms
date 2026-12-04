@@ -391,3 +391,5 @@ With Colton present, the hosted agent reran the four steps that had expired. All
 | Send without `await` | Script returned, and the message was in the inbox on the next plain `inbox` call |
 
 The full battery has now passed from Claude Code, Codex and the hosted agent. Still unexplained: why the hosting platform held script writes for approval when its user was away and not when he was present.
+
+Explained by Colton: the hosting platform asked him for approval once during the rerun, he approved, and the remaining script calls ran without asking. So the platform asks its user once per run before a script that writes, and the plain tools are not held. With its user away, a hosted agent can read by script but can send only with the plain tools.
