@@ -1,9 +1,13 @@
+import { hmacHex, sameText } from "./signed";
+
 const AUTHORIZE = "https://api.workos.com/user_management/authorize";
 const AUTHENTICATE = "https://api.workos.com/user_management/authenticate";
 const TIMEOUT_MS = 5_000;
 const USER_ID = /^[A-Za-z0-9_]{1,128}$/;
 
 const USERS = "https://api.workos.com/user_management/users";
+// WorkOS retries a failed delivery for up to 3 days, and acting on the same event twice changes nothing.
+export const EVENT = { toleranceMs: 4 * 86_400_000, bodyMax: 65_536 } as const;
 
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -104,4 +108,23 @@ export async function revokeApp(user: string, client: string, apiKey: string, fe
   const response = await ask(`${USERS}/${user}/authorized_applications/${encodeURIComponent(client)}`, "DELETE", apiKey, fetcher);
   await response?.body?.cancel().catch(() => undefined);
   return response !== null && (response.ok || response.status === 404);
+}
+
+// A signed WorkOS event saying a user was deleted: that user's id. "other" for any other signed event, null when the signature does not hold.
+export async function deletedUser(body: string, header: string | null, secret: string | undefined, now: number): Promise<string | "other" | null> {
+  if (!secret || !header || body.length > EVENT.bodyMax) return null;
+  const fields = new Map(header.split(",").map((part) => part.trim().split("=", 2) as [string, string]));
+  const at = fields.get("t") ?? "";
+  const given = fields.get("v1") ?? "";
+  if (!/^\d{10,16}$/.test(at) || !/^[0-9a-f]{64}$/.test(given)) return null;
+  if (Math.abs(now - Number(at)) > EVENT.toleranceMs) return null;
+  if (!sameText(await hmacHex(secret, `${at}.${body}`), given)) return null;
+  let event: { event?: unknown; data?: { id?: unknown } };
+  try {
+    event = JSON.parse(body) as typeof event;
+  } catch {
+    return "other";
+  }
+  const id = event?.data?.id;
+  return event?.event === "user.deleted" && typeof id === "string" && USER_ID.test(id) ? id : "other";
 }

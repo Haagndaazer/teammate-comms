@@ -6,6 +6,7 @@ export const VAULTS = {
 const ITEMS = {
   WORKOS_CLIENT_ID: "workos/client-id",
   WORKOS_API_KEY: "workos/api-key",
+  WORKOS_WEBHOOK_SECRET: "workos/webhook-secret",
 };
 
 export function secretsFor(stage) {

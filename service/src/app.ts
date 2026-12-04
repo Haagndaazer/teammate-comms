@@ -1,17 +1,19 @@
 import type { JWTVerifyGetKey } from "jose";
-import { bearer, identify, type Identity } from "./auth";
+import { bearer, identify, uuidv5, type Identity } from "./auth";
 import { readStage, type Stage, type StageEnv } from "./stage";
 import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
+import { deletedUser, EVENT } from "./workos";
 
-export const SERVICE_VERSION = "0.21.4";
+export const SERVICE_VERSION = "0.21.5";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
 export const LEAVE_PATH = "/link/leave";
 export const ANSWERED_PATH = "/link/answered";
 export const PROJECT_PATH = "/link/project";
+export const WORKOS_EVENTS_PATH = "/hooks/workos";
 const PROJECT_BODY_MAX = 2048;
 
 async function readUpTo(request: Request, max: number): Promise<string> {
@@ -45,6 +47,8 @@ export interface AppParts {
   answered?(env: StageEnv, claims: TicketClaims): Promise<unknown>;
   // The session's plugin says where its project lives. Returns what the agent should be told about its project.
   project?(env: StageEnv, claims: TicketClaims, location: string): Promise<object | null>;
+  // The sign-in provider says this person was deleted there.
+  userDeleted?(env: StageEnv, accountId: string, subject: string): Promise<unknown>;
   web?: Omit<WebParts, "version">;
   files?: FileParts;
 }
@@ -112,6 +116,16 @@ function createRouter(parts: AppParts) {
       }
       const placed = claims && typeof location === "string" ? await parts.project(env, claims, location) : null;
       return json(placed ?? { ok: true });
+    }
+
+    if (path === WORKOS_EVENTS_PATH && parts.userDeleted) {
+      if (request.method !== "POST") return json({ error: "use POST" }, 405);
+      if (!stage.issuer || !env.WORKOS_WEBHOOK_SECRET) return json({ error: "not set up" }, 503);
+      const body = await readUpTo(request, EVENT.bodyMax + 1);
+      const user = await deletedUser(body, request.headers.get("workos-signature"), env.WORKOS_WEBHOOK_SECRET, Date.now());
+      if (user === null) return json({ error: "the signature does not hold" }, 401);
+      if (user !== "other") await parts.userDeleted(env, await uuidv5(`${stage.issuer}|${user}`), user);
+      return json({ ok: true });
     }
 
     const told = path === LEAVE_PATH ? parts.leave : path === ANSWERED_PATH ? parts.answered : undefined;

@@ -12,6 +12,7 @@ export interface StageEnv {
   SESSION_KEY_PREVIOUS?: string;
   WORKOS_CLIENT_ID?: string;
   WORKOS_API_KEY?: string;
+  WORKOS_WEBHOOK_SECRET?: string;
   MAIL_DOMAIN?: string;
   MCP_MODE?: string;
   SIGNIN_RULES?: string;

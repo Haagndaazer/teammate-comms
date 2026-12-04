@@ -594,18 +594,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
         const to = via ? await this.personAddress(via.key).catch(() => null) : null;
         const workosKey = (this.env as { WORKOS_API_KEY?: string }).WORKOS_API_KEY;
         const subject = this.store.subject();
-        const erase = async () => {
-          this.generation++;
-          for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
-          await this.ctx.storage.deleteAlarm();
-          await this.ctx.storage.deleteAll();
-          this.store.migrate();
-          this.store.revokeSessions();
-        };
+        const erase = () => this.erase();
         await erase();
         const signInGone = !subject || (workosKey ? await deleteUser(subject, workosKey, this.fetcher) : false);
         // Anything written while the provider was being asked is erased too.
         if (subject && workosKey) await erase();
+        if (subject && signInGone) this.store.markGone();
         if (via && to) this.ctx.waitUntil(this.sendMail(to, "deleted", { at: Date.now() }, via).catch(() => undefined));
         return signInGone
           ? { deleted: true }
@@ -614,6 +608,24 @@ export class Account extends DurableObject<Record<string, unknown>> {
       default:
         return { error: "unknown action" };
     }
+  }
+
+  private async erase(): Promise<void> {
+    this.generation++;
+    for (const socket of this.ctx.getWebSockets()) this.drop(socket, { t: "refused", why: "this account was deleted" }, 1000);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.store.migrate();
+    this.store.revokeSessions();
+  }
+
+  // The sign-in provider deleted this person: everything here goes too, and the account cannot be started again.
+  async providerDeleted(subject: string): Promise<boolean> {
+    const held = this.store.subject();
+    if (!subject || (held !== null && held !== subject)) return false;
+    await this.erase();
+    this.store.markGone();
+    return true;
   }
 
   // Removes an agent with everything that hangs on it, and closes its link sockets.

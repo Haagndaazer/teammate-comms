@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { uuidv5 } from "../src/auth";
 import { hmacHex } from "../src/signed";
 import { challenge, checkAddress, deliver, proofOf, WEBHOOK } from "../src/webhook";
-import { authorizeUrl, exchange, type Fetcher } from "../src/workos";
+import { createApp } from "../src/app";
+import type { StageEnv } from "../src/stage";
+import { authorizeUrl, deletedUser, EVENT, exchange, type Fetcher } from "../src/workos";
 
 const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("=", "")}.s`;
 const replying = (status: number, body: unknown): Fetcher => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
@@ -102,5 +104,71 @@ describe("wake requests", () => {
     expect(await challenge(replying(500, proof), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
     expect(await challenge(replying(200, "x".repeat(WEBHOOK.challengeBytes) + proof), "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
     expect(await challenge(async () => { throw new Error("down"); }, "https://h.example.com/", "s", "tok-123", 0)).toBe(false);
+  });
+});
+
+describe("WorkOS saying a user was deleted", () => {
+  const SECRET = "whsec_test";
+  const NOW = 1_800_000_000_000;
+  const body = JSON.stringify({ event: "user.deleted", id: "event_1", data: { object: "user", id: "user_01ABC", email: "me@example.com" } });
+  const signed = async (text: string, at = NOW, secret = SECRET) => `t=${at}, v1=${await hmacHex(secret, `${at}.${text}`)}`;
+
+  it("accepts only a body signed with the secret, at about the present time", async () => {
+    expect(await deletedUser(body, await signed(body), SECRET, NOW)).toBe("user_01ABC");
+    expect(await deletedUser(body, (await signed(body)).replace(", ", ","), SECRET, NOW)).toBe("user_01ABC");
+    expect(await deletedUser(body, await signed(body), SECRET, NOW + EVENT.toleranceMs)).toBe("user_01ABC");
+    expect(await deletedUser(body, await signed(body), SECRET, NOW + EVENT.toleranceMs + 1)).toBeNull();
+    expect(await deletedUser(body, await signed(body), SECRET, NOW - EVENT.toleranceMs - 1)).toBeNull();
+    expect(await deletedUser(body + " ", await signed(body), SECRET, NOW)).toBeNull();
+    expect(await deletedUser(body, await signed(body, NOW, "other"), SECRET, NOW)).toBeNull();
+    expect(await deletedUser(body, await signed(body), undefined, NOW)).toBeNull();
+    expect(await deletedUser(body, await signed(body), "", NOW)).toBeNull();
+    expect(await deletedUser(body, null, SECRET, NOW)).toBeNull();
+    expect(await deletedUser(body, "t=abc, v1=def", SECRET, NOW)).toBeNull();
+    expect(await deletedUser(body, `v1=${"0".repeat(64)}`, SECRET, NOW)).toBeNull();
+  });
+
+  it("acts on a deleted user only", async () => {
+    for (const other of [
+      JSON.stringify({ event: "user.updated", data: { id: "user_01ABC" } }),
+      JSON.stringify({ event: "user.deleted", data: { id: "bad id!" } }),
+      JSON.stringify({ event: "user.deleted", data: {} }),
+      JSON.stringify({ event: "user.deleted" }),
+      "not json", "null", "[]",
+    ]) expect(await deletedUser(other, await signed(other), SECRET, NOW)).toBe("other");
+  });
+
+  it("serves the address: erases the matching account, and answers ok to any other signed event", async () => {
+    const ORIGIN = "https://staging.teammatecomms.app";
+    const ISSUER = "https://issuer.example.com";
+    const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: ISSUER, WORKOS_WEBHOOK_SECRET: SECRET };
+    const gone: string[] = [];
+    const app = createApp({
+      keysFor: () => { throw new Error("not used"); },
+      serveMcp: async () => new Response("mcp"),
+      serveLink: async () => new Response("link"),
+      userDeleted: async (_env, account, subject) => { gone.push(`${account} ${subject}`); },
+    });
+    const post = async (text: string, header: string | null, with_: StageEnv = env, method = "POST") => {
+      const answer = await app(new Request(`${ORIGIN}/hooks/workos`, {
+        method, body: method === "POST" ? text : undefined, headers: header ? { "workos-signature": header } : {},
+      }), with_, {} as ExecutionContext);
+      return answer.status;
+    };
+    const fresh = async (text: string) => signed(text, Date.now());
+    expect(await post(body, await fresh(body))).toBe(200);
+    expect(gone).toEqual([`${await uuidv5(`${ISSUER}|user_01ABC`)} user_01ABC`]);
+    const updated = JSON.stringify({ event: "user.updated", data: { id: "user_01ABC" } });
+    expect(await post(updated, await fresh(updated))).toBe(200);
+    expect(gone).toHaveLength(1);
+    expect(await post(body, await signed(body, Date.now(), "other"))).toBe(401);
+    expect(await post(body, null)).toBe(401);
+    expect(await post(body, await signed(body, Date.now() - EVENT.toleranceMs - 60_000))).toBe(401);
+    const big = "x".repeat(EVENT.bodyMax + 10);
+    expect(await post(big, await fresh(big))).toBe(401);
+    expect(await post(body, await fresh(body), { ...env, WORKOS_WEBHOOK_SECRET: undefined })).toBe(503);
+    expect(await post(body, await fresh(body), { ...env, AUTH_ISSUER: "" })).toBe(503);
+    expect(await post("", null, env, "GET")).toBe(405);
+    expect(gone).toHaveLength(1);
   });
 });

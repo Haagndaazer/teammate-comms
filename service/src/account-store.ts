@@ -308,6 +308,15 @@ export class AccountStore {
     this.sql.exec("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, String(value));
   }
 
+  // Set once the person no longer exists at the sign-in provider: the account stays empty for good.
+  markGone(): void {
+    this.setMeta("gone", this.now());
+  }
+
+  gone(): boolean {
+    return this.meta("gone") > 0;
+  }
+
   private bump(key: string, by: number): void {
     if (by) this.setMeta(key, Math.max(0, this.meta(key) + by));
   }
@@ -494,6 +503,7 @@ export class AccountStore {
     version = "",
     signin: string | null = null,
   ): { agent: string; replaced: boolean; news_from: string | null; temporary: boolean; evict?: string; first?: boolean } | (Refusal & { takeover?: { agent: string; born: number } }) {
+    if (this.gone()) return { error: "this account was deleted" };
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       return { error: "name must be 1 to 32 letters, digits, underscores or dashes, starting with a letter or digit" };
     }
@@ -1270,6 +1280,7 @@ export class AccountStore {
     id: unknown, about: { kind?: unknown; client?: unknown; subject?: unknown; label?: unknown; place?: unknown },
   ): { revoked: boolean; fresh: boolean; first: boolean } {
     if (typeof id !== "string" || !SIGNIN_ID.test(id)) return { revoked: false, fresh: false, first: false };
+    if (this.gone()) return { revoked: true, fresh: false, first: false };
     return this.transaction(() => {
       const now = this.now();
       const subject = clip(about.subject, 128);

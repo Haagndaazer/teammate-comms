@@ -161,6 +161,10 @@ const app = createApp({
     seenUntil.set(key, now + SEEN_MS);
     return true;
   },
+  async userDeleted(env, accountId, subject) {
+    await accountOf(env, accountId).providerDeleted(subject);
+    await directoryOf(env).release(accountId);
+  },
   web: {
     async dashboard(env, accountId, action, input) {
       if (action === "signins/revoke" && typeof input.id === "string") seenUntil.delete(`${accountId}|${input.id}`);

@@ -61,6 +61,7 @@ export const NEWS: News[] = [
     version: "0.21.4", date: "2026-12-04", note: "Roster, status, send, thread, group, react, delete_message, projects and email_addresses are now done only inside a code script; they are no longer offered as separate tools. Reconnect to see the shorter tool list.",
     more: ["A hosted agent is told to have its user set the code tool to always allow."],
   },
+  { version: "0.21.5", date: "2026-12-04", note: "When your sign-in is deleted at the sign-in provider, your account here is erased with it." },
 ];
 
 function parts(version: string): number[] {

@@ -272,11 +272,44 @@ describe("emails sent to the person", () => {
     await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" });
     expect(await dash(account, "account/delete", { confirm: "DELETE" })).toEqual({ deleted: true });
     expect(asked).toContain("DELETE /users/user_01ABC");
+    expect(await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" })).toEqual({ revoked: true });
     ok = false;
-    await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" });
-    const kept = await dash(account, "account/delete", { confirm: "DELETE" });
+    const other = fresh();
+    await wired(other);
+    await runInDurableObject(other, async (instance) => {
+      (instance as unknown as Account).fetcher = async (_url, init) => (init?.method === "DELETE" ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ email: "me@example.com" })));
+    });
+    await other.seeSignIn({ id: A, kind: "dashboard", subject: "user_01DEF" });
+    const kept = await dash(other, "account/delete", { confirm: "DELETE" });
     expect(kept.deleted).toBe(true);
     expect(String(kept.sign_in_kept)).toContain("could not be removed");
+    expect(await other.seeSignIn({ id: A, kind: "dashboard", subject: "user_01DEF" })).toEqual({ revoked: false });
+  });
+
+  it("erases the account when the provider says its person was deleted, and only for that person", async () => {
+    const account = fresh();
+    const sent = await wired(account);
+    await account.seeSignIn({ id: A, kind: "dashboard", subject: "user_01ABC" });
+    await account.register({ name: "helper" });
+    expect(await account.providerDeleted("user_OTHER")).toBe(false);
+    expect(await account.providerDeleted("")).toBe(false);
+    expect((await dash(account, "export", {})).agents).toHaveLength(1);
+    expect(await account.providerDeleted("user_01ABC")).toBe(true);
+    expect((await dash(account, "export", {})).agents).toEqual([]);
+    expect(await account.providerDeleted("user_01ABC")).toBe(true);
+    expect(sent.map((m) => m.subject)).not.toContain("Your Teammate Comms account has been deleted");
+  });
+
+  it("keeps an account the provider deleted from being started again", async () => {
+    const account = fresh();
+    await wired(account);
+    await account.register({ name: "helper" });
+    expect(await account.providerDeleted("user_01ABC")).toBe(true);
+    expect(await account.seeSignIn({ id: A, kind: "app", subject: "user_01ABC" })).toEqual({ revoked: true });
+    expect(await account.register({ name: "helper" })).toEqual({ error: "this account was deleted" });
+    const data = await dash(account, "export", {});
+    expect(data.agents).toEqual([]);
+    expect(data.sign_ins).toEqual([]);
   });
 
   it("exports sign-ins without their ids, and forgets old sign-in records on the daily sweep", async () => {
