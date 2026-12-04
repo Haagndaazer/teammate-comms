@@ -410,3 +410,18 @@ Colton's rulings: Code Mode goes to production without the plain copies of the s
 Live check: a script set the status, read the roster and messaged the three other agents. A session that has not reconnected and calls a removed tool gets the MCP layer's own "Tool status not found", which does not say to reconnect or use a script.
 
 Still to build before launch: failure alerts, account removal when WorkOS deletes a user, a tried restore procedure.
+
+### Account removal when WorkOS deletes a user, 2026-12-04 (service 0.21.5)
+
+| Part | Built |
+|---|---|
+| Address | `POST /hooks/workos`, answers "not set up" until `WORKOS_WEBHOOK_SECRET` is pushed |
+| Check | `WorkOS-Signature` header, HMAC SHA-256 of `<t>.<body>` with the endpoint's secret, compared in constant time; accepted for 4 days so WorkOS's 3 days of retries are not refused |
+| Action on `user.deleted` | The account for that user id is erased as the dashboard's delete does it, and its username is held. No email is sent. Any other signed event is answered ok and ignored |
+| Marker | An account whose person is gone at WorkOS (this path, or a dashboard delete that removed the WorkOS user) is marked deleted: sign-ins are refused and no agent can register, so a token still valid for a few minutes cannot start it again |
+
+Review found and fixed before deploy: the username was released only if the erase reported work, so a failed release was never retried (now always released); an account with no stored user id was skipped (now erased); a still-valid token could recreate the account after the erase (the marker); a 5-minute acceptance window could refuse WorkOS's own retries (now 4 days, safe because acting twice changes nothing).
+
+Not yet known: whether deleting a user through the WorkOS API sends `user.deleted` (the docs do not say). To be seen in the staging test. Waiting on Colton: add the endpoint in the WorkOS staging dashboard and save its secret as field `webhook-secret` of item `workos` in the staging vault; then `node scripts/push-secrets.mjs staging`.
+
+Colton's other rulings today: no uptime check; no restore procedure for now; the goal is only `whoami` and `register` outside scripts (change list to be brought to him first).
