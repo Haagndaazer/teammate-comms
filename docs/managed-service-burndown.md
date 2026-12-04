@@ -393,3 +393,5 @@ With Colton present, the hosted agent reran the four steps that had expired. All
 The full battery has now passed from Claude Code, Codex and the hosted agent. Still unexplained: why the hosting platform held script writes for approval when its user was away and not when he was present.
 
 Explained by Colton: the hosting platform asked him for approval once during the rerun, he approved, and the remaining script calls ran without asking. So the platform asks its user once per run before a script that writes, and the plain tools are not held. With its user away, a hosted agent can read by script but can send only with the plain tools.
+
+Corrected by Colton: the approval on the hosting platform is a one-time choice. He set the `code` tool to always approve, and script sends then ran without asking. So the hold is not per run: a hosted agent's user must allow the `code` tool once, and until they do, script writes wait for approval and expire while plain tools pass. Setup guidance for hosted agents should tell the user to do this.
