@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import type { Outcome } from "../src/email-store";
 import { fileAddress } from "../src/files";
-import { forgetMisses, receiveMail, usernameOf, type Parsed } from "../src/mail-in";
+import { forgetMisses, receiveMail, RetryLater, usernameOf, type Parsed } from "../src/mail-in";
 import type { StageEnv } from "../src/stage";
 
 const DOMAIN = "staging.teammatecomms.app";
@@ -105,7 +105,7 @@ describe("the mail handler", () => {
     const one = message(`ada-colton@${DOMAIN}`);
     await receiveMail(one.message, refused.parts);
     expect(one.state.rejected).toBe("the sender could not be verified");
-    await expect(receiveMail(message(`ada-colton@${DOMAIN}`).message, parts({ retry: "rate" }).parts)).rejects.toThrow("retry");
+    await expect(receiveMail(message(`ada-colton@${DOMAIN}`).message, parts({ retry: "rate" }).parts)).rejects.toBeInstanceOf(RetryLater);
     const big = parts({ reject: "the message is too large for this mailbox" });
     const two = message(`ada-colton@${DOMAIN}`, 16 * 1024 * 1024);
     await receiveMail(two.message, big.parts);

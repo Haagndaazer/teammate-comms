@@ -1,6 +1,9 @@
 import PostalMime from "postal-mime";
 import { MAIL, validUsername, type Outcome } from "./email-store";
 
+// Thrown when a mailbox is full or over its rate: the sending server tries again, and nothing is wrong with the service.
+export class RetryLater extends Error {}
+
 export interface InboundMessage {
   to: string;
   from?: string;
@@ -140,7 +143,7 @@ export async function receiveMail(message: InboundMessage, parts: MailParts): Pr
   const body = small ? await (parts.parse ?? parseMime)(message.raw) : empty;
   const outcome = await parts.receive(account, { to: message.to, rawSize: message.rawSize, ...body });
   if ("reject" in outcome) return message.setReject(outcome.reject);
-  if ("retry" in outcome) throw new Error(`mailbox asks the sender to retry: ${outcome.retry}`);
+  if ("retry" in outcome) throw new RetryLater(`mailbox asks the sender to retry: ${outcome.retry}`);
 }
 
 export const forgetMisses = () => misses.clear();

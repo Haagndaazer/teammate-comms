@@ -1,3 +1,4 @@
+import { reportFailure, type Failure } from "./alerts";
 import { DurableObject } from "cloudflare:workers";
 import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
 import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
@@ -244,6 +245,20 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return this.mail.uploadSize(await sha256(ticket));
   }
 
+  async operatorNotice(agent: string, text: string): Promise<boolean> {
+    const name = this.store.hasAgent(agent);
+    if (!name) return false;
+    const body = `SERVICE ALERT, sent by the service itself to you as the operator's agent. Tell your user.\n${String(text ?? "").slice(0, 4_000)}`;
+    if (this.store.systemPost("notice", EMAIL_SENDER, body, name, false, null) === null) return false;
+    this.tell(name);
+    return true;
+  }
+
+  private failed(kind: Failure, e?: unknown): void {
+    console.error(`${kind} failed`, e instanceof Error ? e.name : "error");
+    this.ctx.waitUntil(reportFailure(this.env, kind));
+  }
+
   // Mail to an operator mailbox, handed to one agent of the operator's own account. false when it was not delivered.
   async operatorMail(agent: string, mail: { box: string; from: string; subject: string; text: string }): Promise<boolean> {
     const name = this.store.hasAgent(agent);
@@ -386,7 +401,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
     try {
       await via.sender.send({ ...mail, to });
       return "sent";
-    } catch {
+    } catch (e) {
+      this.failed("send_email", e);
       return "failed";
     }
   }
@@ -405,7 +421,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       } while (this.flushAgain);
       await this.arm();
     } catch (e) {
-      console.error("notice email failed", e instanceof Error ? e.name : "error");
+      this.failed("notice_email", e);
     } finally {
       this.flushing = false;
     }
@@ -847,13 +863,13 @@ export class Account extends DurableObject<Record<string, unknown>> {
       for (const name of this.store.userTick()) this.tell(name);
     } catch (e) {
       failed = true;
-      console.error("status notice failed", e instanceof Error ? e.name : "error");
+      this.failed("status_notice", e);
     }
     try {
       for (const name of this.store.idleTemps()) this.discard(name, "this temporary agent was idle too long");
     } catch (e) {
       failed = true;
-      console.error("temporary agent sweep failed", e instanceof Error ? e.name : "error");
+      this.failed("temp_sweep", e);
     }
     try {
       const due = this.store.dueWakes();
@@ -865,7 +881,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       });
     } catch (e) {
       failed = true;
-      console.error("wake request failed", e instanceof Error ? e.name : "error");
+      this.failed("wake", e);
     }
     try {
       const due = this.store.sweepAt();
@@ -877,7 +893,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
       }
     } catch (e) {
       failed = true;
-      console.error("sweep failed", e instanceof Error ? e.name : "error");
+      this.failed("sweep", e);
     }
     try {
       await this.flushNotices();

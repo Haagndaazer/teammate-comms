@@ -1,11 +1,12 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import { Account, LINK } from "./account";
+import { Alerts, reportFailure } from "./alerts";
 import { Directory, SendCap } from "./directory";
 import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import { fileAddress } from "./files";
-import { receiveMail, type InboundMessage } from "./mail-in";
+import { receiveMail, RetryLater, type InboundMessage } from "./mail-in";
 import { describeRequest } from "./signin";
 import { welcome } from "./readme";
 import { readStage } from "./stage";
@@ -15,10 +16,11 @@ import { codeParts } from "./code-mode";
 import { buildCodeServer, buildServer, type AccountApi } from "./tools";
 import type { Caller } from "./account";
 
-export { Account, Directory, SendCap };
+export { Account, Alerts, Directory, SendCap };
 
 export interface Env extends StageEnv {
   ACCOUNT: DurableObjectNamespace<Account>;
+  ALERTS?: DurableObjectNamespace<Alerts>;
   ASSETS?: { fetch(request: Request): Promise<Response> };
   DIRECTORY: DurableObjectNamespace<Directory>;
   LOADER?: unknown;
@@ -206,20 +208,36 @@ const app = createApp({
 });
 
 export default {
-  fetch: app,
-  async email(message: InboundMessage, env: Env) {
-    const stage = readStage(env);
-    if ("error" in stage || !env.MAIL_DOMAIN) return message.setReject("this address does not accept mail");
-    const operator = env.OPERATOR_ACCOUNT && env.OPERATOR_INBOX ? { account: env.OPERATOR_ACCOUNT, agent: env.OPERATOR_INBOX } : null;
-    await receiveMail(message, {
-      operator: {
-        forwardTo: env.OPERATOR_FORWARD || undefined,
-        deliver: operator ? (mail) => accountOf(env, operator.account).operatorMail(operator.agent, mail) : undefined,
-      },
-      domain: env.MAIL_DOMAIN,
-      lookup: (username) => directoryOf(env).lookup(username),
-      knows: (account, to) => accountOf(env, account).emailKnows(to),
-      receive: (account, mail) => accountOf(env, account).emailReceive(mail),
-    });
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    try {
+      return await app(request, env, ctx);
+    } catch (e) {
+      ctx.waitUntil(reportFailure(env, "request"));
+      throw e;
+    }
+  },
+  async email(message: InboundMessage, env: Env, ctx: ExecutionContext) {
+    try {
+      await mailIn(message, env);
+    } catch (e) {
+      if (!(e instanceof RetryLater)) ctx.waitUntil(reportFailure(env, "mail_in"));
+      throw e;
+    }
   },
 } satisfies ExportedHandler<Env>;
+
+async function mailIn(message: InboundMessage, env: Env): Promise<void> {
+  const stage = readStage(env);
+  if ("error" in stage || !env.MAIL_DOMAIN) return message.setReject("this address does not accept mail");
+  const operator = env.OPERATOR_ACCOUNT && env.OPERATOR_INBOX ? { account: env.OPERATOR_ACCOUNT, agent: env.OPERATOR_INBOX } : null;
+  await receiveMail(message, {
+    operator: {
+      forwardTo: env.OPERATOR_FORWARD || undefined,
+      deliver: operator ? (mail) => accountOf(env, operator.account).operatorMail(operator.agent, mail) : undefined,
+    },
+    domain: env.MAIL_DOMAIN,
+    lookup: (username) => directoryOf(env).lookup(username),
+    knows: (account, to) => accountOf(env, account).emailKnows(to),
+    receive: (account, mail) => accountOf(env, account).emailReceive(mail),
+  });
+}

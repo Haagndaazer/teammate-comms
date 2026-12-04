@@ -46,6 +46,10 @@
       {
         "name": "SENDCAP",
         "class_name": "SendCap"
+      },
+      {
+        "name": "ALERTS",
+        "class_name": "Alerts"
       }
     ]
   },
@@ -66,6 +70,12 @@
       "tag": "v3",
       "new_sqlite_classes": [
         "SendCap"
+      ]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": [
+        "Alerts"
       ]
     }
   ],
