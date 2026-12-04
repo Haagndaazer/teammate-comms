@@ -27,11 +27,11 @@
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
     "MAIL_DOMAIN": "teammatecomms.app",
-    "MCP_MODE": "plain",
+    "MCP_MODE": "code",
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
     "OPERATOR_ACCOUNT": "",
     "OPERATOR_INBOX": "",
-    "SIGNIN_RULES": "observe"
+    "SIGNIN_RULES": "enforce"
   },
   "durable_objects": {
     "bindings": [

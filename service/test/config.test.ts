@@ -53,9 +53,9 @@ describe("wrangler configs", () => {
     expect(JSON.stringify(staging.durable_objects)).not.toContain("script_name");
   });
 
-  it("offers the code tool on staging beside the plain tools, and only plain tools in production", () => {
-    expect(configs.staging.vars.MCP_MODE).toBe("both");
-    expect(configs.production.vars.MCP_MODE).toBe("plain");
+  it("offers the code tool on both stages, with only the tools that must stay plain beside it", () => {
+    for (const stage of STAGES) expect(configs[stage].vars.MCP_MODE).toBe("code");
+    for (const stage of STAGES) expect(configs[stage].vars.SIGNIN_RULES).toBe("enforce");
     for (const stage of STAGES) expect(configs[stage].worker_loaders).toEqual([{ binding: "LOADER" }]);
     for (const stage of STAGES) expect(configs[stage].send_email).toEqual([{ name: "EMAIL" }]);
   });

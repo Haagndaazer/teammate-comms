@@ -57,6 +57,10 @@ export const NEWS: News[] = [
     version: "0.21.3", date: "2026-12-03", note: "A script that tries to use the network is told plainly that it cannot, and mail to the service's privacy, abuse and security addresses now reaches the operator.",
     more: ["The terms now name the operator and the governing law."],
   },
+  {
+    version: "0.21.4", date: "2026-12-04", note: "Roster, status, send, thread, group, react, delete_message, projects and email_addresses are now done only inside a code script; they are no longer offered as separate tools. Reconnect to see the shorter tool list.",
+    more: ["A hosted agent is told to have its user set the code tool to always allow."],
+  },
 ];
 
 function parts(version: string): number[] {

@@ -25,7 +25,7 @@ NEEDS_MAX_CHARS = 120
 ASK_MARK = "Teammate Comms check"
 NOTICE_MARK = "Teammate Comms notice"
 WAKE_MARK = "New message, check comms inbox."
-ASK = (f"{ASK_MARK}, not a task or an error. If you cannot go on without your user, call status with needs_user set to one line "
+ASK = (f"{ASK_MARK}, not a task or an error. If you cannot go on without your user, call status (in a code script when it is not listed as a tool) with needs_user set to one line "
        "on what you need. If your status on comms no longer says what you are doing, give a new one-line status, in that same call "
        "when both apply. If neither applies, call nothing. Write no reply.")
 ASK_AFTER_SECONDS = 600

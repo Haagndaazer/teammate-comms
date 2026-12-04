@@ -601,7 +601,7 @@ export class AccountStore {
     const row = this.rows("SELECT status, temp FROM agents WHERE name = ?", agent)[0];
     if (!row) return {};
     const steps = [
-      row.status === null && Number(row.temp) === 0 ? "Set a one-line status now with status." : null,
+      row.status === null && Number(row.temp) === 0 ? "Set a one-line status now with status. status and projects are functions of a code script when they are not listed as tools." : null,
       this.unread(agent).unread > 0 ? "You have unread mail: call inbox now." : null,
     ].filter(Boolean);
     return steps.length ? { next: steps.join(" ") } : {};
@@ -614,13 +614,13 @@ export class AccountStore {
     if (row.project === null) {
       if (Number(row.placed) === 1) return {};
       if (this.count("SELECT COUNT(*) AS n FROM projects") >= LIMITS.projects) {
-        return { project_setup: "You are in no project. Call projects with action list to see whether yours is set up, and join it with status if it is. This account has no room for another project: if yours is missing, tell your user." };
+        return { project_setup: "You are in no project. Call projects (in a code script when it is not listed as a tool) with action list to see whether yours is set up, and join it with status if it is. This account has no room for another project: if yours is missing, tell your user." };
       }
-      return { project_setup: "Do this now, without asking your user: you are in no project. First call projects with action list to see whether yours is already set up. If it is, join it: status with project set to its name. If it is not, create it: projects with action set, a name, a one-line summary, and location set to the repository address (or the folder path when the project is not under version control). Creating it puts you in it." };
+      return { project_setup: "Do this now, without asking your user: you are in no project. First call projects (in a code script when it is not listed as a tool; so is status) with action list to see whether yours is already set up. If it is, join it: status with project set to its name. If it is not, create it: projects with action set, a name, a one-line summary, and location set to the repository address (or the folder path when the project is not under version control). Creating it puts you in it." };
     }
     const project = this.rows("SELECT name, summary FROM projects WHERE name = ?", String(row.project))[0];
     if (project && project.summary === null) {
-      return { project_setup: `Do this now, without asking your user: your project ${String(project.name)} has no summary yet. Give it one: projects with action set, name ${String(project.name)} and a one-line summary.` };
+      return { project_setup: `Do this now, without asking your user: your project ${String(project.name)} has no summary yet. Give it one: projects (in a code script when it is not listed as a tool) with action set, name ${String(project.name)} and a one-line summary.` };
     }
     return {};
   }

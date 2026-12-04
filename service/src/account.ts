@@ -336,7 +336,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
   async codeAllowed(caller: Caller): Promise<Refusal | null> {
     const who = await this.who(caller);
     if (refused(who)) return who;
-    return this.store.allowCode() ? null : { error: "this account has run as many scripts as it may this hour. Use the plain tools, or try again later" };
+    return this.store.allowCode() ? null : { error: "this account has run as many scripts as it may this hour. Try again later" };
   }
 
   async sessionsValidAfter(signIn: string | null = null): Promise<number> {

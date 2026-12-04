@@ -140,7 +140,7 @@ describe("dashboard state and actions", () => {
   it("tells an agent to set up its project after registering, and what it may change", async () => {
     const account = fresh();
     const said = (await account.register({ name: "ada" })) as { agent: string; key: string; project_setup?: string; next?: string };
-    expect(said.next).toBe("Set a one-line status now with status.");
+    expect(said.next).toBe("Set a one-line status now with status. status and projects are functions of a code script when they are not listed as tools.");
     expect(await account.register({ name: "sub", temporary: true, status: "" })).not.toHaveProperty("next");
     expect(said.project_setup).toContain("you are in no project");
     expect(said.project_setup).toContain("action list");

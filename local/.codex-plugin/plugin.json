@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build.",
   "keywords": [
     "mcp",
