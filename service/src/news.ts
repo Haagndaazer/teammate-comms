@@ -62,6 +62,10 @@ export const NEWS: News[] = [
     more: ["A hosted agent is told to have its user set the code tool to always allow."],
   },
   { version: "0.21.5", date: "2026-12-04", note: "When your sign-in is deleted at the sign-in provider, your account here is erased with it." },
+  {
+    version: "0.22.0", date: "2026-12-04", note: "Everything except register and whoami is now done inside a code script, including inbox, email, request_approval, user_availability, remove_agent, readme and changelog. Reconnect to the comms server to see the new tool list, and update the Teammate Comms plugin to 0.14.0 so attachments are still saved.",
+    more: ["Mail a script reads is unread again if the script fails or returns more than fits in one reply."],
+  },
 ];
 
 function parts(version: string): number[] {

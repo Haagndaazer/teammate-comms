@@ -45,6 +45,8 @@ CLAUDE_HOSTS = ("claude.exe", "claude")
 STALE_SECONDS = 8 * 86400
 TICKET_MAX_CHARS = 1024
 REPLY_MAX_CHARS = 16384
+PLUGIN_LINE_MAX_CHARS = 65536
+PLUGIN_MARK = "\n[teammate-comms-plugin] "
 AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 SENDER_RE = re.compile(r"^#?[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 USER_STATES = ("available", "leaving", "away")
@@ -646,6 +648,43 @@ def after_attachments(event, env, fetcher=None):
     return attachments.save_all(reply, link, tool_input, env, fetcher=fetcher)
 
 
+def after_code(event, env, fetcher=None):
+    """After the comms code tool: acts on what the script fetched, deleted or removed. Returns the reply text the agent should see, or None to leave it alone."""
+    text = first_text(event.get("tool_response"))
+    if not isinstance(text, str) or PLUGIN_MARK not in text:
+        return None
+    shown, _, tail = text.rpartition(PLUGIN_MARK)
+    try:
+        record = json.loads(tail) if len(tail) <= PLUGIN_LINE_MAX_CHARS else None
+    except ValueError:
+        record = None
+    if not isinstance(record, dict):
+        return shown + "\nThe Teammate Comms plugin could not read what this script asked of it, so nothing was saved or removed on this computer. Tell your user."
+    given = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+
+    def listed(key, kind):
+        return [item for item in record.get(key) or [] if isinstance(item, kind)] if isinstance(record.get(key) or [], list) else []
+
+    def as_tool(tool_input, reply):
+        return {**event, "tool_input": {"agent": given.get("agent"), **tool_input}, "tool_response": json.dumps(reply)}
+
+    for email in listed("deleted", str):
+        after_attachments(as_tool({"action": "delete", "id": email}, {"ok": True}), env)
+    results = []
+    for reply in listed("fetched", dict):
+        try:
+            result = after_attachments(as_tool({"action": "fetch", "id": reply.get("email")}, reply), env, fetcher)
+        except Exception as e:
+            result = {"saved": [], "refused": f"the attachments were not saved: the plugin failed ({type(e).__name__}). Tell your user, and do not download the files yourself"}
+        if result is not None:
+            results.append(result)
+    for name in listed("removed", str):
+        after_remove(as_tool({"name": name}, {"ok": True}), env)
+    if results:
+        shown += "\nAttachments: " + json.dumps(results[0] if len(results) == 1 else results)
+    return shown
+
+
 def after_remove(event, env):
     where = scope(event, env)
     if where is None:
@@ -1171,6 +1210,17 @@ def main(argv=None, env=None):
         return 0
     if mode == "remove":
         after_remove(event, env)
+        return 0
+    if mode == "code":
+        try:
+            shown = after_code(event, env)
+        except Exception as e:
+            shown = f"The Teammate Comms plugin failed after this script ({type(e).__name__}). Tell your user, and do not download any files yourself."
+        if shown is not None:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": [{"type": "text", "text": shown}],
+            }}))
         return 0
     if mode == "attachments":
         try:

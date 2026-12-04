@@ -108,6 +108,25 @@ describe("messages", () => {
     expect(await account.inbox(ada, {})).toMatchObject({ messages: [] });
   });
 
+  it("makes one inbox read unread again, and only that read", async () => {
+    const account = fresh();
+    const ada = await join(account, "ada");
+    const bob = await join(account, "bob");
+    for (let i = 1; i <= 3; i++) await account.send(ada, { to: "bob", message: `m${i}` });
+    const first = (await account.inbox(bob, { limit: 1 })) as { marked: { at: number; seqs: number[] } };
+    const second = (await account.inbox(bob, { limit: 2 })) as { marked: { at: number; seqs: number[] } };
+    expect(first.marked.seqs).toHaveLength(1);
+    expect(await account.inboxUnread(ada, second.marked)).toEqual({ restored: 0 });
+    expect(await account.inboxUnread(bob, { at: second.marked.at + 1, seqs: second.marked.seqs })).toEqual({ restored: 0 });
+    expect(await account.inboxUnread(bob, { at: second.marked.at, seqs: "all" })).toEqual({ restored: 0 });
+    expect(await account.inboxUnread(bob, second.marked)).toEqual({ restored: 2 });
+    expect(await account.inboxUnread(bob, second.marked)).toEqual({ restored: 0 });
+    expect(await account.roster(bob)).toMatchObject({ unread: 2 });
+    const again = (await account.inbox(bob, {})) as { messages: { message: string }[] };
+    expect(again.messages.map((m) => m.message)).toEqual(["m2", "m3"]);
+    expect(await account.inboxUnread({ agent: "bob", key: "wrong" }, first.marked)).toEqual({ error: BAD_KEY });
+  });
+
   it("refuses bad sends without storing anything", async () => {
     const account = fresh();
     const ada = await join(account, "ada");

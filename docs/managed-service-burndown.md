@@ -442,3 +442,15 @@ A new object, one per stage, counts the service's own failures by kind in one-mi
 Review found and fixed before deploy: a full or rate-limited mailbox would have raised alerts that any outside sender could cause; one row per failure made each report cost grow with the flood (now buckets, at most 480 rows); a failing send was retried on every report (now once a minute).
 
 Not covered: responses the service builds itself with a 5xx status, a wake the receiver refuses, and an outage of the whole Worker (no uptime check, by Colton's ruling). Not yet seen live: the real email and inbox notice, since nothing on staging can be made to fail on demand.
+
+### Only register and whoami outside scripts, 2026-12-04 (service 0.22.0, plugin 0.14.0)
+
+Colton's ruling: every tool except `register` and `whoami` moves into scripts, and the loss of per-tool client permission on `email_send` and `email_attach` is accepted. `inbox`, `request_approval`, `user_availability`, `remove_agent`, `readme`, `changelog` and the four email tools are now script functions only.
+
+- **Mail is not lost to a failed script.** `inbox` still marks what it returns as read. If the script then fails, or returns more than fits in one reply (64,000 characters when it read mail), the service makes those items unread again and says so. If that cannot be done, the agent is told to use `inbox` with `reread: true`.
+- **The plugin acts on scripts.** When a script removes an agent, or fetches or deletes attachments, the `code` reply ends with one line starting `[teammate-comms-plugin]`. The Claude Code plugin's new hook on the `code` tool reads it, saves or removes files, forgets the session link when the agent removed itself, and shows the agent the script's reply plus where files were saved. The script itself never sees download addresses. A script that fails gets no addresses at all and is told to fetch again. At most 4 fetches a script.
+- The mark is removed from anything a script returns, throws or logs, so the line cannot be forged.
+
+Review found and fixed before deploy: the test for a cut reply compared lengths and missed a cut just over the limit; the first mail limit (200,000 characters) was above what Claude Code passes through; a failed script would have shown download addresses if the plugin's hook does not run for failed calls; many fetches in one script could make the plugin line too long to read.
+
+Left as is: a script that reads mail and returns none of it leaves that mail read (`reread: true` gets it back); after mail is made unread again the plugin does not wake for it a second time, it only reminds; Codex has no attachment hook, as before.

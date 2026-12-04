@@ -794,6 +794,14 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return { ...page, wake_linked: this.linked(who.agent), user: this.store.user().state };
   }
 
+  async inboxUnread(caller: Caller, input: { at?: unknown; seqs?: unknown }) {
+    const who = await this.who(caller);
+    if (refused(who)) return who;
+    const restored = this.store.unreadAgain(who.agent, input?.at, input?.seqs);
+    if (restored) this.tell(who.agent);
+    return { restored };
+  }
+
   async remove(caller: Caller, input: { name?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;

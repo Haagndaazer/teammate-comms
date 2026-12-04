@@ -98,6 +98,7 @@ const app = createApp({
       userAvailability: (caller, input) => stub.userAvailability(me(caller), input),
       projects: (caller, input) => stub.projects(me(caller), input),
       emailAddresses: (caller) => stub.emailAddresses(me(caller)),
+      inboxUnread: (caller, input) => stub.inboxUnread(me(caller), input),
       emailSend: (caller, input) => stub.emailSend(me(caller), input),
       async emailAttach(caller, input) {
         const done = (await stub.emailAttach(me(caller), input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };

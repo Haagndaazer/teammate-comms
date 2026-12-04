@@ -376,6 +376,23 @@ def test_attachments():
         attachments.sweep(env, now=lambda: time.time() + attachments.KEEP_SECONDS + 60)
         check(not folder_for_email.exists(), "and they are cleared after fourteen days")
 
+        def code(text, agent="ada"):
+            return hooks.after_code({"session_id": "s1", "tool_input": {"agent": agent, "code": "x"}, "tool_response": [{"type": "text", "text": text}]}, env,
+                                    fetcher=lambda url, limit: bad if url.endswith("t3") else good)
+
+        mark = hooks.PLUGIN_MARK
+        check(code('{"ok":true}') is None, "a script reply with nothing for the plugin is left alone")
+        shown = code('{"files":1}' + mark + json.dumps({"fetched": [reply(files=reply()["files"][:1])]}))
+        check(shown.startswith('{"files":1}' + chr(10) + "Attachments: ") and "Quote.pdf" in shown and folder_for_email.is_dir() and "/dl/" not in shown and mark not in shown,
+              f"files a script fetched are saved, and the agent sees the script's reply and the saved paths only: {shown}")
+        shown = code("x" + mark + json.dumps({"fetched": [reply()]}), agent="Bob")
+        check("refused" in shown and "/dl/" not in shown, f"nothing is saved for a script run under another agent's name: {shown}")
+        shown = code("done" + mark + json.dumps({"deleted": [email], "removed": ["Bob"]}))
+        check(shown == "done" and not folder_for_email.exists() and hooks.Store(env).load("s1") is not None, "a script's delete removes the saved copies, and removing another agent keeps this session's link")
+        shown = code("x" + mark + "{not json")
+        check(shown.startswith("x" + chr(10)) and "could not read" in shown and mark not in shown, f"a plugin line that cannot be read is explained: {shown}")
+        check(code("bye" + mark + json.dumps({"removed": ["ADA"]})) == "bye" and hooks.Store(env).load("s1") is None, "a script that removes its own agent forgets this session's link")
+
 
 def test_subagents():
     check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")

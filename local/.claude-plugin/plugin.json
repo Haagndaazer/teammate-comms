@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.13.2",
+  "version": "0.14.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -38,6 +38,16 @@
             "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" attachments",
             "timeout": 180,
             "statusMessage": "Saving attachments"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_teammate-comms-next_comms__code",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" code",
+            "timeout": 180
           }
         ]
       },

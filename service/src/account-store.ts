@@ -993,7 +993,7 @@ export class AccountStore {
     });
   }
 
-  inbox(agent: string, limit: unknown, reread: unknown = false): { messages: Item[]; more: boolean; unread: number; quiet_unread: number } | Refusal {
+  inbox(agent: string, limit: unknown, reread: unknown = false): { messages: Item[]; more: boolean; unread: number; quiet_unread: number; marked?: { at: number; seqs: number[] } } | Refusal {
     const size = limit === undefined || limit === null ? LIMITS.inboxPage : limit;
     if (!Number.isInteger(size) || (size as number) < 1 || (size as number) > LIMITS.inboxPage) {
       return { error: `limit must be a whole number from 1 to ${LIMITS.inboxPage}` };
@@ -1023,7 +1023,18 @@ export class AccountStore {
         : Math.max(0, ...rows.filter((r) => Number(r.hushed) === 0).map((r) => Number(r.seq)));
       if (reached > 0) this.sql.exec("UPDATE agents SET read_seq = MAX(read_seq, ?) WHERE name = ?", reached, agent);
       const all = this.unreadAll(agent);
-      return { messages: this.items(rows), more: all > 0, unread: loud, quiet_unread: all - loud };
+      return { messages: this.items(rows), more: all > 0, unread: loud, quiet_unread: all - loud, marked: { at: now, seqs: rows.map((r) => Number(r.seq)) } };
+    });
+  }
+
+  unreadAgain(agent: string, at: unknown, seqs: unknown): number {
+    if (!Number.isInteger(at) || !Array.isArray(seqs) || seqs.length > LIMITS.inboxPage || !seqs.every((n) => Number.isInteger(n))) return 0;
+    return this.transaction(() => {
+      let back = 0;
+      for (const seq of seqs as number[]) {
+        back += this.rows("UPDATE deliveries SET read_at = NULL WHERE seq = ? AND recipient = ? AND read_at = ? RETURNING seq", seq, agent, at as number).length;
+      }
+      return back;
     });
   }
 
