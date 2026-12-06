@@ -77,3 +77,15 @@ describe("wrangler configs", () => {
     expect(text.replaceAll("staging.teammatecomms.app", "").replace(mail, "")).not.toContain("teammatecomms.app");
   });
 });
+
+describe("the skill the service points to", () => {
+  it("is the version the plugin ships and the skill file names", async () => {
+    const { SKILL_VERSION, skill } = await import("../src/skill");
+    const local = resolve(root, "..", "local");
+    expect(JSON.parse(readFileSync(resolve(local, ".claude-plugin/plugin.json"), "utf8")).version).toBe(SKILL_VERSION);
+    expect(JSON.parse(readFileSync(resolve(local, ".codex-plugin/plugin.json"), "utf8")).version).toBe(SKILL_VERSION);
+    expect(readFileSync(resolve(local, "skills/teammate-comms/SKILL.md"), "utf8").trimEnd().split("\n").pop()).toContain(`Skill version ${SKILL_VERSION}.`);
+    expect(skill("staging").link).toContain("/main/local/skills/teammate-comms/SKILL.md");
+    expect(skill("production").link).toContain("/production/local/");
+  });
+});

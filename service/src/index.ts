@@ -10,6 +10,7 @@ import { receiveMail, RetryLater, type InboundMessage } from "./mail-in";
 import { describeRequest } from "./signin";
 import { welcome } from "./readme";
 import { readStage } from "./stage";
+import { SKILL_NOTE } from "./skill";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
 import { codeParts } from "./code-mode";
@@ -71,6 +72,7 @@ const app = createApp({
           const { latest: _latest, ...rest } = shown as typeof shown & { latest?: unknown };
           return {
             ...rest,
+            skill: SKILL_NOTE,
             wake_linked: hosted.woken,
             wake: hosted.woken
               ? undefined

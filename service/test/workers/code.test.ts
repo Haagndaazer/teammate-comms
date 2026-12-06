@@ -43,7 +43,7 @@ describe("the tool list in Code Mode", () => {
     expect([...PLAIN_TOOLS].sort()).toEqual(["register", "whoami"]);
     expect(scripted(defs).map((d) => d.name).sort()).toEqual([
       "changelog", "delete_message", "email_addresses", "email_attach", "email_attachments", "email_send", "group", "inbox", "projects",
-      "react", "readme", "remove_agent", "request_approval", "roster", "send", "status", "thread", "user_availability",
+      "react", "readme", "remove_agent", "request_approval", "roster", "send", "skill", "status", "thread", "user_availability",
     ]);
     expect(new Set(names).size).toBe(names.length);
   });
