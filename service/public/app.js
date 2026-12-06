@@ -136,7 +136,7 @@ function confirmRow(a, expiry) {
       el("button", { type: "button", text: "Only this one message", disabled: "", ...wait, on: { click: decide({ approve: true, only: true }) } }),
     ]
     : [el("button", { type: "button", class: "primary", text: "Yes, I asked for this", disabled: "", ...wait, on: { click: decide({ approve: true }) } })];
-  const row = el("div", { class: "row" }, [
+  const row = el("div", { class: "row stack" }, [
     el("div", { class: "body" }, [
       el("div", { class: "title", text: a.sentence }),
       el("div", { class: "soft small", id: `expires-${a.id}`, text: expiry(a) }),
@@ -144,8 +144,10 @@ function confirmRow(a, expiry) {
       quote,
       a.consequence ? el("div", { class: "soft small", text: a.consequence }) : null,
     ]),
-    ...yes,
-    el("button", { type: "button", text: "That was not from me", disabled: "", on: { click: decide({ approve: false }) } }),
+    el("div", { class: "actions" }, [
+      ...yes,
+      el("button", { type: "button", text: "That was not from me", disabled: "", on: { click: decide({ approve: false }) } }),
+    ]),
   ]);
   if (!a.quote_gone) {
     call(`/api/approval/${a.id}`).then((full) => {
@@ -177,7 +179,7 @@ function approvalRow(a, expiry) {
   const address = el("input", { type: "url", maxlength: "500", placeholder: "https:// webhook address", "aria-label": "Webhook address" });
   const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "its key, as copied", "aria-label": "Webhook key" });
   const details = (a.details || []).map((d) => `${d.label}: ${d.value}`).join(" · ");
-  return el("div", { class: "row" }, [
+  return el("div", { class: "row stack" }, [
     el("div", { class: "body" }, [
       el("div", { class: "title", text: a.sentence }),
       el("div", { class: "soft small", id: `expires-${a.id}`, text: expiry(a) }),
@@ -185,10 +187,12 @@ function approvalRow(a, expiry) {
       a.consequence ? el("div", { class: "soft small", text: a.consequence }) : null,
       a.supply ? el("div", { class: "fields" }, [el("label", { class: "field" }, [address]), el("label", { class: "field" }, [key])]) : null,
     ]),
+    el("div", { class: "actions" }, [
     el("button", { type: "button", class: "primary", text: "Approve", disabled: "", on: { click: async () => {
       showSecret(await act("/api/approvals/decide", a.supply ? { id: a.id, approve: true, address: address.value.trim(), key: key.value } : { id: a.id, approve: true }));
     } } }),
     el("button", { type: "button", text: "Deny", disabled: "", on: { click: () => act("/api/approvals/decide", { id: a.id, approve: false }) } }),
+    ]),
   ]);
 }
 

@@ -137,7 +137,7 @@ export function describeApproval(kind: string, payload: unknown, requestedBy: st
         { label: "Sent", value: typeof c.at === "number" ? new Date(c.at).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "unknown" },
       ],
       consequence:
-        `Read the message below. If it is what you asked for, confirm it and ${c.to} is told it is your own request. ` +
+        `Read the message above. If it is what you asked for, confirm it and ${c.to} is told it is your own request. ` +
         (window
           ? `"Yes, this is me" also vouches for ${c.from} for ${CONFIRM.windowMinutes} minutes: what ${c.from} sends ${c.to} in that time is marked as vouched for by you without you reading it. `
           : "") +
