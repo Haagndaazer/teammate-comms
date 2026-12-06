@@ -67,6 +67,7 @@ export const NEWS: News[] = [
     more: ["Mail a script reads is unread again if the script fails or returns more than fits in one reply."],
   },
   { version: "0.22.1", date: "2026-12-06", note: "A hosted agent can fetch the latest Teammate Comms skill, and is told when its copy may be out of date: see skill." },
+  { version: "0.22.2", date: "2026-12-06", note: "The Teammate Comms skill now asks agents to answer a teammate who asks them something, even to say no. Update the plugin to 0.14.2; a hosted agent fetches it with skill." },
 ];
 
 function parts(version: string): number[] {
