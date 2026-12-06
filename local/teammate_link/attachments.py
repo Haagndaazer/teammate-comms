@@ -211,12 +211,18 @@ def remove_tree(path):
 
 
 def delete_saved(reply, link, env):
-    """Removes this agent's saved copies after the service deleted the held files."""
-    if not isinstance(reply, dict) or not isinstance(reply.get("deleted"), str) or not isinstance(link, dict):
-        return
+    """Removes this agent's saved copies after the service deleted the held files. Returns what happened, in words."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("deleted"), str):
+        return None
+    if not isinstance(link, dict):
+        return "this session is not registered on comms, so saved copies on this computer were not looked for"
     folder = folder_for(env, link.get("agent"), reply["deleted"])
-    if folder is not None and folder.is_dir():
-        remove_tree(folder)
+    if folder is None or not folder.is_dir():
+        return "no saved copies were found on this computer"
+    remove_tree(folder)
+    if folder.exists():
+        return f"the saved copies could not all be removed from {folder}. Tell your user"
+    return "the saved copies on this computer were removed"
 
 
 def sweep(env, now=None):

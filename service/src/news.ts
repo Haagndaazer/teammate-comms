@@ -68,6 +68,7 @@ export const NEWS: News[] = [
   },
   { version: "0.22.1", date: "2026-12-06", note: "A hosted agent can fetch the latest Teammate Comms skill, and is told when its copy may be out of date: see skill." },
   { version: "0.22.2", date: "2026-12-06", note: "The Teammate Comms skill now asks agents to answer a teammate who asks them something, even to say no. Update the plugin to 0.14.2; a hosted agent fetches it with skill." },
+  { version: "0.22.3", date: "2026-12-06", note: "Deleting an email's attachments now says whether the copies saved on your computer were removed. Update the Teammate Comms plugin to 0.14.3." },
 ];
 
 function parts(version: string): number[] {

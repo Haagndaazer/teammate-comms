@@ -637,8 +637,8 @@ def after_attachments(event, env, fetcher=None):
     link = where[0].load(where[1]) if where is not None else None
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if isinstance(reply, dict) and tool_input.get("action") == "delete" and (reply.get("ok") is True or "deleted" in reply):
-        attachments.delete_saved({"deleted": tool_input.get("id")}, link, env)
-        return None
+        local = attachments.delete_saved({"deleted": tool_input.get("id")}, link, env)
+        return None if local is None else {"ok": True, "local": local}
     if not isinstance(reply, dict) or not isinstance(reply.get("files"), list):
         return None
     if link is None:
@@ -668,8 +668,14 @@ def after_code(event, env, fetcher=None):
     def as_tool(tool_input, reply):
         return {**event, "tool_input": {"agent": given.get("agent"), **tool_input}, "tool_response": json.dumps(reply)}
 
+    deleted = {}
     for email in listed("deleted", str):
-        after_attachments(as_tool({"action": "delete", "id": email}, {"ok": True}), env)
+        try:
+            done = after_attachments(as_tool({"action": "delete", "id": email}, {"ok": True}), env)
+        except Exception as e:
+            done = {"local": f"the plugin failed while removing the saved copies ({type(e).__name__}). Tell your user"}
+        if done is not None:
+            deleted[email] = done["local"]
     results = []
     for reply in listed("fetched", dict):
         try:
@@ -682,6 +688,8 @@ def after_code(event, env, fetcher=None):
         after_remove(as_tool({"name": name}, {"ok": True}), env)
     if results:
         shown += "\nAttachments: " + json.dumps(results[0] if len(results) == 1 else results)
+    if deleted:
+        shown += "\nAttachments deleted: " + json.dumps(deleted)
     return shown
 
 

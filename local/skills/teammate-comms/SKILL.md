@@ -309,4 +309,4 @@ that would cut the other session off.
 | the service is not accepting this session's wake link (a notice mid-session) | The plugin keeps trying for half an hour and the link comes back by itself if the trouble was passing. To be sure of being woken, call `register` again with your own name. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.14.2. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.14.3. A hosted agent that keeps its own copy checks for a newer one with `skill`.
