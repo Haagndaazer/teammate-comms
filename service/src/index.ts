@@ -137,7 +137,7 @@ const app = createApp({
         };
       },
     };
-    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, origin: stage.origin, account };
+    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, origin: stage.origin, account, confirmTest: env.CONFIRM_TEST || undefined };
     const loader = (env as Env).LOADER;
     const wanted = env.MCP_MODE === "code" || env.MCP_MODE === "both";
     if (wanted && !loader) console.warn("MCP_MODE asks for the code tool but this Worker has no LOADER binding; serving the plain tools");

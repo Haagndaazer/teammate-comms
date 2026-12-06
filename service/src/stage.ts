@@ -16,6 +16,7 @@ export interface StageEnv {
   MAIL_DOMAIN?: string;
   MCP_MODE?: string;
   SIGNIN_RULES?: string;
+  CONFIRM_TEST?: string;
   OPERATOR_FORWARD?: string;
   OPERATOR_ACCOUNT?: string;
   OPERATOR_INBOX?: string;

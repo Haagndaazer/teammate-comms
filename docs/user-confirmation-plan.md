@@ -1,4 +1,4 @@
-# User confirmation of relayed requests: plan (peer reviewed, not approved)
+# User confirmation of relayed requests: plan (peer reviewed; Step 0 approved, build not approved)
 
 Status: plan only. Nothing here is built. Written 2026-12-05. Reviewed against the code by a
 sonnet reviewer the same day; its findings are folded in.
@@ -184,10 +184,11 @@ single-message confirmation is built. If neither does, stop.
   once.** Saves B's round trip. Left out of the first version because a misled A could
   summon confirmation emails at will.
 
-## Rulings needed before any build
+## Rulings (Colton, 2026-12-06)
 
-1. Run Step 0 on staging (no production change).
-2. "Yes, this is me" opens the window by default, with "Only this one message" beside it
-   (as written above), or the other way round.
-3. Whether opening a window should ask for sign-in again (concern 4).
-4. Whether the dashboard "write to an agent as me" box is wanted as well.
+1. Run Step 0 on staging.
+2. "Yes, this is me" opens the 30-minute window by default.
+3. Opening a window does not ask for sign-in again.
+4. No dashboard box for writing to an agent as the user.
+
+Step 0 runs through a temporary staging switch (`CONFIRM_TEST`), removed once the trial is done.

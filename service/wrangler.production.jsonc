@@ -31,7 +31,8 @@
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
     "OPERATOR_ACCOUNT": "",
     "OPERATOR_INBOX": "",
-    "SIGNIN_RULES": "enforce"
+    "SIGNIN_RULES": "enforce",
+    "CONFIRM_TEST": ""
   },
   "durable_objects": {
     "bindings": [

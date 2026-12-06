@@ -31,7 +31,8 @@
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
     "OPERATOR_ACCOUNT": "11a2f4b3-9df1-5c27-a02b-1844100cf397",
     "OPERATOR_INBOX": "Sylvie",
-    "SIGNIN_RULES": "enforce"
+    "SIGNIN_RULES": "enforce",
+    "CONFIRM_TEST": "Sylvie"
   },
   "durable_objects": {
     "bindings": [
