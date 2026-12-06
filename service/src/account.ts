@@ -1,7 +1,7 @@
 import { reportFailure, type Failure } from "./alerts";
 import { DurableObject } from "cloudflare:workers";
 import { AccountStore, BAD_KEY, refused, type Refusal } from "./account-store";
-import { EMAIL_KINDS, type EmailListPayload } from "./approvals";
+import { APPROVALS, CONFIRM, EMAIL_KINDS, type EmailListPayload } from "./approvals";
 import { senderIdentity } from "./email-rules.js";
 import { EMAIL_SENDER, EmailStore, type Outcome, type RawSettings } from "./email-store";
 import type { SendCap } from "./directory";
@@ -83,7 +83,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
 
   // One alarm serves every timed job: it is set to the earliest thing due.
   private async arm(): Promise<void> {
-    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt(), this.store.tempDueAt(), this.store.noticeDueAt()].filter((at) => at > 0);
+    const due = [this.store.sweepAt(), this.store.userDueAt(), this.store.wakeDueAt(), this.store.tempDueAt(), this.store.noticeDueAt(), this.store.confirmDueAt()].filter((at) => at > 0);
     if (due.length) await this.ctx.storage.setAlarm(Math.max(Math.min(...due), Date.now()));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -156,10 +156,22 @@ export class Account extends DurableObject<Record<string, unknown>> {
     return ok;
   }
 
-  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown; entry?: unknown; wake_key?: unknown }) {
+  async requestApproval(caller: Caller, input: { kind?: unknown; target?: unknown; address?: unknown; entry?: unknown; wake_key?: unknown; message?: unknown }) {
     const who = await this.who(caller);
     if (refused(who)) return who;
     const kind = input?.kind;
+    if (kind === CONFIRM.kind) {
+      const asked = this.store.requestConfirmation(who.agent, input.message, hexId());
+      if (refused(asked) || "confirmed" in asked) return asked;
+      await this.arm();
+      if (asked.duplicate) return asked;
+      const queued = this.mailer() !== null && this.store.mailNotice(
+        "confirm", { from: asked.from, to: who.agent, id: asked.approval },
+        { key: `confirm:${asked.approval}`, ms: APPROVALS.minutes * 60_000, perHour: CONFIRM.mailsPerHour },
+      );
+      if (queued) this.ctx.waitUntil(this.flushNotices());
+      return { ...asked, mailed: queued };
+    }
     if (!(EMAIL_KINDS as readonly unknown[]).includes(kind)) return this.store.requestApproval(who.agent, input ?? {}, hexId());
     if (kind === "email_fetch") return { error: "ask for attachments with email_attachments and action fetch; it returns the approval link when one is needed" };
     if (kind === "email_address") {
@@ -552,16 +564,24 @@ export class Account extends DurableObject<Record<string, unknown>> {
             return failed;
           },
           given,
+          input.only === true,
         );
         if (refused(done)) return done;
         if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "moved" }, 1000);
         for (const name of done.told) this.tell(name);
+        await this.arm();
         if (!done.wake) return { decided: done.decided };
         if (done.wake.bearer) {
           await this.arm();
           return { decided: done.decided, agent: done.wake.agent, verified: true };
         }
         return { decided: done.decided, agent: done.wake.agent, secret: done.wake.secret, verified: false };
+      }
+      case "vouches/end": {
+        const done = this.store.endVouch(input.from, input.to);
+        for (const name of done.told) this.tell(name);
+        await this.arm();
+        return done.ended ? { ended: true } : { error: "that is not open any more: it already ended" };
       }
       case "approvals/deny-all": {
         const done = this.store.denyAll();
@@ -869,6 +889,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
     let failed = false;
     try {
       for (const name of this.store.userTick()) this.tell(name);
+    } catch (e) {
+      failed = true;
+      this.failed("status_notice", e);
+    }
+    try {
+      for (const name of this.store.confirmTick()) this.tell(name);
     } catch (e) {
       failed = true;
       this.failed("status_notice", e);

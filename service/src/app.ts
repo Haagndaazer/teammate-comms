@@ -6,7 +6,7 @@ import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 import { deletedUser, EVENT } from "./workos";
 
-export const SERVICE_VERSION = "0.22.3";
+export const SERVICE_VERSION = "0.23.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";
@@ -125,6 +125,7 @@ function createRouter(parts: AppParts) {
       const user = await deletedUser(body, request.headers.get("workos-signature"), env.WORKOS_WEBHOOK_SECRET, Date.now());
       if (user === null) return json({ error: "the signature does not hold" }, 401);
       if (user !== "other") await parts.userDeleted(env, await uuidv5(`${stage.issuer}|${user}`), user);
+      console.log(user === "other" ? "provider event ignored" : "provider account removal handled");
       return json({ ok: true });
     }
 

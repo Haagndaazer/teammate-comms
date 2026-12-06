@@ -6,6 +6,27 @@ export const APPROVALS = {
   keepMs: 86_400_000,
 } as const;
 
+export const CONFIRM = {
+  kind: "user_confirmation",
+  windowMinutes: 30,
+  pending: 10,
+  pendingPerAgent: 3,
+  perAgentPerHour: 10,
+  mailsPerHour: 6,
+} as const;
+
+export interface ConfirmPayload {
+  message: string;
+  from: string;
+  from_born: number;
+  from_signin: string | null;
+  to: string;
+  to_born: number;
+  to_signin: string | null;
+  at: number;
+  window: boolean;
+}
+
 export const APPROVAL_SENDER = "comms-approvals";
 export const WAKE_SENDER = "comms-wake";
 
@@ -25,6 +46,8 @@ export interface ApprovalView {
   details: { label: string; value: string; strong?: boolean }[];
   consequence: string;
   supply?: boolean;
+  confirm?: { from: string; to: string; window: boolean };
+  quote?: string;
 }
 
 const PUBLIC_MAIL = new Set([
@@ -103,6 +126,25 @@ function describeEmail(kind: string, p: Record<string, unknown>, requestedBy: st
 export function describeApproval(kind: string, payload: unknown, requestedBy: string): ApprovalView | null {
   if (!payload || typeof payload !== "object") return null;
   if ((EMAIL_KINDS as readonly string[]).includes(kind)) return describeEmail(kind, payload as Record<string, unknown>, requestedBy);
+  if (kind === CONFIRM.kind) {
+    const c = payload as Partial<ConfirmPayload>;
+    if (typeof c.message !== "string" || typeof c.from !== "string" || typeof c.to !== "string") return null;
+    const window = c.window === true;
+    return {
+      sentence: `Confirm that a message from ${c.from} to ${c.to} is your own request`,
+      details: [
+        { label: "From", value: c.from, strong: true }, { label: "To", value: c.to },
+        { label: "Sent", value: typeof c.at === "number" ? new Date(c.at).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "unknown" },
+      ],
+      consequence:
+        `Read the message below. If it is what you asked for, confirm it and ${c.to} is told it is your own request. ` +
+        (window
+          ? `"Yes, this is me" also vouches for ${c.from} for ${CONFIRM.windowMinutes} minutes: what ${c.from} sends ${c.to} in that time is marked as vouched for by you without you reading it. `
+          : "") +
+        "Confirming does not vouch for links or files the message points to. If you did not ask for this, say so: the agent is told not to act on it.",
+      confirm: { from: c.from, to: c.to, window },
+    };
+  }
   if (kind === "takeover") {
     const t = payload as Record<string, unknown>;
     if (typeof t.agent !== "string" || !t.agent) return null;

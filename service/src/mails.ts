@@ -1,6 +1,6 @@
 import { NEWS, newer, type News } from "./news";
 
-export const MAIL_KINDS = ["welcome", "release", "signin", "sender", "limit", "full", "wake", "deleted"] as const;
+export const MAIL_KINDS = ["welcome", "release", "signin", "sender", "limit", "full", "wake", "deleted", "confirm"] as const;
 export type MailKind = (typeof MAIL_KINDS)[number];
 
 export const MAIL_PREFS = ["releases", "senders", "trouble"] as const;
@@ -107,6 +107,19 @@ function body(kind: MailKind, data: Record<string, unknown>, origin: string): Bo
         button: ["Review signed-in devices", `${origin}/app#devices`],
         after: ["Not you? Remove it under Signed-in devices. It is signed out at once and every agent it registered is cut off. Then change the password of the account you sign in with."],
         why: "Security emails are always sent and cannot be turned off.",
+      };
+    case "confirm":
+      return {
+        from: "security", subject: `${shown(data.to, 40)} asks: did this request come from you?`, eyebrow: "Confirmation",
+        title: `${shown(data.to, 40)} wants to know whether a request came from you`,
+        lead: `${shown(data.from, 40)} sent ${shown(data.to, 40)} a message that passes on a request in your name. Read it on your dashboard and say whether it is yours.`,
+        rows: [["Sent by", shown(data.from, 40)], ["Asked by", shown(data.to, 40)]],
+        button: ["Read the message and answer", `${origin}/approve/${typeof data.id === "string" && /^[0-9a-f]{32}$/.test(data.id) ? data.id : ""}`],
+        after: [
+          "The button opens your dashboard, where you sign in if you are not already; opening it changes nothing. The message itself is not in this email.",
+          "It waits 15 minutes. If you do nothing, the agent is told you have not answered.",
+        ],
+        why: "This email is sent because one of your agents asked you a question. It cannot be turned off.",
       };
     case "sender":
       return {

@@ -19,7 +19,7 @@ export const HTML_HEADERS: Record<string, string> = {
 
 const ACTIONS = new Set([
   "user", "agents/remove", "agents/move", "projects/set", "projects/delete", "groups/delete", "groups/topic", "groups/remove-member",
-  "approvals/decide", "approvals/deny-all", "wake/set", "wake/clear", "wake/test", "sessions/revoke", "signins/revoke",
+  "approvals/decide", "approvals/deny-all", "vouches/end", "wake/set", "wake/clear", "wake/test", "sessions/revoke", "signins/revoke",
   "email/username", "email/address-create", "email/address-delete", "email/settings", "account/delete", "notifications",
 ]);
 const BODY_BYTES = 16_384;

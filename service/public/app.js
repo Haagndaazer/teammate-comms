@@ -126,7 +126,54 @@ function renderUser(user) {
   if (document.activeElement !== $("user-behaviour")) $("user-behaviour").value = user.behaviour || "";
 }
 
+function confirmRow(a, expiry) {
+  const quote = el("pre", { class: "quote", text: a.quote_gone ? "This message was deleted by its sender. It can no longer be confirmed." : "Loading the message…" });
+  const decide = (body) => () => act("/api/approvals/decide", { id: a.id, ...body });
+  const wait = { "data-wait": "" };
+  const yes = a.quote_gone ? [] : a.confirm.window
+    ? [
+      el("button", { type: "button", class: "primary", text: "Yes, this is me", disabled: "", ...wait, on: { click: decide({ approve: true }) } }),
+      el("button", { type: "button", text: "Only this one message", disabled: "", ...wait, on: { click: decide({ approve: true, only: true }) } }),
+    ]
+    : [el("button", { type: "button", class: "primary", text: "Yes, I asked for this", disabled: "", ...wait, on: { click: decide({ approve: true }) } })];
+  const row = el("div", { class: "row" }, [
+    el("div", { class: "body" }, [
+      el("div", { class: "title", text: a.sentence }),
+      el("div", { class: "soft small", id: `expires-${a.id}`, text: expiry(a) }),
+      el("div", { class: "small strong", text: `What ${a.confirm.from} wrote to ${a.confirm.to}:` }),
+      quote,
+      a.consequence ? el("div", { class: "soft small", text: a.consequence }) : null,
+    ]),
+    ...yes,
+    el("button", { type: "button", text: "That was not from me", disabled: "", on: { click: decide({ approve: false }) } }),
+  ]);
+  if (!a.quote_gone) {
+    call(`/api/approval/${a.id}`).then((full) => {
+      quote.textContent = full.quote_gone ? "This message was deleted by its sender. It can no longer be confirmed." : full.quote || "";
+      for (const button of row.querySelectorAll("button[data-wait]")) {
+        button.removeAttribute("data-wait");
+        button.disabled = false;
+      }
+    }).catch(() => {
+      quote.textContent = "The message could not be loaded, so it cannot be confirmed from here. Reload the page.";
+    });
+  }
+  return row;
+}
+
+function renderVouches(vouches) {
+  $("vouches").hidden = vouches.length === 0;
+  replace($("vouch-list"), vouches.map((v) => el("div", { class: "row" }, [
+    el("div", { class: "body" }, [
+      el("div", { class: "title", text: `You are vouching for ${v.from} to ${v.to}` }),
+      el("div", { class: "soft small", text: `For ${Math.max(1, Math.ceil((v.until - Date.now()) / 60000))} more min, what ${v.from} sends ${v.to} is marked as vouched for by you without you reading it.` }),
+    ]),
+    el("button", { type: "button", text: "End now", on: { click: () => act("/api/vouches/end", { from: v.from, to: v.to }) } }),
+  ])));
+}
+
 function approvalRow(a, expiry) {
+  if (a.confirm) return confirmRow(a, expiry);
   const address = el("input", { type: "url", maxlength: "500", placeholder: "https:// webhook address", "aria-label": "Webhook address" });
   const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "its key, as copied", "aria-label": "Webhook key" });
   const details = (a.details || []).map((d) => `${d.label}: ${d.value}`).join(" · ");
@@ -168,7 +215,7 @@ function renderNeeds(approvals, agents) {
   }
   approvalsShown = shown;
   setTimeout(() => {
-    for (const button of $("approval-list").querySelectorAll("button")) button.disabled = false;
+    for (const button of $("approval-list").querySelectorAll("button:not([data-wait])")) button.disabled = false;
   }, 700);
   replace($("approval-list"), approvals.map((a) => approvalRow(a, expiry)));
 }
@@ -475,6 +522,7 @@ function render() {
   $("stage").textContent = state.stage;
   $("stage").hidden = state.stage === "production";
   renderNeeds(state.approvals, state.agents);
+  renderVouches(state.vouches || []);
   renderUser(state.user);
   renderAgents(false);
   renderOrphans(state.email);

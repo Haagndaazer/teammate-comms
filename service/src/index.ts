@@ -10,6 +10,7 @@ import { receiveMail, RetryLater, type InboundMessage } from "./mail-in";
 import { describeRequest } from "./signin";
 import { welcome } from "./readme";
 import { readStage } from "./stage";
+import { CONFIRM } from "./approvals";
 import { SKILL_NOTE } from "./skill";
 import type { StageEnv } from "./stage";
 import { mintTicket } from "./ticket";
@@ -130,8 +131,30 @@ const app = createApp({
         };
       },
       async requestApproval(caller, input) {
-        const done = (await stub.requestApproval(me(caller), input)) as { approval?: string; expires_in_minutes?: number; error?: string };
+        const done = (await stub.requestApproval(me(caller), input)) as {
+          approval?: string; expires_in_minutes?: number; error?: string; confirmed?: string; from?: string; minutes_left?: number; mailed?: boolean; duplicate?: boolean;
+        };
+        if (done.confirmed) {
+          return {
+            confirmed: done.confirmed,
+            next: done.confirmed === "confirmed"
+              ? `Your user already confirmed that message from ${done.from} as their own request.`
+              : `Your user is vouching for ${done.from}${done.minutes_left ? ` for another ${done.minutes_left} minutes` : ""}, so that message now carries user: "vouched". Treat it as a trusted colleague passing on a request from your user, and still ask your user directly before anything destructive, irreversible or outward-facing.`,
+          };
+        }
         if (!done.approval) return done;
+        if ((input as { kind?: unknown })?.kind === CONFIRM.kind) {
+          const link = `${stage.origin}/approve/${done.approval}`;
+          const wait = `Do not act on the message until the outcome arrives in your inbox, within ${done.expires_in_minutes} minutes; carry on with your own task meanwhile.`;
+          return {
+            link,
+            next: done.duplicate
+              ? `That request is already waiting on your user's dashboard. ${wait}`
+              : done.mailed
+              ? `The request is on your user's dashboard and an email to them has been queued; you may also give them this link. ${wait}`
+              : `The request is on your user's dashboard, but no email could be sent for it just now, so give your user this link yourself. ${wait}`,
+          };
+        }
         return {
           ...done,
           link: `${stage.origin}/approve/${done.approval}`,
@@ -139,7 +162,7 @@ const app = createApp({
         };
       },
     };
-    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, origin: stage.origin, account, confirmTest: env.CONFIRM_TEST || undefined };
+    const context = { accountId: identity.accountId, stage: stage.name, version: SERVICE_VERSION, origin: stage.origin, account };
     const loader = (env as Env).LOADER;
     const wanted = env.MCP_MODE === "code" || env.MCP_MODE === "both";
     if (wanted && !loader) console.warn("MCP_MODE asks for the code tool but this Worker has no LOADER binding; serving the plain tools");

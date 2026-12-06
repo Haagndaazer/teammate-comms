@@ -1,5 +1,5 @@
 import { LOCATION_CHARS, lastPart, normalLocation, tidyName } from "./location";
-import { APPROVALS, APPROVAL_SENDER, WAKE_SENDER, describeApproval, type CloudWakePayload } from "./approvals";
+import { APPROVALS, APPROVAL_SENDER, CONFIRM, WAKE_SENDER, describeApproval, type CloudWakePayload, type ConfirmPayload } from "./approvals";
 import { MAIL_KINDS, MAIL_PREFS, PREF_OF, type MailKind, type MailPref } from "./mails";
 import { NEWS, newer } from "./news";
 import { WEBHOOK, checkAddress, checkKey, type WakeBody } from "./webhook";
@@ -122,6 +122,7 @@ export interface Item {
   reply_to?: string;
   priority: Priority;
   message: string;
+  user?: "confirmed" | "vouched";
   at: number;
   deleted?: true;
   reactions?: Record<string, string[]>;
@@ -259,6 +260,12 @@ const MIGRATIONS: string[][] = [
     `UPDATE agents SET project = (SELECT name FROM projects WHERE name = substr(agents.project, 1, 64)) WHERE project IS NOT NULL`,
   ],
   [`ALTER TABLE agents ADD COLUMN read_seq INTEGER NOT NULL DEFAULT 0`],
+  [
+    `ALTER TABLE posts ADD COLUMN user INTEGER NOT NULL DEFAULT 0`,
+    `CREATE TABLE vouches(sender TEXT NOT NULL COLLATE NOCASE, sender_born INTEGER NOT NULL, sender_signin TEXT,
+      recipient TEXT NOT NULL COLLATE NOCASE, recipient_born INTEGER NOT NULL, recipient_signin TEXT,
+      until INTEGER NOT NULL, PRIMARY KEY(sender, recipient))`,
+  ],
 ];
 
 function sameText(a: string, b: string): boolean {
@@ -281,6 +288,8 @@ function field(value: unknown, max: number = LIMITS.fieldChars, what = "project 
 }
 
 const text = (value: Row[string] | undefined): string | null => (value === null || value === undefined ? null : String(value));
+// Without the characters that reorder or hide text on screen.
+const plain = (value: string): string => value.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "");
 
 export class AccountStore {
   // When true, an agent may be used, taken over or removed only from the sign-in it belongs to.
@@ -363,26 +372,27 @@ export class AccountStore {
   }
 
   // Queues an email to the person. hold: no second one under the same key until it runs out.
-  mailNotice(kind: MailKind, data: Record<string, unknown>, hold?: { key: string; ms: number; perHour?: number }): void {
+  mailNotice(kind: MailKind, data: Record<string, unknown>, hold?: { key: string; ms: number; perHour?: number }): boolean {
     const pref = PREF_OF[kind];
-    if (pref && !this.mailPrefs()[pref]) return;
+    if (pref && !this.mailPrefs()[pref]) return false;
     const now = this.now();
-    if (this.count("SELECT COUNT(*) AS n FROM notices") >= LIMITS.noticesQueued) return;
+    if (this.count("SELECT COUNT(*) AS n FROM notices") >= LIMITS.noticesQueued) return false;
     if (hold) {
-      if (this.count("SELECT COUNT(*) AS n FROM notice_holds WHERE key = ? AND until > ?", hold.key, now)) return;
-      if (hold.perHour && !this.rate(`u|notice-${kind}`, Math.floor(now / 3_600_000), hold.perHour)) return;
+      if (this.count("SELECT COUNT(*) AS n FROM notice_holds WHERE key = ? AND until > ?", hold.key, now)) return false;
+      if (hold.perHour && !this.rate(`u|notice-${kind}`, Math.floor(now / 3_600_000), hold.perHour)) return false;
     }
     if (pref) {
       const day = Math.floor(now / 86_400_000);
       const [countedDay, counted] = (this.metaText("notice_day") ?? "").split(":").map(Number);
       const used = countedDay === day ? Number(counted) || 0 : 0;
-      if (used >= LIMITS.optionalNoticesPerDay) return;
+      if (used >= LIMITS.optionalNoticesPerDay) return false;
       this.setMeta("notice_day", `${day}:${used + 1}`);
     }
     if (hold) {
       this.sql.exec("INSERT INTO notice_holds(key, until) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET until = excluded.until", hold.key, now + hold.ms);
     }
     this.sql.exec("INSERT INTO notices(kind, data, at) VALUES(?, ?, ?)", kind, JSON.stringify(data), now);
+    return true;
   }
 
   pendingNotices(): { id: number; kind: MailKind; data: Record<string, unknown> }[] {
@@ -953,6 +963,7 @@ export class AccountStore {
       }
       const n = this.insertPost({ id, kind: "message", sender: who.name, born: who.born, thread, replyTo: parent, priority: level as string, body });
       this.deliver(n, recipient.name, false, level === "urgent");
+      if (this.vouchFor(who.name, recipient.name)) this.sql.exec("UPDATE posts SET user = 2 WHERE n = ?", n);
       return { id, to: recipient.name, ...(thread ? { thread } : {}), delivered: [recipient.name] };
     });
   }
@@ -984,6 +995,7 @@ export class AccountStore {
         ...(r.reply_to === null ? {} : { reply_to: String(r.reply_to) }),
         priority: String(r.priority) as Priority,
         message: gone ? "" : String(r.body),
+        ...(gone || !Number(r.user) ? {} : { user: Number(r.user) === 1 ? "confirmed" as const : "vouched" as const }),
         at: Number(r.at),
         ...(gone ? { deleted: true as const } : {}),
         ...(marks ? { reactions: marks } : {}),
@@ -1360,7 +1372,9 @@ export class AccountStore {
       "UPDATE agents SET signin = ?, key_hash = ?, instance = ?, linked = 0 WHERE name = ? AND created = ? RETURNING name",
       p.signin, deadKey, instance, p.agent, p.born,
     )[0];
-    return row ? null : { error: "that agent no longer exists" };
+    if (!row) return { error: "that agent no longer exists" };
+    this.sql.exec("DELETE FROM vouches WHERE sender = ? OR recipient = ?", p.agent, p.agent);
+    return null;
   }
 
   remove(name: unknown): { removed: string } | Refusal {
@@ -1373,6 +1387,7 @@ export class AccountStore {
       this.sql.exec("DELETE FROM members WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM reactions WHERE agent = ?", who.name);
       this.sql.exec("DELETE FROM wakes WHERE agent = ?", who.name);
+      this.sql.exec("DELETE FROM vouches WHERE sender = ? OR recipient = ?", who.name, who.name);
       this.sql.exec("DELETE FROM agents WHERE name = ?", who.name);
       this.pruneProjects();
       return { removed: who.name };
@@ -1637,14 +1652,14 @@ export class AccountStore {
   }
 
   // One post from a service sender to the named agents. Used for approval outcomes and wake trouble.
-  private tellAgents(kind: string, sender: string, body: string, names: string[]): string[] {
+  private tellAgents(kind: string, sender: string, body: string, names: string[], quiet = false): string[] {
     const live = names.filter((name) => this.agent(name));
     if (!live.length || this.posts() >= LIMITS.posts) return [];
     const n = this.insertPost({ id: crypto.randomUUID(), kind, sender, born: 0, priority: "normal", body });
     const told: string[] = [];
     for (const name of live) {
       if (this.total() >= LIMITS.messages) break;
-      this.deliver(n, name, false);
+      this.deliver(n, name, quiet);
       told.push(name);
     }
     return told;
@@ -1828,7 +1843,7 @@ export class AccountStore {
       const who = this.agent(agent);
       if (!who) return { error: BAD_KEY };
       if (input?.kind !== "cloud_wake") {
-        return { error: "kind must be one of cloud_wake, email_address, email_senders, email_send_to, email_attachments_from" };
+        return { error: "kind must be one of cloud_wake, email_address, email_senders, email_send_to, email_attachments_from, user_confirmation" };
       }
       const target = this.agent(input.target === undefined || input.target === null ? who.name : input.target);
       if (!target) return { error: NO_RECIPIENT };
@@ -1865,14 +1880,18 @@ export class AccountStore {
         kind, text, requester, now,
       )[0];
       if (same) return { approval: String(same.id), expires_in_minutes: Math.max(1, Math.ceil((Number(same.expires) - now) / 60_000)), duplicate: true as const };
-      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND requested_by = ? AND expires > ?", requester, now) >= APPROVALS.pendingPerAgent) {
-        return { error: `you already have ${APPROVALS.pendingPerAgent} requests waiting for your user. Ask them to decide those first` };
+      const confirm = kind === CONFIRM.kind;
+      const caps = confirm ? CONFIRM : APPROVALS;
+      const what = confirm ? "confirmation requests" : "requests";
+      const mine = `state = 'pending' AND expires > ? AND (kind = '${CONFIRM.kind}') = ?`;
+      if (this.count(`SELECT COUNT(*) AS n FROM approvals WHERE ${mine} AND requested_by = ?`, now, confirm ? 1 : 0, requester) >= caps.pendingPerAgent) {
+        return { error: `you already have ${caps.pendingPerAgent} ${what} waiting for your user. Ask them to decide those first` };
       }
-      if (this.count("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending' AND expires > ?", now) >= APPROVALS.pending) {
-        return { error: `${APPROVALS.pending} requests are already waiting for your user. Ask them to decide those first` };
+      if (this.count(`SELECT COUNT(*) AS n FROM approvals WHERE ${mine}`, now, confirm ? 1 : 0) >= caps.pending) {
+        return { error: `${caps.pending} ${what} are already waiting for your user. Ask them to decide those first` };
       }
-      if (!this.rate(`u|approve|${requester}`, Math.floor(now / 3_600_000), APPROVALS.perAgentPerHour)) {
-        return { error: `at most ${APPROVALS.perAgentPerHour} approval requests an hour. Try again later` };
+      if (!this.rate(`u|${confirm ? "confirm" : "approve"}|${requester}`, Math.floor(now / 3_600_000), caps.perAgentPerHour)) {
+        return { error: `at most ${caps.perAgentPerHour} ${confirm ? "confirmation" : "approval"} requests an hour. Try again later` };
       }
       this.sql.exec(
         "INSERT INTO approvals(id, kind, payload, requested_by, created, expires, state) VALUES(?, ?, ?, ?, ?, ?, 'pending')",
@@ -1882,7 +1901,163 @@ export class AccountStore {
     });
   }
 
-  private approvalView(row: Row) {
+  private identity(name: unknown): { name: string; born: number; kind: string; signin: string | null; temp: boolean } | null {
+    if (typeof name !== "string" || name.length > 32) return null;
+    const row = this.rows("SELECT name, created, kind, signin, temp FROM agents WHERE name = ?", name)[0];
+    return row ? { name: String(row.name), born: Number(row.created), kind: String(row.kind), signin: text(row.signin), temp: Number(row.temp) === 1 } : null;
+  }
+
+  // When the user's vouching for this sender to this recipient ends, or 0. A pair that changed hands loses it.
+  private vouchFor(sender: string, recipient: string): number {
+    const row = this.rows("SELECT * FROM vouches WHERE sender = ? AND recipient = ? AND until > ?", sender, recipient, this.now())[0];
+    if (!row) return 0;
+    const from = this.identity(sender);
+    const to = this.identity(recipient);
+    const same = from && to && from.born === Number(row.sender_born) && to.born === Number(row.recipient_born)
+      && from.signin === text(row.sender_signin) && to.signin === text(row.recipient_signin);
+    if (same) return Number(row.until);
+    this.sql.exec("DELETE FROM vouches WHERE sender = ? AND recipient = ?", sender, recipient);
+    return 0;
+  }
+
+  vouches(): { from: string; to: string; until: number }[] {
+    return this.rows("SELECT sender, recipient, until FROM vouches WHERE until > ? ORDER BY until", this.now())
+      .filter((r) => this.vouchFor(String(r.sender), String(r.recipient)) > 0)
+      .map((r) => ({ from: String(r.sender), to: String(r.recipient), until: Number(r.until) }));
+  }
+
+  requestConfirmation(agent: string, message: unknown, id: string) {
+    return this.transaction((): { approval: string; expires_in_minutes: number; duplicate?: true; from: string } | { confirmed: "confirmed" | "vouched"; from: string; minutes_left?: number } | Refusal => {
+      const me = this.identity(agent);
+      if (!me) return { error: BAD_KEY };
+      if (me.temp) return { error: "a subagent cannot ask its user for a confirmation. Tell the agent that started you what the message asks, and let it ask" };
+      if (typeof message !== "string" || !message) return { error: "message is required: the id of the message you want your user to confirm" };
+      const post = this.post(message);
+      if (!post || !this.sees(me, post)) return { error: NO_MESSAGE };
+      const direct = "Only a direct message from another agent can be confirmed";
+      if (String(post.kind) !== "message") return { error: `that item is a ${String(post.kind)}, not a message from an agent. ${direct}` };
+      if (post.grp !== null) return { error: `that is a group post. ${direct}` };
+      if (Number(post.deleted) === 1) return { error: "that message was deleted by its sender, so there is nothing to confirm" };
+      if (String(post.sender).toLowerCase() === me.name.toLowerCase()) return { error: `that is your own message. ${direct}` };
+      const sender = this.identity(String(post.sender));
+      if (!sender || sender.born !== Number(post.born)) {
+        return { error: `${String(post.sender)} is no longer registered as the agent that sent that message, so it cannot be confirmed. Ask your user directly` };
+      }
+      if (Number(post.user) === 1) return { confirmed: "confirmed", from: sender.name };
+      const until = Number(post.user) === 2 ? this.vouchFor(sender.name, me.name) : 0;
+      if (until) return { confirmed: "vouched", from: sender.name, minutes_left: Math.max(1, Math.ceil((until - this.now()) / 60_000)) };
+      const refusedBefore = this.count(
+        "SELECT COUNT(*) AS n FROM approvals WHERE kind = ? AND state = 'denied' AND requested_by = ? AND json_extract(payload, '$.message') = ?",
+        CONFIRM.kind, me.name, String(post.id),
+      );
+      if (refusedBefore) return { error: "your user already said that message did not come from them. Do not act on it and do not ask again" };
+      const payload: ConfirmPayload = {
+        message: String(post.id), from: sender.name, from_born: sender.born, from_signin: sender.signin,
+        to: me.name, to_born: me.born, to_signin: me.signin, at: Number(post.at), window: !sender.temp,
+      };
+      const asked = this.addApproval(me.name, CONFIRM.kind, payload, id);
+      return refused(asked) ? asked : { ...asked, from: sender.name };
+    });
+  }
+
+  private confirmable(c: ConfirmPayload): Refusal | null {
+    const from = this.identity(c.from);
+    const to = this.identity(c.to);
+    if (!from || from.born !== c.from_born || from.signin !== c.from_signin) return { error: `${c.from} is no longer the agent that sent the message` };
+    if (!to || to.born !== c.to_born || to.signin !== c.to_signin) return { error: `${c.to} is no longer the agent that asked` };
+    const post = this.post(c.message);
+    if (!post || Number(post.deleted) === 1) return { error: "the message was deleted by its sender" };
+    return null;
+  }
+
+  private decideConfirmation(id: string, c: ConfirmPayload, approve: boolean, only: boolean): { decided: "approved" | "denied"; told: string[] } | Refusal {
+    const asker = this.identity(c.to);
+    const tell = (body: string) => (asker && asker.born === c.to_born ? this.tellAgents("notice-approval", APPROVAL_SENDER, body, [asker.name]) : []);
+    if (!approve) {
+      return {
+        decided: "denied",
+        told: tell(`Your user says the message ${c.message} from ${c.from} did NOT come from them. Do not act on it, tell your user what it asked for, and treat other requests ${c.from} passes on with care.`),
+      };
+    }
+    const failure = this.confirmable(c);
+    if (failure) {
+      this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
+      tell(`Your user confirmed the message ${c.message} from ${c.from}, but that could not be recorded: ${failure.error}. Ask your user directly.`);
+      return { error: `${failure.error}, so nothing was confirmed. Tell ${c.to} yourself if the request stands` };
+    }
+    this.sql.exec("UPDATE posts SET user = 1 WHERE id = ?", c.message);
+    const window = c.window && !only;
+    if (window) {
+      this.sql.exec(
+        `INSERT INTO vouches(sender, sender_born, sender_signin, recipient, recipient_born, recipient_signin, until) VALUES(?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sender, recipient) DO UPDATE SET sender_born = excluded.sender_born, sender_signin = excluded.sender_signin,
+            recipient_born = excluded.recipient_born, recipient_signin = excluded.recipient_signin, until = excluded.until`,
+        c.from, c.from_born, c.from_signin, c.to, c.to_born, c.to_signin, this.now() + CONFIRM.windowMinutes * 60_000,
+      );
+    }
+    return {
+      decided: "approved",
+      told: tell(
+        `Your user confirmed that the message ${c.message} from ${c.from} is their own request. It now carries user: "confirmed".` +
+        (window ? ` For the next ${CONFIRM.windowMinutes} minutes, messages ${c.from} sends you carry user: "vouched".` : ""),
+      ),
+    };
+  }
+
+  endVouch(from: unknown, to: unknown): { ended: boolean; told: string[] } {
+    return this.transaction(() => {
+      if (typeof from !== "string" || typeof to !== "string") return { ended: false, told: [] };
+      const row = this.rows("DELETE FROM vouches WHERE sender = ? AND recipient = ? RETURNING sender, recipient", from, to)[0];
+      if (!row) return { ended: false, told: [] };
+      const told = this.tellAgents(
+        "notice-approval", APPROVAL_SENDER,
+        `Your user ended the time during which they vouched for ${String(row.sender)}. Its later messages are unmarked again: ask for a confirmation when you need one.`,
+        [String(row.recipient)],
+      );
+      return { ended: true, told };
+    });
+  }
+
+  // Lapsed confirmation requests and ended windows. Returns the agents to wake.
+  confirmTick(): string[] {
+    return this.transaction(() => {
+      const now = this.now();
+      const told: string[] = [];
+      const lapsed = this.rows("UPDATE approvals SET state = 'expired', decided = ? WHERE kind = ? AND state = 'pending' AND expires <= ? RETURNING payload", now, CONFIRM.kind, now);
+      for (const row of lapsed) {
+        let c: ConfirmPayload;
+        try {
+          c = JSON.parse(String(row.payload)) as ConfirmPayload;
+        } catch {
+          continue;
+        }
+        const asker = this.identity(c.to);
+        if (!asker || asker.born !== c.to_born) continue;
+        told.push(...this.tellAgents(
+          "notice-approval", APPROVAL_SENDER,
+          `Your user has not answered about the message ${c.message} from ${c.from}. That is not a denial. Ask again, ask your user directly, or carry on without acting on it.`,
+          [asker.name],
+        ));
+      }
+      for (const row of this.rows("DELETE FROM vouches WHERE until <= ? RETURNING sender, recipient", now)) {
+        this.tellAgents(
+          "notice-approval", APPROVAL_SENDER,
+          `The ${CONFIRM.windowMinutes} minutes during which your user vouched for ${String(row.sender)} have ended. Its later messages are unmarked again: ask for a confirmation when you need one.`,
+          [String(row.recipient)], true,
+        );
+      }
+      return told;
+    });
+  }
+
+  confirmDueAt(): number {
+    const asked = this.rows("SELECT MIN(expires) AS at FROM approvals WHERE kind = ? AND state = 'pending'", CONFIRM.kind)[0]?.at;
+    const open = this.rows("SELECT MIN(until) AS at FROM vouches")[0]?.at;
+    const due = [asked, open].filter((at) => at !== null && at !== undefined).map(Number);
+    return due.length ? Math.min(...due) + 1 : 0;
+  }
+
+  private approvalView(row: Row, full = false) {
     let payload: unknown = null;
     try {
       payload = JSON.parse(String(row.payload));
@@ -1890,7 +2065,13 @@ export class AccountStore {
       payload = null;
     }
     const view = describeApproval(String(row.kind), payload, String(row.requested_by));
-    return view ? { id: String(row.id), kind: String(row.kind), requested_by: String(row.requested_by), expires: Number(row.expires), ...view } : null;
+    if (!view) return null;
+    const base = { id: String(row.id), kind: String(row.kind), requested_by: String(row.requested_by), expires: Number(row.expires), ...view };
+    if (!view.confirm) return base;
+    const post = this.post((payload as ConfirmPayload).message);
+    if (!post || Number(post.deleted) === 1) return { ...base, quote: "", quote_gone: true };
+    const body = plain(String(post.body));
+    return full ? { ...base, quote: body } : base;
   }
 
   pendingApprovals() {
@@ -1906,7 +2087,7 @@ export class AccountStore {
   approval(id: unknown) {
     if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return null;
     const row = this.rows("SELECT * FROM approvals WHERE id = ? AND state = 'pending' AND expires > ?", id, this.now())[0];
-    return row ? this.approvalView(row) : null;
+    return row ? this.approvalView(row, true) : null;
   }
 
   // Applies or refuses one pending request. make supplies a fresh secret and challenge token when a wake address is approved.
@@ -1916,6 +2097,7 @@ export class AccountStore {
     id: unknown, approve: boolean, make: () => { secret: string; token: string },
     other: (kind: string, payload: unknown) => Refusal | null = () => ({ error: "this kind of request cannot be applied here" }),
     given: { address: string; key: string } | null = null,
+    only = false,
   ) {
     return this.transaction((): { decided: "approved" | "denied"; told: string[]; wake?: { agent: string; address: string; secret: string; token: string; bearer: boolean } } | Refusal => {
       const now = this.now();
@@ -1937,6 +2119,11 @@ export class AccountStore {
       const what = describeApproval(kind, payload, requester)?.sentence ?? "your request";
       const about = kind === "takeover" ? (payload as { agent?: unknown })?.agent : requester;
       const tell = (body: string) => this.tellAgents("notice-approval", APPROVAL_SENDER, body, typeof about === "string" ? [about] : []);
+      if (only && kind !== CONFIRM.kind) {
+        this.sql.exec("UPDATE approvals SET state = 'pending', decided = NULL WHERE id = ?", id);
+        return { error: "that choice belongs to a confirmation request only. Nothing was decided" };
+      }
+      if (kind === CONFIRM.kind) return this.decideConfirmation(id, payload as ConfirmPayload, approve, only);
       if (!approve) {
         this.forgetKeys();
         return { decided: "denied", told: tell(`Your user denied this request: ${what}. Nothing was changed.`) };
@@ -1983,11 +2170,18 @@ export class AccountStore {
   denyAll(): { denied: number; told: string[] } {
     return this.transaction(() => {
       const now = this.now();
-      const rows = this.rows("UPDATE approvals SET state = 'denied', decided = ? WHERE state = 'pending' AND expires > ? RETURNING requested_by", now, now);
+      const rows = this.rows("UPDATE approvals SET state = CASE WHEN kind = ? THEN 'dismissed' ELSE 'denied' END, decided = ? WHERE state = 'pending' AND expires > ? RETURNING requested_by, kind", CONFIRM.kind, now, now);
       this.forgetKeys();
-      const who = [...new Set(rows.map((r) => String(r.requested_by)))];
-      const told = rows.length ? this.tellAgents("notice-approval", APPROVAL_SENDER, "Your user denied your pending approval request(s). Nothing was changed.", who) : [];
-      return { denied: rows.length, told };
+      const who = (confirm: boolean) => [...new Set(rows.filter((r) => (String(r.kind) === CONFIRM.kind) === confirm).map((r) => String(r.requested_by)))];
+      const told = [
+        ...this.tellAgents("notice-approval", APPROVAL_SENDER, "Your user denied your pending approval request(s). Nothing was changed.", who(false)),
+        ...this.tellAgents(
+          "notice-approval", APPROVAL_SENDER,
+          "Your user dismissed your confirmation request(s) without saying who sent the message. That is not an answer either way: ask your user directly if it matters.",
+          who(true),
+        ),
+      ];
+      return { denied: rows.length, told: [...new Set(told)] };
     });
   }
 
@@ -2025,9 +2219,10 @@ export class AccountStore {
         members: this.rows("SELECT agent FROM members WHERE grp = ? ORDER BY agent", String(g.name)).map((m) => String(m.agent)),
       })),
       projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
-      messages: this.rows("SELECT n, id, kind, sender, grp, thread, reply_to, priority, body, at, deleted FROM posts ORDER BY n").map((p) => ({
+      messages: this.rows("SELECT n, id, kind, sender, grp, thread, reply_to, priority, body, at, deleted, user FROM posts ORDER BY n").map((p) => ({
         id: String(p.id), kind: String(p.kind), from: String(p.sender), group: text(p.grp), thread: text(p.thread), reply_to: text(p.reply_to),
         priority: String(p.priority), message: String(p.body), at: Number(p.at), deleted: Number(p.deleted) === 1,
+        ...(Number(p.user) ? { user: Number(p.user) === 1 ? "confirmed" : "vouched" } : {}),
         to: this.rows("SELECT recipient FROM deliveries WHERE post = ?", Number(p.n)).map((d) => String(d.recipient)),
         reactions: this.rows("SELECT agent, emoji, at FROM reactions WHERE post = ? AND active = 1 ORDER BY at", Number(p.n))
           .map((r) => ({ from: String(r.agent), emoji: String(r.emoji), at: Number(r.at) })),
@@ -2037,6 +2232,7 @@ export class AccountStore {
         agent: String(w.agent), address: String(w.address), verified: Number(w.verified) === 1, off: Number(w.off) === 1,
       })),
       approvals_waiting: this.pendingApprovals(),
+      vouches: this.vouches(),
     };
   }
 
@@ -2059,6 +2255,7 @@ export class AccountStore {
       }),
       projects: (this.projectsFor({ action: "list" }) as { projects: unknown[] }).projects,
       approvals: this.pendingApprovals(),
+      vouches: this.vouches(),
       signins: this.signIns(),
       notifications: this.mailPrefs(),
       news: NEWS,
