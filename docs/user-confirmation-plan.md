@@ -1,7 +1,12 @@
-# User confirmation of relayed requests: plan (peer reviewed; Step 0 approved, build not approved)
+# User confirmation of relayed requests: plan (built)
 
-Status: plan only. Nothing here is built. Written 2026-12-05. Reviewed against the code by a
-sonnet reviewer the same day; its findings are folded in.
+Status: built and verified live on staging in service 0.23.1 and plugin 0.15.0 (2026-12-06);
+not on production. Written 2026-12-05 and reviewed against the code by a sonnet reviewer.
+
+Differences from the text below, from the review of the build: a check inside a window is
+answered at once only for a message sent inside it, and a message sent before the window
+still asks the user; the dashboard list carries no message text; a message the user said
+was not theirs cannot be asked about again.
 
 ## The problem
 
