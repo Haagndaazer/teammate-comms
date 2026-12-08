@@ -37,7 +37,7 @@ describe("wrangler configs", () => {
     if (staging.vars.AUTH_ISSUER !== "") expect(staging.vars.AUTH_ISSUER).not.toBe(production.vars.AUTH_ISSUER);
     const ids = (config: Record<string, unknown>) =>
       Object.entries(config)
-        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations", "assets", "worker_loaders", "send_email"].includes(key))
+        .filter(([key]) => !["$schema", "main", "compatibility_date", "compatibility_flags", "vars", "durable_objects", "migrations", "assets", "worker_loaders", "send_email", "services"].includes(key))
         .flatMap(([, value]) => leaves(value));
     const shared = ids(staging).filter((id) => ids(production).includes(id));
     expect(shared).toEqual([]);
@@ -68,7 +68,16 @@ describe("wrangler configs", () => {
     for (const stage of STAGES) expect(Object.keys(configs[stage].vars)).not.toContain("LINK");
   });
 
-  // Until launch the zone's one catch-all feeds staging, so staging mail uses the apex domain.
+  it("puts both stages on one mail domain, with staging marked by its suffix and reached through production", async () => {
+    const { STAGING_SUFFIX } = await import("../src/stage");
+    const { staging, production } = configs;
+    expect(staging.vars.MAIL_DOMAIN).toBe(production.vars.MAIL_DOMAIN);
+    expect(staging.vars.MAIL_SUFFIX).toBe(STAGING_SUFFIX);
+    expect(production.vars.MAIL_SUFFIX).toBe("");
+    expect(staging.services).toBeUndefined();
+    expect(production.services).toEqual([{ binding: "STAGING_MAIL", service: staging.name, entrypoint: "MailHandoff" }]);
+  });
+
   it("names production nowhere in the staging config, apart from the mail domain", () => {
     const text = readFileSync(resolve(root, STAGE_RULES.staging.config), "utf8");
     expect(text).not.toContain('"teammate-comms"');

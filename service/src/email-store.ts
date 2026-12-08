@@ -164,6 +164,7 @@ export class EmailStore {
     private now: () => number,
     private account: AccountStore,
     private domain: string,
+    private suffix = "",
   ) {}
 
   private rows(query: string, ...bindings: Bind[]): Row[] {
@@ -276,7 +277,7 @@ export class EmailStore {
       if (!username) return { error: "choose a username on the dashboard first: it is part of every address" };
       const who = this.account.who(agentName);
       if (!who) return { error: "there is no agent by that name in this account" };
-      const address = `${localFor(who.name, username)}@${this.domain}`;
+      const address = `${localFor(who.name, username)}${this.suffix}@${this.domain}`;
       const existing = this.rows("SELECT agent, born FROM addresses WHERE address = ?", address)[0];
       if (existing && this.owner(address)) return { error: `${address} already exists` };
       if (!existing && this.count("SELECT COUNT(*) AS n FROM addresses") >= EMAIL.maxAddresses) {
@@ -333,7 +334,7 @@ export class EmailStore {
     if (!username) return { error: "your user has not chosen a username yet. They do that on the dashboard; it is part of every address" };
     const who = this.account.who(agentName);
     if (!who) return { error: "there is no agent by that name in this account" };
-    const address = `${localFor(who.name, username)}@${this.domain}`;
+    const address = `${localFor(who.name, username)}${this.suffix}@${this.domain}`;
     if (this.owner(address)) return { error: `${address} already exists` };
     return { address, agent: who.name, born: who.born };
   }

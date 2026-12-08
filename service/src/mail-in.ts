@@ -1,5 +1,6 @@
 import PostalMime from "postal-mime";
 import { MAIL, validUsername, type Outcome } from "./email-store";
+import { STAGING_SUFFIX } from "./stage";
 
 // Thrown when a mailbox is full or over its rate: the sending server tries again, and nothing is wrong with the service.
 export class RetryLater extends Error {}
@@ -36,6 +37,7 @@ export interface Parsed {
 
 export interface MailParts {
   domain: string;
+  suffix?: string;
   lookup(username: string): Promise<string | null>;
   knows?(account: string, to: string): Promise<boolean>;
   receive(account: string, mail: Parsed): Promise<Outcome>;
@@ -48,14 +50,26 @@ export interface MailParts {
 const MISS_MS = 60_000;
 const misses = new Map<string, number>();
 
-// The operator mailbox a recipient address names on this mail domain, or null.
-export function operatorBox(to: unknown, domain: string): string | null {
-  if (typeof to !== "string" || !domain) return null;
+// The local part of an address on this mail domain, without its +tag and without the stage's suffix, or null.
+function baseLocal(to: unknown, domain: string, suffix = ""): string | null {
+  if (typeof to !== "string" || to.length > 254 || !domain) return null;
   const text = to.trim().toLowerCase();
   const at = text.lastIndexOf("@");
   if (at < 1 || text.slice(at + 1) !== domain.toLowerCase()) return null;
-  const local = text.slice(0, at).split("+")[0]!;
-  return (OPERATOR_BOXES as readonly string[]).includes(local) ? local : null;
+  const base = text.slice(0, at).split("+")[0]!;
+  return suffix && base.endsWith(suffix) ? base.slice(0, -suffix.length) : base;
+}
+
+// Whether an address on this mail domain belongs to staging: production hands such mail over.
+export function forStaging(to: unknown, domain: string): boolean {
+  const base = baseLocal(to, domain);
+  return base !== null && base.length > STAGING_SUFFIX.length && base.endsWith(STAGING_SUFFIX);
+}
+
+// The operator mailbox a recipient address names on this mail domain, or null.
+export function operatorBox(to: unknown, domain: string, suffix = ""): string | null {
+  const local = baseLocal(to, domain, suffix);
+  return local !== null && (OPERATOR_BOXES as readonly string[]).includes(local) ? local : null;
 }
 
 async function receiveOperatorMail(message: InboundMessage, parts: MailParts, box: string): Promise<void> {
@@ -93,12 +107,9 @@ async function receiveOperatorMail(message: InboundMessage, parts: MailParts, bo
 }
 
 // The username a recipient address names on this mail domain, or null.
-export function usernameOf(to: unknown, domain: string): string | null {
-  if (typeof to !== "string" || to.length > 254) return null;
-  const text = to.trim().toLowerCase();
-  const at = text.lastIndexOf("@");
-  if (at < 1 || !domain || text.slice(at + 1) !== domain.toLowerCase()) return null;
-  const base = text.slice(0, at).split("+")[0]!;
+export function usernameOf(to: unknown, domain: string, suffix = ""): string | null {
+  const base = baseLocal(to, domain, suffix);
+  if (base === null) return null;
   const hyphen = base.lastIndexOf("-");
   if (hyphen < 1) return null;
   const username = base.slice(hyphen + 1);
@@ -126,9 +137,9 @@ async function parseMime(raw: ReadableStream<Uint8Array> | ArrayBuffer): Promise
 // Handles one incoming message. A refused message is rejected to the sending server; a throw asks it to try again later.
 export async function receiveMail(message: InboundMessage, parts: MailParts): Promise<void> {
   const now = (parts.now ?? Date.now)();
-  const box = operatorBox(message.to, parts.domain);
+  const box = operatorBox(message.to, parts.domain, parts.suffix);
   if (box) return receiveOperatorMail(message, parts, box);
-  const username = usernameOf(message.to, parts.domain);
+  const username = usernameOf(message.to, parts.domain, parts.suffix);
   if (!username) return message.setReject("no such address");
   if ((misses.get(username) ?? 0) > now) return message.setReject("no such address");
   const account = await parts.lookup(username);

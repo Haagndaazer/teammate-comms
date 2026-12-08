@@ -1,6 +1,13 @@
 export const STAGES = ["staging", "production"] as const;
 export type StageName = (typeof STAGES)[number];
 
+// What staging adds to the local part of every address it gives out, so both stages can share one mail domain.
+export const STAGING_SUFFIX = "-staging";
+
+export function mailSuffix(env: { STAGE?: string; MAIL_SUFFIX?: string }): string {
+  return env.STAGE === "staging" && env.MAIL_SUFFIX === STAGING_SUFFIX ? STAGING_SUFFIX : "";
+}
+
 export interface StageEnv {
   STAGE?: string;
   PUBLIC_ORIGIN?: string;
@@ -14,6 +21,7 @@ export interface StageEnv {
   WORKOS_API_KEY?: string;
   WORKOS_WEBHOOK_SECRET?: string;
   MAIL_DOMAIN?: string;
+  MAIL_SUFFIX?: string;
   MCP_MODE?: string;
   SIGNIN_RULES?: string;
   OPERATOR_FORWARD?: string;

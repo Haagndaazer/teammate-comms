@@ -6,10 +6,12 @@ import { Directory, SendCap } from "./directory";
 import { refused } from "./account-store";
 import { createApp, MCP_PATH, SERVICE_VERSION } from "./app";
 import { fileAddress } from "./files";
-import { receiveMail, RetryLater, type InboundMessage } from "./mail-in";
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { MAIL } from "./email-store";
+import { forStaging, receiveMail, RetryLater, type InboundMessage } from "./mail-in";
 import { describeRequest } from "./signin";
 import { welcome } from "./readme";
-import { readStage } from "./stage";
+import { mailSuffix, readStage } from "./stage";
 import { CONFIRM } from "./approvals";
 import { SKILL_NOTE } from "./skill";
 import type { StageEnv } from "./stage";
@@ -26,6 +28,19 @@ export interface Env extends StageEnv {
   ASSETS?: { fetch(request: Request): Promise<Response> };
   DIRECTORY: DurableObjectNamespace<Directory>;
   LOADER?: unknown;
+  STAGING_MAIL?: { receive(mail: HandedMail, forward?: (to: string) => Promise<unknown>): Promise<HandedOutcome> };
+}
+
+export interface HandedMail {
+  to: string;
+  from?: string;
+  rawSize: number;
+  raw: ArrayBuffer;
+}
+
+export interface HandedOutcome {
+  reject?: string;
+  retry?: true;
 }
 
 const directoryOf = (env: StageEnv) => {
@@ -252,9 +267,53 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+// Staging's side of the hand-off: production calls this with mail addressed to staging.
+export async function handedIn(mail: HandedMail, forward: ((to: string) => Promise<unknown>) | undefined, env: Env, later: (work: Promise<unknown>) => void): Promise<HandedOutcome> {
+  if (env.STAGE !== "staging") return { reject: "no such address" };
+  const outcome: HandedOutcome = {};
+  const message: InboundMessage = {
+    to: mail.to, from: mail.from, rawSize: mail.rawSize, raw: mail.raw,
+    setReject: (reason) => { outcome.reject = reason; },
+    forward: forward ? (to) => forward(to) : undefined,
+  };
+  try {
+    await mailIn(message, env);
+  } catch (e) {
+    if (!(e instanceof RetryLater)) later(reportFailure(env, "mail_in"));
+    return { retry: true };
+  }
+  return outcome;
+}
+
+export class MailHandoff extends WorkerEntrypoint<Env> {
+  receive(mail: HandedMail, forward?: (to: string) => Promise<unknown>): Promise<HandedOutcome> {
+    return handedIn(mail, forward, this.env, (work) => this.ctx.waitUntil(work));
+  }
+}
+
+// Production's side: mail for a staging address is passed to the staging Worker, which answers for it.
+export async function handOff(message: InboundMessage, env: Env): Promise<void> {
+  if (!env.STAGING_MAIL) return message.setReject("no such address");
+  const small = message.rawSize <= MAIL.rawBytes;
+  let outcome: HandedOutcome;
+  try {
+    const raw = !small ? new ArrayBuffer(0) : message.raw instanceof ArrayBuffer ? message.raw : await new Response(message.raw).arrayBuffer();
+    outcome = await env.STAGING_MAIL.receive(
+      { to: message.to, from: message.from, rawSize: message.rawSize, raw },
+      message.forward ? (to) => message.forward!(to) : undefined,
+    );
+  } catch {
+    console.log("staging mail hand-off failed");
+    throw new RetryLater("staging could not take the mail; the sender is asked to retry");
+  }
+  if (outcome.retry) throw new RetryLater("staging asks the sender to retry");
+  if (outcome.reject) message.setReject(outcome.reject);
+}
+
 async function mailIn(message: InboundMessage, env: Env): Promise<void> {
   const stage = readStage(env);
   if ("error" in stage || !env.MAIL_DOMAIN) return message.setReject("this address does not accept mail");
+  if (stage.name === "production" && forStaging(message.to, env.MAIL_DOMAIN)) return handOff(message, env);
   const operator = env.OPERATOR_ACCOUNT && env.OPERATOR_INBOX ? { account: env.OPERATOR_ACCOUNT, agent: env.OPERATOR_INBOX } : null;
   await receiveMail(message, {
     operator: {
@@ -262,6 +321,7 @@ async function mailIn(message: InboundMessage, env: Env): Promise<void> {
       deliver: operator ? (mail) => accountOf(env, operator.account).operatorMail(operator.agent, mail) : undefined,
     },
     domain: env.MAIL_DOMAIN,
+    suffix: mailSuffix(env),
     lookup: (username) => directoryOf(env).lookup(username),
     knows: (account, to) => accountOf(env, account).emailKnows(to),
     receive: (account, mail) => accountOf(env, account).emailReceive(mail),

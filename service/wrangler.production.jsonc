@@ -27,6 +27,7 @@
     "MCP_RESOURCE": "https://teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://auth.teammatecomms.app",
     "MAIL_DOMAIN": "teammatecomms.app",
+    "MAIL_SUFFIX": "",
     "MCP_MODE": "code",
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
     "OPERATOR_ACCOUNT": "",
@@ -85,6 +86,13 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },
+  "services": [
+    {
+      "binding": "STAGING_MAIL",
+      "service": "teammate-comms-staging",
+      "entrypoint": "MailHandoff"
+    }
+  ],
   "send_email": [
     {
       "name": "EMAIL"

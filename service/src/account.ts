@@ -8,6 +8,7 @@ import type { SendCap } from "./directory";
 import { compose, MAIL_PREFS, PREF_OF, UNSUBSCRIBE_SECONDS, type MailKind } from "./mails";
 import { newsSince } from "./news";
 import { randomToken, sign } from "./signed";
+import { mailSuffix } from "./stage";
 import { challenge, checkAddress, checkKey, deliver } from "./webhook";
 import { deleteUser, revokeApp, userEmail, type Fetcher } from "./workos";
 
@@ -69,7 +70,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     super(ctx, env);
     this.store = new AccountStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now());
     this.store.strict = env.SIGNIN_RULES === "enforce";
-    this.mail = new EmailStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now(), this.store, String(env.MAIL_DOMAIN ?? ""));
+    this.mail = new EmailStore(ctx.storage.sql, (run) => ctx.storage.transactionSync(run), () => Date.now(), this.store, String(env.MAIL_DOMAIN ?? ""), mailSuffix(env as { STAGE?: string; MAIL_SUFFIX?: string }));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.store.migrate();

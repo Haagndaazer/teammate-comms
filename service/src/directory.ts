@@ -10,7 +10,7 @@ export const DIRECTORY = {
 const RESERVED = new Set([
   "postmaster", "abuse", "admin", "administrator", "root", "hostmaster", "webmaster", "noreply", "mailerdaemon", "security",
   "support", "help", "info", "billing", "sales", "contact", "teammate", "teammatecomms", "comms", "system", "staff", "official",
-  "anthropic", "claude", "openai", "codex", "cloudflare", "workos", "test", "null", "undefined",
+  "anthropic", "claude", "openai", "codex", "cloudflare", "workos", "test", "null", "undefined", "staging",
 ]);
 
 export const SENDCAP = { serviceDay: 2_000, accountShare: 0.1 } as const;

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import type { Outcome } from "../src/email-store";
 import { fileAddress } from "../src/files";
-import { forgetMisses, receiveMail, RetryLater, usernameOf, type Parsed } from "../src/mail-in";
+import { forgetMisses, forStaging, operatorBox, receiveMail, RetryLater, usernameOf, type Parsed } from "../src/mail-in";
 import type { StageEnv } from "../src/stage";
 
 const DOMAIN = "staging.teammatecomms.app";
@@ -22,6 +22,27 @@ describe("which account a recipient belongs to", () => {
     `ada-col_ton@${DOMAIN}`, `ada-cölton@${DOMAIN}`, "no-at-sign", "", 7, `${"a".repeat(260)}-colton@${DOMAIN}`,
   ])("%s belongs to nobody", (to) => {
     expect(usernameOf(to, DOMAIN)).toBeNull();
+  });
+});
+
+describe("staging addresses on a shared mail domain", () => {
+  it("reads the username and operator mailbox behind the suffix, with or without a tag", () => {
+    expect(usernameOf(`ada-colton-staging@${DOMAIN}`, DOMAIN, "-staging")).toBe("colton");
+    expect(usernameOf(`ada-colton-staging+billing@${DOMAIN}`, DOMAIN, "-staging")).toBe("colton");
+    expect(usernameOf(`ada-colton@${DOMAIN}`, DOMAIN, "-staging")).toBe("colton");
+    expect(usernameOf(`ada-colton-staging@${DOMAIN}`, DOMAIN)).toBe("staging");
+    expect(usernameOf(`colton-staging@${DOMAIN}`, DOMAIN, "-staging")).toBeNull();
+    expect(operatorBox(`privacy-staging+x@${DOMAIN}`, DOMAIN, "-staging")).toBe("privacy");
+    expect(operatorBox(`privacy-staging@${DOMAIN}`, DOMAIN)).toBeNull();
+    expect(operatorBox(`privacy@${DOMAIN}`, DOMAIN)).toBe("privacy");
+  });
+
+  it.each([
+    [`ada-colton-staging@${DOMAIN}`, true], [`Ada-Colton-STAGING+tag@${DOMAIN}`, true], [`privacy-staging@${DOMAIN}`, true],
+    [`ada-colton@${DOMAIN}`, false], [`-staging@${DOMAIN}`, false], [`ada-colton+x-staging@${DOMAIN}`, false],
+    [`ada-colton-staging@other.example`, false], [`ada-stagingx@${DOMAIN}`, false], [7, false],
+  ])("%s is for staging: %s", (to, expected) => {
+    expect(forStaging(to, DOMAIN)).toBe(expected);
   });
 });
 

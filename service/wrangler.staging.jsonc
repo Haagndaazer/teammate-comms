@@ -27,6 +27,7 @@
     "MCP_RESOURCE": "https://staging.teammatecomms.app/mcp",
     "AUTH_ISSUER": "https://beautiful-nebula-28-staging.authkit.app",
     "MAIL_DOMAIN": "teammatecomms.app",
+    "MAIL_SUFFIX": "-staging",
     "MCP_MODE": "code",
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
     "OPERATOR_ACCOUNT": "11a2f4b3-9df1-5c27-a02b-1844100cf397",
