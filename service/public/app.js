@@ -174,6 +174,17 @@ function renderVouches(vouches) {
   ])));
 }
 
+function renderNewSenders(senders) {
+  $("new-senders").hidden = senders.length === 0;
+  replace($("new-sender-list"), senders.map((s) => el("div", { class: "row" }, [
+    el("div", { class: "body" }, [
+      el("div", { class: "title", text: `${s.from} wrote to ${s.agent}` }),
+      el("div", { class: "soft small", text: `${s.count} ${s.count === 1 ? "email" : "emails"} to ${s.address}, the latest ${ago(s.last)} ago.` }),
+    ]),
+    el("button", { type: "button", text: "Approve sender", on: { click: () => act("/api/email/approve-sender", { address: s.address, sender: s.from }, `Approve ${s.from} to write to ${s.agent}? Their mail will arrive as from an approved sender.`) } }),
+  ])));
+}
+
 function approvalRow(a, expiry) {
   if (a.confirm) return confirmRow(a, expiry);
   const address = el("input", { type: "url", maxlength: "500", placeholder: "https:// webhook address", "aria-label": "Webhook address" });
@@ -527,6 +538,7 @@ function render() {
   $("stage").hidden = state.stage === "production";
   renderNeeds(state.approvals, state.agents);
   renderVouches(state.vouches || []);
+  renderNewSenders((state.email && state.email.new_senders) || []);
   renderUser(state.user);
   renderAgents(false);
   renderOrphans(state.email);

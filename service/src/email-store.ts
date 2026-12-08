@@ -393,6 +393,25 @@ export class EmailStore {
     for (const row of this.rows("SELECT address FROM addresses WHERE agent = ?", agent)) this.dropAddress(String(row.address));
   }
 
+  // Outside senders with mail still held whose address is not on the list of the address they wrote to.
+  newSenders(): { address: string; agent: string; from: string; count: number; last: number }[] {
+    const entries = this.entries();
+    const out = [];
+    const rows = this.rows(
+      `SELECT address, json_extract(meta, '$.from') AS sender, COUNT(*) AS n, MAX(at) AS last FROM emails
+        WHERE listed = 0 AND COALESCE(json_extract(meta, '$.internal'), 0) = 0 GROUP BY address, sender ORDER BY last DESC LIMIT 2000`,
+    );
+    for (const row of rows) {
+      const address = String(row.address);
+      const entry = entries[address];
+      const owner = this.owner(address);
+      if (!entry || !owner || typeof row.sender !== "string" || !parseAddress(row.sender) || onList(row.sender, entry.senders)) continue;
+      out.push({ address, agent: owner.name, from: row.sender, count: Number(row.n), last: Number(row.last) });
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
   // What an agent sees about its own addresses; the dashboard passes no agent and sees all.
   list(agent?: string) {
     const entries = this.entries();
@@ -527,7 +546,7 @@ export class EmailStore {
       internal: mail.internal, ...(mail.sent_by ? { sent_by: mail.sent_by } : {}), automatic: mail.automatic,
       html: usedHtml, images: converted.images, left_out: whole.length - body.length, files, dropped, ...(droppedWhy ? { dropped_why: droppedWhy } : {}),
     };
-    const post = this.account.systemPost("email", EMAIL_SENDER, emailText(mail.id, meta, body, hosted), target.owner.name, !mail.listed, mail.id);
+    const post = this.account.systemPost("email", EMAIL_SENDER, emailText(mail.id, meta, body, hosted), target.owner.name, false, mail.id);
     if (post === null) {
       this.tally(target.address, "refused", "full");
       return { retry: "full" };

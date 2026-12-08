@@ -131,10 +131,31 @@ describe("usernames and addresses", () => {
 });
 
 describe("mail arriving", () => {
-  it("delivers a verified message into the agent's inbox as an email item, quiet unless the sender is approved", async () => {
+  it("lists outside senders awaiting review on the dashboard, and approving one takes it off the list", async () => {
+    const { account, keys, addresses } = await setup(["ada", "bob"]);
+    await account.emailReceive(mail(addresses.ada!, { id: "<n1@example.com>" }));
+    await account.emailReceive(mail(addresses.ada!, { id: "<n2@example.com>", subject: "Again" }));
+    await account.emailReceive(mail(addresses.bob!, { from: "sam@example.org", auth: AUTH.replaceAll("example.com", "example.org"), id: "<n3@example.org>" }));
+    const senders = async () => ((await dash(account, "state")).email as { new_senders: { address: string; agent: string; from: string; count: number }[] }).new_senders;
+    expect(await senders()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ address: addresses.ada, agent: "ada", from: "pat@example.com", count: 2 }),
+      expect.objectContaining({ address: addresses.bob, agent: "bob", from: "sam@example.org", count: 1 }),
+    ]));
+    expect(await senders()).toHaveLength(2);
+    expect(await dash(account, "email/approve-sender", { address: addresses.ada, sender: "stranger@example.com" })).toHaveProperty("error");
+    expect(await dash(account, "email/approve-sender", { address: addresses.bob, sender: "pat@example.com" })).toHaveProperty("error");
+    expect(await dash(account, "email/approve-sender", { address: addresses.ada, sender: "Pat@Example.com" })).not.toHaveProperty("error");
+    expect((await senders()).map((s) => s.from)).toEqual(["sam@example.org"]);
+    await account.emailReceive(mail(addresses.ada!, { id: "<n4@example.com>", subject: "Now approved" }));
+    const items = await inbox(account, keys.ada!);
+    expect(items.at(-1)!.message).not.toContain("NOT on your sender list");
+    expect((await senders()).map((s) => s.from)).toEqual(["sam@example.org"]);
+  });
+
+  it("delivers a verified message into the agent's inbox as an email item that wakes the agent, approved sender or not", async () => {
     const { account, keys, addresses } = await setup();
     expect(await account.emailReceive(mail(addresses.ada!, { subject: "Quote", text: "Line one\n\nLine two" }))).toMatchObject({ accept: true, agent: "ada" });
-    expect(await account.roster(keys.ada!)).toMatchObject({ unread: 0, quiet_unread: 1 });
+    expect(await account.roster(keys.ada!)).toMatchObject({ unread: 1, quiet_unread: 0 });
     const [item] = await inbox(account, keys.ada!);
     expect(item).toMatchObject({ kind: "email", from: EMAIL_SENDER });
     expect(item!.message).toContain(`EMAIL for ${addresses.ada}, id `);

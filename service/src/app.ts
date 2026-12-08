@@ -6,7 +6,7 @@ import { serveFiles, type FileParts } from "./files";
 import { serveWeb, type WebParts } from "./web";
 import { deletedUser, EVENT } from "./workos";
 
-export const SERVICE_VERSION = "0.23.2";
+export const SERVICE_VERSION = "0.24.0";
 export const METADATA_PATH = "/.well-known/oauth-protected-resource";
 export const MCP_PATH = "/mcp";
 export const LINK_PATH = "/link";

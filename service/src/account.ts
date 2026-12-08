@@ -483,7 +483,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
         const state = this.store.dashboard();
         return {
           ...state, signins: state.signins.map((s) => ({ ...s, current: s.id === input.signin })),
-          email: { username: this.mail.username(), domain: String(this.env.MAIL_DOMAIN ?? ""), addresses: this.mail.list() },
+          email: { username: this.mail.username(), domain: String(this.env.MAIL_DOMAIN ?? ""), addresses: this.mail.list(), new_senders: this.mail.newSenders() },
         };
       }
       case "email/username": {
@@ -497,6 +497,12 @@ export class Account extends DurableObject<Record<string, unknown>> {
         const done = this.mail.deleteAddress(input.address);
         if (!refused(done)) for (const name of this.store.names()) this.tell(name);
         return done;
+      }
+      case "email/approve-sender": {
+        const key = typeof input.address === "string" ? input.address.trim().toLowerCase() : "";
+        const sender = typeof input.sender === "string" ? input.sender.trim().toLowerCase() : "";
+        if (!this.mail.newSenders().some((s) => s.address === key && s.from.toLowerCase() === sender)) return { error: "that sender has no mail waiting for review. Reload the page" };
+        return this.mail.addToList(key, "senders", sender);
       }
       case "email/settings":
       {

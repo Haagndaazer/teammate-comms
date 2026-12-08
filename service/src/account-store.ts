@@ -1652,14 +1652,14 @@ export class AccountStore {
   }
 
   // One post from a service sender to the named agents. Used for approval outcomes and wake trouble.
-  private tellAgents(kind: string, sender: string, body: string, names: string[], quiet = false): string[] {
+  private tellAgents(kind: string, sender: string, body: string, names: string[]): string[] {
     const live = names.filter((name) => this.agent(name));
     if (!live.length || this.posts() >= LIMITS.posts) return [];
     const n = this.insertPost({ id: crypto.randomUUID(), kind, sender, born: 0, priority: "normal", body });
     const told: string[] = [];
     for (const name of live) {
       if (this.total() >= LIMITS.messages) break;
-      this.deliver(n, name, quiet);
+      this.deliver(n, name, false);
       told.push(name);
     }
     return told;
@@ -2043,7 +2043,7 @@ export class AccountStore {
         this.tellAgents(
           "notice-approval", APPROVAL_SENDER,
           `The ${CONFIRM.windowMinutes} minutes during which your user vouched for ${String(row.sender)} have ended. Its later messages are unmarked again: ask for a confirmation when you need one.`,
-          [String(row.recipient)], true,
+          [String(row.recipient)],
         );
       }
       return told;

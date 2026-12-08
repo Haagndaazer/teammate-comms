@@ -228,9 +228,9 @@ describe("confirmation requests and windows over time", () => {
       expect(store.confirmTick()).toEqual([]);
       expect(store.vouches()).toEqual([]);
       expect(sql.exec("SELECT COUNT(*) AS n FROM vouches").one().n).toBe(0);
-      const quiet = sql.exec("SELECT d.quiet, p.body FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = 'bob' ORDER BY d.seq DESC LIMIT 1").one();
-      expect(quiet.quiet).toBe(1);
-      expect(String(quiet.body)).toContain("have ended");
+      const ended = sql.exec("SELECT d.quiet, p.body FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = 'bob' ORDER BY d.seq DESC LIMIT 1").one();
+      expect(ended.quiet).toBe(0);
+      expect(String(ended.body)).toContain("have ended");
     });
   });
 

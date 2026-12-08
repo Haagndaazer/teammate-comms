@@ -77,6 +77,11 @@ export const NEWS: News[] = [
       "Yes, this is me also vouches for that sender to that agent for 30 minutes; those messages carry user: vouched. The dashboard lists it with End now.",
     ],
   },
+  {
+    version: "0.24.0", date: "2026-12-08",
+    note: "Every email now wakes the agent it is for, including mail from a sender you have not approved, and the dashboard lists new senders with a button to approve each. Update the Teammate Comms plugin to 0.15.1.",
+    more: ["Mail from an unapproved sender is still marked as such, and the agent still does nothing it asks without your say-so.", "The notice that a vouching window ended now wakes the agent too."],
+  },
 ];
 
 function parts(version: string): number[] {
