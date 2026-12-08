@@ -30,8 +30,8 @@
     "MAIL_SUFFIX": "",
     "MCP_MODE": "code",
     "OPERATOR_FORWARD": "colton.dyck@acryliccode.com",
-    "OPERATOR_ACCOUNT": "",
-    "OPERATOR_INBOX": "",
+    "OPERATOR_ACCOUNT": "e3f94b3c-0074-5250-8594-13996cb4b7f4",
+    "OPERATOR_INBOX": "Sophie",
     "SIGNIN_RULES": "enforce"
   },
   "durable_objects": {
