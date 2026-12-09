@@ -145,8 +145,9 @@ describe("signing in to the dashboard", () => {
             call(`/auth/callback?error=access_denied&state=${state}`, { headers: { cookie: stateCookie } }),
           ];
       for (const response of await Promise.all(attempts)) {
-        expect(response.status).toBe(302);
-        expect(response.headers.get("location")).toBe("/?signin=failed");
+        expect(response.status).toBe(400);
+        expect(await response.clone().text()).toContain("Sign-in did not finish");
+        expect(response.headers.get("location") ?? "/?signin=failed").toBe("/?signin=failed");
         expect(valueOf(response, SESSION_COOKIE)).toBeNull();
       }
     }
@@ -175,7 +176,14 @@ describe("dashboard requests", () => {
 
   it("refuses a session issued before the account's sign-out-everywhere time, or from the other stage", async () => {
     const cookie = await sessionCookie("acct-1", now() - 100);
-    expect((await build({ validAfter: now() - 50 }).call("/api/state", { headers: { cookie } })).status).toBe(401);
+    const ended = await build({ validAfter: now() - 50 }).call("/api/state", { headers: { cookie } });
+    expect(ended.status).toBe(401);
+    expect(valueOf(ended, FRESH_COOKIE)).toBe("1");
+    expect(cookies(ended).some((c) => c.startsWith(`${SESSION_COOKIE}=;`))).toBe(true);
+    const link = await build({ validAfter: now() - 50 }).call("/approve/" + "a".repeat(32), { headers: { cookie } });
+    expect(link.status).toBe(302);
+    expect(valueOf(link, FRESH_COOKIE)).toBe("1");
+    expect(valueOf(await build().call("/api/state"), FRESH_COOKIE)).toBeNull();
     expect((await build({ validAfter: now() - 500 }).call("/api/state", { headers: { cookie } })).status).toBe(200);
     const other = `${SESSION_COOKIE}=${await mintSession(KEY, "production", "acct-1", now(), now())}`;
     expect((await build().call("/api/state", { headers: { cookie: other } })).status).toBe(401);
@@ -220,6 +228,9 @@ describe("dashboard requests", () => {
     const cookie = await sessionCookie("acct-2");
     const page = await call("/approve/" + "a".repeat(32), { headers: { cookie } });
     expect(page.status).toBe(302);
+    const late = await call("/approve/" + "c".repeat(32), { headers: { cookie } });
+    expect(late.status).toBe(410);
+    expect(await late.text()).toContain("no longer waiting");
     expect(page.headers.get("location")).toBe("/app#approvals");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(await (await call("/api/approval/" + "a".repeat(32), { headers: { cookie } })).json()).toMatchObject({ sentence: "s", account: "acct-2" });

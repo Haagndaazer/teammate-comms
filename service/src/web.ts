@@ -50,13 +50,13 @@ function redirect(to: string, cookies: string[] = []): Response {
   return new Response(null, { status: 302, headers });
 }
 
-function page(status: number, title: string, text: string, button: string | null = null): Response {
+function page(status: number, title: string, text: string, button: string | null = null, link: [string, string] = ["Manage emails on the dashboard", "/app#notifications"]): Response {
   const safe = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
     + `<meta name="robots" content="noindex"><title>${safe(title)} · Teammate Comms</title><link rel="stylesheet" href="/app.css"></head>`
     + `<body class="landing"><main><p class="mark">Teammate Comms</p><h1>${safe(title)}</h1><p class="lede">${safe(text)}</p>`
     + (button ? `<form method="post"><p class="actions"><button type="submit" class="primary">${safe(button)}</button></p></form>` : "")
-    + `<p class="actions"><a class="button" href="/app#notifications">Manage emails on the dashboard</a></p></main></body></html>`;
+    + `<p class="actions"><a class="button" href="${safe(link[1])}">${safe(link[0])}</a></p></main></body></html>`;
   return new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8", ...HTML_HEADERS } });
 }
 
@@ -102,11 +102,12 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   }
 }
 
-async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: WebParts, now: number): Promise<{ session: Session; cookie: string | null } | null> {
+// "ended" is a session this account signed out: its browser must sign in afresh, not be let back in by the sign-in provider.
+async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: WebParts, now: number): Promise<{ session: Session; cookie: string | null } | "ended" | null> {
   const value = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
   const session = await readSession([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, value, now);
   if (!session) return null;
-  if (session.issuedAt < (await parts.validAfter(env, session.account, session.signIn))) return null;
+  if (session.issuedAt < (await parts.validAfter(env, session.account, session.signIn))) return "ended";
   if (!shouldReissue(session, now)) return { session, cookie: null };
   const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now, session.signIn, session.provider);
   return { session, cookie: fresh ? setCookie(SESSION_COOKIE, fresh, SESSION_SECONDS) : null };
@@ -158,7 +159,12 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   }
 
   if (path === "/auth/callback" && request.method === "GET") {
-    const failed = redirect("/?signin=failed", [clearCookie(STATE_COOKIE)]);
+    const failed = page(
+      400, "Sign-in did not finish",
+      "You are not signed in and nothing was changed. This happens when the sign-in page was left open for more than 10 minutes, or was opened in two tabs. Start again.",
+      null, ["Sign in to Comms", "/auth/login"],
+    );
+    failed.headers.append("set-cookie", clearCookie(STATE_COOKIE));
     const saved = await readState([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, readCookie(request.headers.get("cookie"), STATE_COOKIE), now);
     const given = url.searchParams.get("state") ?? "";
     const code = url.searchParams.get("code") ?? "";
@@ -191,17 +197,31 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     return answer;
   }
 
-  const found = await sessionOf(request, env, stage, parts, now);
+  const held = await sessionOf(request, env, stage, parts, now);
+  const found = held === "ended" ? null : held;
+  const afresh = held === "ended" ? [clearCookie(SESSION_COOKIE), setCookie(FRESH_COOKIE, "1", DEVICE_SECONDS)] : [];
   const extra: Record<string, string> = found?.cookie ? { "set-cookie": found.cookie } : {};
 
   const approve = /^\/approve\/([0-9a-f]{32})$/.exec(path);
   if (approve && request.method === "GET") {
-    if (!found) return redirect(`/auth/login?next=${encodeURIComponent(path)}`);
+    if (!found) return redirect(`/auth/login?next=${encodeURIComponent(path)}`, afresh);
+    const waiting = (await parts.dashboard(env, found.session.account, "approval", { id: approve[1] })) as { error?: string };
+    if (waiting?.error) {
+      return page(
+        410, "This request is no longer waiting",
+        "It was already answered, or its 15 minutes ran out. If it is still needed, the agent that asked can ask again.",
+        null, ["Open the dashboard", "/app"],
+      );
+    }
     return redirect("/app#approvals", found.cookie ? [found.cookie] : []);
   }
 
   if (!path.startsWith("/api/")) return json({ error: "not found" }, 404);
-  if (!found) return json({ error: "sign in to use the dashboard" }, 401);
+  if (!found) {
+    const refused = json({ error: "sign in to use the dashboard" }, 401);
+    for (const cookie of afresh) refused.headers.append("set-cookie", cookie);
+    return refused;
+  }
   const account = found.session.account;
   const about = { account, stage: stage.name, version: parts.version };
 
