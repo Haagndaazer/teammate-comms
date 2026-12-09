@@ -1,13 +1,13 @@
 import { uuidv5 } from "./auth";
 import {
   clearCookie, mintSession, mintState, pkce, readCookie, readSession, readState, safeNext, setCookie, shouldReissue,
-  DEVICE_COOKIE, DEVICE_SECONDS, SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
+  DEVICE_COOKIE, DEVICE_SECONDS, FRESH_COOKIE, SESSION_COOKIE, SESSION_SECONDS, STATE_COOKIE, STATE_SECONDS, type Session,
 } from "./session";
 import { MAIL_PREFS, prefWords } from "./mails";
 import { sameText, usable, verify } from "./signed";
 import { describeRequest, newSignInId, type Seen } from "./signin";
 import type { Stage, StageEnv } from "./stage";
-import { authorizeUrl, exchange, type Fetcher } from "./workos";
+import { authorizeUrl, exchange, logoutUrl, type Fetcher } from "./workos";
 
 export const HTML_HEADERS: Record<string, string> = {
   "content-security-policy": "default-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
@@ -108,9 +108,14 @@ async function sessionOf(request: Request, env: StageEnv, stage: Stage, parts: W
   if (!session) return null;
   if (session.issuedAt < (await parts.validAfter(env, session.account, session.signIn))) return null;
   if (!shouldReissue(session, now)) return { session, cookie: null };
-  const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now, session.signIn);
+  const fresh = await mintSession(env.SESSION_KEY, stage.name, session.account, session.signedInAt, now, session.signIn, session.provider);
   return { session, cookie: fresh ? setCookie(SESSION_COOKIE, fresh, SESSION_SECONDS) : null };
 }
+
+// Where the browser goes after signing out: the sign-in provider's sign-out when its session is known, so the next sign-in asks who you are.
+const leaveUrl = (session: Session | null, stage: Stage) => logoutUrl(session?.provider ?? null, `${stage.origin}/`) ?? "/";
+
+const leaving = () => [clearCookie(SESSION_COOKIE), setCookie(FRESH_COOKIE, "1", DEVICE_SECONDS)];
 
 // Handles the dashboard's routes. null means the path is not one of them.
 export async function serveWeb(request: Request, env: StageEnv, stage: Stage, parts: WebParts): Promise<Response | null> {
@@ -147,7 +152,7 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     const state = await mintState(env.SESSION_KEY, stage.name, { state: made.state, verifier: made.verifier, next: safeNext(url.searchParams.get("next")) }, now);
     if (!state) return json({ error: "the dashboard is not set up on this stage" }, 503);
     return redirect(
-      authorizeUrl({ clientId: env.WORKOS_CLIENT_ID!, redirectUri: `${stage.origin}/auth/callback`, state: made.state, challenge: made.challenge }),
+      authorizeUrl({ clientId: env.WORKOS_CLIENT_ID!, redirectUri: `${stage.origin}/auth/callback`, state: made.state, challenge: made.challenge, fresh: readCookie(request.headers.get("cookie"), FRESH_COOKIE) !== null }),
       [setCookie(STATE_COOKIE, state, STATE_SECONDS)],
     );
   }
@@ -158,8 +163,9 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     const given = url.searchParams.get("state") ?? "";
     const code = url.searchParams.get("code") ?? "";
     if (!saved || url.searchParams.has("error") || !given || !sameText(given, saved.state)) return failed;
-    const user = await exchange({ clientId: env.WORKOS_CLIENT_ID!, apiKey: env.WORKOS_API_KEY!, code, verifier: saved.verifier }, parts.fetcher);
-    if (!user) return failed;
+    const who = await exchange({ clientId: env.WORKOS_CLIENT_ID!, apiKey: env.WORKOS_API_KEY!, code, verifier: saved.verifier }, parts.fetcher);
+    if (!who) return failed;
+    const user = who.user;
     const account = await uuidv5(`${stage.issuer}|${user}`);
     const known = readCookie(request.headers.get("cookie"), DEVICE_COOKIE);
     const note = (id: string) => parts.signedIn?.(env, account, { id, subject: user, ...describeRequest(request) }).catch(() => undefined);
@@ -168,10 +174,10 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
       signIn = newSignInId();
       await note(signIn);
     }
-    const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now, signIn);
+    const session = await mintSession(env.SESSION_KEY, stage.name, account, now, now, signIn, who.session);
     if (!session) return failed;
     return redirect(saved.next, [
-      clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS), setCookie(DEVICE_COOKIE, signIn, DEVICE_SECONDS),
+      clearCookie(STATE_COOKIE), setCookie(SESSION_COOKIE, session, SESSION_SECONDS), setCookie(DEVICE_COOKIE, signIn, DEVICE_SECONDS), clearCookie(FRESH_COOKIE),
     ]);
   }
 
@@ -180,7 +186,9 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
     if (refusal) return json({ error: refusal }, 403);
     const held = await readSession([env.SESSION_KEY, env.SESSION_KEY_PREVIOUS], stage.name, readCookie(request.headers.get("cookie"), SESSION_COOKIE), now);
     if (held && parts.signOut) await parts.signOut(env, held.account, held.signIn).catch(() => undefined);
-    return json({ ok: true }, 200, { "set-cookie": clearCookie(SESSION_COOKIE) });
+    const answer = json({ ok: true, leave: leaveUrl(held, stage) });
+    for (const cookie of leaving()) answer.headers.append("set-cookie", cookie);
+    return answer;
   }
 
   const found = await sessionOf(request, env, stage, parts, now);
@@ -218,8 +226,11 @@ export async function serveWeb(request: Request, env: StageEnv, stage: Stage, pa
   if (!body) return json({ error: "send a JSON object of at most 16 KB" }, 400, extra);
   const done = (await parts.dashboard(env, account, action, body)) as { error?: string };
   const own = action === "signins/revoke" && body.id === found.session.signIn;
-  if ((action === "sessions/revoke" || action === "account/delete" || own) && !done?.error) extra["set-cookie"] = clearCookie(SESSION_COOKIE);
-  const answer = done && typeof done.error === "string" ? json({ error: done.error }, 400, extra) : json(done ?? {}, 200, extra);
+  const left = (action === "sessions/revoke" || action === "account/delete" || own) && !done?.error;
+  const answer = done && typeof done.error === "string"
+    ? json({ error: done.error }, 400, extra)
+    : json(left ? { ...done, leave: action === "account/delete" ? "/" : leaveUrl(found.session, stage) } : done ?? {}, 200, left ? {} : extra);
+  if (left) for (const cookie of leaving()) answer.headers.append("set-cookie", cookie);
   if (action === "account/delete" && !done?.error) answer.headers.append("set-cookie", clearCookie(DEVICE_COOKIE));
   return answer;
 }

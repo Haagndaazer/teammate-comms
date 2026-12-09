@@ -3,6 +3,7 @@ import { randomToken, sha256Base64Url, sign, verify } from "./signed";
 export const SESSION_COOKIE = "__Host-tc_session";
 export const STATE_COOKIE = "__Host-tc_state";
 export const DEVICE_COOKIE = "__Host-tc_device";
+export const FRESH_COOKIE = "__Host-tc_fresh";
 export const DEVICE_SECONDS = 400 * 86_400;
 export const SESSION_SECONDS = 86_400;
 export const REISSUE_AFTER_SECONDS = 3_600;
@@ -16,6 +17,7 @@ export interface Session {
   issuedAt: number;
   signedInAt: number;
   signIn: string | null;
+  provider: string | null;
 }
 
 export interface SignInState {
@@ -27,21 +29,23 @@ export interface SignInState {
 const whole = (value: unknown): value is number => Number.isInteger(value) && (value as number) > 0;
 
 export async function mintSession(
-  secret: unknown, stage: string, account: string, signedInAt: number, now: number, signIn: string | null = null,
+  secret: unknown, stage: string, account: string, signedInAt: number, now: number, signIn: string | null = null, provider: string | null = null,
 ): Promise<string | null> {
   const expires = Math.min(now + SESSION_SECONDS, signedInAt + SIGN_IN_SECONDS);
   return sign(SESSION_PREFIX, secret, {
-    v: 1, s: stage, a: account, i: Math.floor(now), o: Math.floor(signedInAt), e: Math.floor(expires), ...(signIn ? { d: signIn } : {}),
+    v: 1, s: stage, a: account, i: Math.floor(now), o: Math.floor(signedInAt), e: Math.floor(expires), ...(signIn ? { d: signIn } : {}), ...(provider ? { p: provider } : {}),
   });
 }
 
 export async function readSession(secrets: unknown[], stage: string, value: unknown, now: number): Promise<Session | null> {
   const claims = await verify(SESSION_PREFIX, secrets, value);
   if (!claims || claims.v !== 1 || claims.s !== stage) return null;
-  const { a, i, o, e, d } = claims;
+  const { a, i, o, e, d, p } = claims;
   if (typeof a !== "string" || !a || !whole(i) || !whole(o) || !whole(e)) return null;
   if (e <= now || i > now + 60 || o > i || now > o + SIGN_IN_SECONDS) return null;
-  return { account: a, issuedAt: i, signedInAt: o, signIn: typeof d === "string" && /^[0-9a-f]{32}$/.test(d) ? d : null };
+  return { account: a, issuedAt: i, signedInAt: o, signIn: typeof d === "string" && /^[0-9a-f]{32}$/.test(d) ? d : null,
+    provider: typeof p === "string" && /^session_[A-Za-z0-9]{1,64}$/.test(p) ? p : null,
+  };
 }
 
 export const shouldReissue = (session: Session, now: number) => now - session.issuedAt > REISSUE_AFTER_SECONDS;

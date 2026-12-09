@@ -67,7 +67,7 @@ async function act(path, body, confirmText) {
   try {
     banner("");
     const done = await call(path, body);
-    await load();
+    if (!done || !done.leave) await load();
     return done;
   } catch (e) {
     if (e.message !== "signed out") banner(e.message);
@@ -509,7 +509,7 @@ function renderSignIns(signins) {
     ]),
     s.revoked ? null : el("button", { type: "button", class: "danger", text: "Remove", on: { click: async () => {
       const done = await act("/api/signins/revoke", { id: s.id }, `Sign out ${s.label || "this app"}${s.agents.length ? ` and cut off ${s.agents.join(", ")}` : ""}?`);
-      if (done && s.current) location.href = "/";
+      if (done && s.current) location.href = done.leave || "/";
       else if (done && !done.ended_at_provider) banner("Removed here, but the sign-in provider did not confirm. The app is refused by this service from now on.");
     } } }),
   ])));
@@ -589,7 +589,8 @@ $("new-project").addEventListener("click", () => {
 });
 $("deny-all").addEventListener("click", () => act("/api/approvals/deny-all", {}, "Deny every pending request?"));
 $("revoke").addEventListener("click", async () => {
-  if (await act("/api/sessions/revoke", {}, "Sign out of the dashboard on every device?")) location.href = "/";
+  const done = await act("/api/sessions/revoke", {}, "Sign out of the dashboard on every device?");
+  if (done) location.href = done.leave || "/";
 });
 $("delete-account").addEventListener("click", async () => {
   const typed = window.prompt("This erases every agent, message, group, project, email address and held file of this account, and cannot be undone. Type DELETE to confirm.", "");
@@ -598,16 +599,17 @@ $("delete-account").addEventListener("click", async () => {
     banner("");
     const done = await call("/api/account/delete", { confirm: typed });
     if (done && done.sign_in_kept) window.alert(done.sign_in_kept);
-    location.href = "/";
+    location.href = (done && done.leave) || "/";
   } catch (e) {
     banner(e.message);
   }
 });
 $("sign-out").addEventListener("click", async () => {
+  let leave = "/";
   try {
-    await call("/auth/logout", {});
+    leave = (await call("/auth/logout", {})).leave || "/";
   } finally {
-    location.href = "/";
+    location.href = leave;
   }
 });
 window.addEventListener("hashchange", showTab);

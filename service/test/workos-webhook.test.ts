@@ -4,7 +4,7 @@ import { hmacHex } from "../src/signed";
 import { challenge, checkAddress, deliver, proofOf, WEBHOOK } from "../src/webhook";
 import { createApp } from "../src/app";
 import type { StageEnv } from "../src/stage";
-import { authorizeUrl, deletedUser, EVENT, exchange, type Fetcher } from "../src/workos";
+import { authorizeUrl, deletedUser, EVENT, exchange, type Fetcher, logoutUrl } from "../src/workos";
 
 const token = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replaceAll("=", "")}.s`;
 const replying = (status: number, body: unknown): Fetcher => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
@@ -26,7 +26,14 @@ describe("WorkOS sign-in", () => {
       sent = { url, body: JSON.parse(String(init.body)) as Record<string, string> };
       return new Response(JSON.stringify({ user: { id: "user_01ABC" }, access_token: token("user_01ABC"), refresh_token: "r" }));
     };
-    expect(await exchange(input, ok)).toBe("user_01ABC");
+    expect(await exchange(input, ok)).toEqual({ user: "user_01ABC", session: null });
+    const withSid = `h.${btoa(JSON.stringify({ sub: "user_01ABC", sid: "session_01XYZ" })).replaceAll("=", "")}.s`;
+    expect(await exchange(input, replying(200, { user: { id: "user_01ABC" }, access_token: withSid }))).toEqual({ user: "user_01ABC", session: "session_01XYZ" });
+    const badSid = `h.${btoa(JSON.stringify({ sub: "user_01ABC", sid: "x&return_to=evil" })).replaceAll("=", "")}.s`;
+    expect(await exchange(input, replying(200, { user: { id: "user_01ABC" }, access_token: badSid }))).toEqual({ user: "user_01ABC", session: null });
+    expect(logoutUrl("session_01XYZ", "https://a.example/")).toBe("https://api.workos.com/user_management/sessions/logout?session_id=session_01XYZ&return_to=https%3A%2F%2Fa.example%2F");
+    expect(logoutUrl("nope", "https://a.example/")).toBeNull();
+    expect(logoutUrl(null, "https://a.example/")).toBeNull();
     expect(sent!.url).toBe("https://api.workos.com/user_management/authenticate");
     expect(sent!.body).toEqual({ client_id: "client_1", client_secret: "sk_test", grant_type: "authorization_code", code: "code-123", code_verifier: "v".repeat(64) });
     expect(await exchange(input, replying(200, { user: { id: "user_01ABC" }, access_token: token("user_OTHER") }))).toBeNull();
@@ -41,7 +48,7 @@ describe("WorkOS sign-in", () => {
 
   it("gives the dashboard the same account id the MCP path gives for the same person", async () => {
     const issuer = "https://beautiful-nebula-28-staging.authkit.app";
-    const user = await exchange(input, replying(200, { user: { id: "user_01ABC" }, access_token: token("user_01ABC") }));
+    const user = (await exchange(input, replying(200, { user: { id: "user_01ABC" }, access_token: token("user_01ABC") })))?.user;
     expect(await uuidv5(`${issuer}|${user}`)).toBe(await uuidv5(`${issuer}|user_01ABC`));
   });
 });

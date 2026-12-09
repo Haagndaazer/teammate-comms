@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createApp, withHsts } from "../src/app";
 import { uuidv5 } from "../src/auth";
-import { DEVICE_COOKIE, mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
+import { DEVICE_COOKIE, FRESH_COOKIE, mintSession, SESSION_COOKIE, STATE_COOKIE } from "../src/session";
 import { sign } from "../src/signed";
 import type { StageEnv } from "../src/stage";
 import type { Fetcher } from "../src/workos";
@@ -241,6 +241,34 @@ describe("dashboard requests", () => {
     expect(everywhere.status).toBe(200);
     expect(cookies(everywhere).some((c) => c.startsWith(`${SESSION_COOKIE}=;`))).toBe(true);
     expect(calls.at(-1)).toMatchObject({ action: "sessions/revoke" });
+  });
+
+  it("signing out ends the session at the sign-in provider, and the next sign-in asks who you are", async () => {
+    const sid = `h.${btoa(JSON.stringify({ sub: "user_01ABC", sid: "session_01XYZ" })).replaceAll("=", "")}.s`;
+    const { call } = build({ fetcher: async () => new Response(JSON.stringify({ user: { id: "user_01ABC" }, access_token: sid })) });
+    const login = await call("/auth/login");
+    expect(new URL(login.headers.get("location")!).searchParams.has("max_age")).toBe(false);
+    const state = new URL(login.headers.get("location")!).searchParams.get("state")!;
+    const done = await call(`/auth/callback?code=abc123&state=${state}`, { headers: { cookie: `${STATE_COOKIE}=${valueOf(login, STATE_COOKIE)}` } });
+    expect(cookies(done).some((c) => c.startsWith(`${FRESH_COOKIE}=;`))).toBe(true);
+    const cookie = `${SESSION_COOKIE}=${valueOf(done, SESSION_COOKIE)}`;
+    const wanted = `https://api.workos.com/user_management/sessions/logout?session_id=session_01XYZ&return_to=${encodeURIComponent(ORIGIN + "/")}`;
+    const out = await call("/auth/logout", write(cookie));
+    expect(await out.json()).toEqual({ ok: true, leave: wanted });
+    expect(cookies(out).some((c) => c.startsWith(`${SESSION_COOKIE}=;`))).toBe(true);
+    expect(valueOf(out, FRESH_COOKIE)).toBe("1");
+    const everywhere = await call("/api/sessions/revoke", write(cookie));
+    expect(await everywhere.json()).toMatchObject({ leave: wanted });
+    expect(valueOf(everywhere, FRESH_COOKIE)).toBe("1");
+    expect(await (await call("/api/account/delete", write(cookie, { confirm: "DELETE" }))).json()).toMatchObject({ leave: "/" });
+    const old = await call("/auth/logout", write(await sessionCookie()));
+    expect(await old.json()).toEqual({ ok: true, leave: "/" });
+    const early = now() - 7200;
+    const aged = await call("/api/state", { headers: { cookie: `${SESSION_COOKIE}=${await mintSession(KEY, "staging", "acct-1", early, early, null, "session_01XYZ")}` } });
+    const renewed = await call("/auth/logout", write(`${SESSION_COOKIE}=${valueOf(aged, SESSION_COOKIE)}`));
+    expect(await renewed.json()).toEqual({ ok: true, leave: wanted });
+    const again = await call("/auth/login", { headers: { cookie: `${FRESH_COOKIE}=1` } });
+    expect(new URL(again.headers.get("location")!).searchParams.get("max_age")).toBe("0");
   });
 
   it("signing out ends that session on the server, not only in the browser", async () => {

@@ -85,6 +85,7 @@ describe("the mail handler", () => {
     expect(delivered).toEqual([{ box: "privacy", from: "pat@example.com", subject: "s", text: "t" }]);
     expect(seen.lookups).toEqual([]);
     await receiveMail(mail(`abuse@${DOMAIN}`, true).message, { ...p, operator: operator(true) });
+    expect(delivered.at(-1)).toMatchObject({ box: "abuse", text: "t\n\n(Forwarding this email to the operator's own mailbox failed: no. Tell the operator.)" });
     await receiveMail(mail(`abuse@${DOMAIN}`).message, { ...p, operator: operator(false) });
     await expect(receiveMail(mail(`abuse@${DOMAIN}`, true).message, { ...p, operator: operator(false) })).rejects.toThrow("retry");
     const unset = mail(`privacy@${DOMAIN}`);

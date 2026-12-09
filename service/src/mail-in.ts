@@ -84,18 +84,21 @@ async function receiveOperatorMail(message: InboundMessage, parts: MailParts, bo
     }
   }
   let reached = false;
+  let unforwarded = "";
   if (to.forwardTo && message.forward) {
     try {
       await message.forward(to.forwardTo);
       reached = true;
-    } catch {
-      reached = false;
+    } catch (e) {
+      unforwarded = e instanceof Error ? e.message.slice(0, 200) : "unknown error";
+      console.log(`operator mail forward failed: ${unforwarded}`);
     }
   }
   if (to.deliver) {
     const mail = {
       box, from: message.from || body?.parsedFrom || "unknown", subject: body?.subject ?? "",
-      text: body ? body.text : "(This email was too large or too damaged to show here.)",
+      text: (body ? body.text : "(This email was too large or too damaged to show here.)")
+        + (unforwarded ? `\n\n(Forwarding this email to the operator's own mailbox failed: ${unforwarded}. Tell the operator.)` : ""),
     };
     try {
       reached = (await to.deliver(mail)) || reached;
