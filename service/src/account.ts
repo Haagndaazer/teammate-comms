@@ -573,12 +573,17 @@ export class Account extends DurableObject<Record<string, unknown>> {
           given,
           input.only === true,
         );
-        if (refused(done)) return done;
+        if (refused(done)) {
+          for (const name of (done as { told?: string[] }).told ?? []) this.tell(name);
+          await this.arm();
+          return { error: done.error };
+        }
         if (cut) for (const { socket } of this.socketsOf(cut)) this.drop(socket, { t: "moved" }, 1000);
         for (const name of done.told) this.tell(name);
         await this.arm();
         if (!done.wake) return { decided: done.decided };
         if (done.wake.bearer) {
+          this.tell(done.wake.agent);
           await this.arm();
           return { decided: done.decided, agent: done.wake.agent, verified: true };
         }
@@ -602,7 +607,11 @@ export class Account extends DurableObject<Record<string, unknown>> {
           ? this.store.setWake(input.agent, input.address, key, "", undefined, true)
           : this.store.setWake(input.agent, input.address, randomToken(32), randomToken(24));
         if (refused(done)) return done;
-        if (done.bearer) return { agent: done.agent, address: done.address, verified: true };
+        if (done.bearer) {
+          this.tell(done.agent);
+          await this.arm();
+          return { agent: done.agent, address: done.address, verified: true };
+        }
         return { agent: done.agent, address: done.address, secret: done.secret, verified: false };
       }
       case "wake/clear": {
@@ -913,7 +922,8 @@ export class Account extends DurableObject<Record<string, unknown>> {
       this.failed("temp_sweep", e);
     }
     try {
-      const due = this.store.dueWakes();
+      const { wakes: due, told } = this.store.dueWakes();
+      for (const name of told) this.tell(name);
       const results = await Promise.allSettled(due.map((wake) => deliver(this.fetcher, wake.address, wake.secret, wake.body, Date.now(), wake.bearer)));
       due.forEach((wake, i) => {
         const result = results[i]!;

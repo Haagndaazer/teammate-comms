@@ -931,7 +931,7 @@ export class AccountStore {
         );
         this.trimGroup(group);
         if (this.posts() >= LIMITS.posts || this.total() + others.length > LIMITS.messages) {
-          return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
+          return { error: "this account's message storage is full. Nothing was sent; read direct messages clear within a week and group posts after 90 days" };
         }
         if (!this.rate(`g|${who.name}`, minute, LIMITS.groupPostsPerMinute)) {
           return { error: `too many group posts: at most ${LIMITS.groupPostsPerMinute} a minute. Nothing was sent; wait a minute` };
@@ -941,9 +941,10 @@ export class AccountStore {
         const skipped: string[] = [];
         for (const m of others) {
           const name = String(m.agent);
-          if (this.unreadAll(name) >= LIMITS.unreadPerAgent) skipped.push(name);
+          const quiet = Number(m.muted) === 1 && level !== "urgent";
+          if ((quiet ? this.unreadAll(name) : this.unread(name).unread) >= LIMITS.unreadPerAgent) skipped.push(name);
           else {
-            this.deliver(n, name, Number(m.muted) === 1 && level !== "urgent", level === "urgent");
+            this.deliver(n, name, quiet, level === "urgent");
             delivered.push(name);
           }
         }
@@ -956,7 +957,7 @@ export class AccountStore {
         return { error: `${recipient.name} has ${LIMITS.unreadPerAgent} unread messages and cannot take more until it reads its inbox. Nothing was sent` };
       }
       if (this.total() >= LIMITS.messages || this.posts() >= LIMITS.posts) {
-        return { error: "this account's message storage is full. Nothing was sent; old read messages clear within a week" };
+        return { error: "this account's message storage is full. Nothing was sent; read direct messages clear within a week and group posts after 90 days" };
       }
       if (!this.rate(who.name, minute, LIMITS.sendsPerMinute)) {
         return { error: `too many messages: at most ${LIMITS.sendsPerMinute} a minute. Nothing was sent; wait a minute` };
@@ -1787,11 +1788,12 @@ export class AccountStore {
     return Number(this.rows("SELECT COALESCE(MIN(due_at), 0) AS at FROM wakes WHERE due_at > 0 AND verified = 1 AND off = 0")[0]?.at ?? 0);
   }
 
-  // The requests to send now. One that has nothing new to report, or is over the daily cap, is dropped here.
-  dueWakes(): { agent: string; address: string; secret: string; bearer: boolean; body: WakeBody }[] {
+  // The requests to send now. One that has nothing new to report is dropped here; one over the daily cap waits for the next day, and told names who to tell.
+  dueWakes(): { wakes: { agent: string; address: string; secret: string; bearer: boolean; body: WakeBody }[]; told: string[] } {
     const now = this.now();
     const day = Math.floor(now / 86_400_000);
     const out: { agent: string; address: string; secret: string; bearer: boolean; body: WakeBody }[] = [];
+    const told: string[] = [];
     for (const row of this.rows("SELECT * FROM wakes WHERE due_at > 0 AND due_at <= ? AND verified = 1 AND off = 0", now)) {
       const agent = String(row.agent);
       if (!this.wakeLive(row)) {
@@ -1801,14 +1803,23 @@ export class AccountStore {
       const unread = this.unread(agent);
       const used = Number(row.day) === day ? Number(row.day_count) : 0;
       const today = this.count("SELECT COALESCE(SUM(day_count), 0) AS n FROM wakes WHERE day = ?", day);
-      if (unread.latest <= Number(row.sent_latest) || unread.unread === 0 || today >= WEBHOOK.perDay) {
+      if (unread.latest <= Number(row.sent_latest) || unread.unread === 0) {
         this.sql.exec("UPDATE wakes SET due_at = 0, event = NULL, tries = 0, sent_latest = MAX(sent_latest, ?) WHERE agent = ?", unread.latest, agent);
+        continue;
+      }
+      if (today >= WEBHOOK.perDay) {
+        this.sql.exec("UPDATE wakes SET due_at = ?, tries = 0 WHERE agent = ?", (day + 1) * 86_400_000, agent);
+        told.push(...this.tellAgents(
+          "notice-wake", WAKE_SENDER,
+          `This account reached its limit of ${WEBHOOK.perDay} wake requests to hosted agents for today, so ${agent} has unread mail and is not being woken. Wake requests start again at 00:00 UTC. Tell your user.`,
+          this.names().filter((name) => name.toLowerCase() !== agent.toLowerCase()),
+        ));
         continue;
       }
       this.sql.exec("UPDATE wakes SET day = ?, day_count = ? WHERE agent = ?", day, used + 1, agent);
       out.push({ agent, address: String(row.address), secret: String(row.secret), bearer: Number(row.bearer) === 1, body: { id: String(row.event), agent, ...unread } });
     }
-    return out;
+    return { wakes: out, told };
   }
 
   // Records how a request went. Returns the agents to tell when the wake was just turned off.
@@ -1819,6 +1830,7 @@ export class AccountStore {
       const now = this.now();
       if (ok) {
         this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 1, sent_latest = ?, fails = 0, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, latest, agent);
+        this.planWake(agent);
         return [];
       }
       if (Number(row.tries) === 0) {
@@ -1827,8 +1839,11 @@ export class AccountStore {
       }
       const fails = Number(row.fails) + 1;
       const off = fails >= WEBHOOK.failuresToStop;
-      this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, fails = ?, off = ?, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, fails, off ? 1 : 0, agent);
-      if (!off) return [];
+      if (!off) {
+        this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, fails = ?, due_at = ?, tries = 0 WHERE agent = ?", now, fails, now + WEBHOOK.retryMs * 5, agent);
+        return [];
+      }
+      this.sql.exec("UPDATE wakes SET last_at = ?, last_ok = 0, fails = ?, off = 1, due_at = 0, event = NULL, tries = 0 WHERE agent = ?", now, fails, agent);
       this.mailNotice("wake", { agent, fails, unread: this.unreadAll(agent) });
       return this.tellAgents(
         "notice-wake", WAKE_SENDER,
@@ -1970,7 +1985,7 @@ export class AccountStore {
     return null;
   }
 
-  private decideConfirmation(id: string, c: ConfirmPayload, approve: boolean, only: boolean): { decided: "approved" | "denied"; told: string[] } | Refusal {
+  private decideConfirmation(id: string, c: ConfirmPayload, approve: boolean, only: boolean): { decided: "approved" | "denied"; told: string[] } | (Refusal & { told?: string[] }) {
     const asker = this.identity(c.to);
     const tell = (body: string) => (asker && asker.born === c.to_born ? this.tellAgents("notice-approval", APPROVAL_SENDER, body, [asker.name]) : []);
     if (!approve) {
@@ -1982,8 +1997,8 @@ export class AccountStore {
     const failure = this.confirmable(c);
     if (failure) {
       this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
-      tell(`Your user confirmed the message ${c.message} from ${c.from}, but that could not be recorded: ${failure.error}. Ask your user directly.`);
-      return { error: `${failure.error}, so nothing was confirmed. Tell ${c.to} yourself if the request stands` };
+      const told = tell(`Your user confirmed the message ${c.message} from ${c.from}, but that could not be recorded: ${failure.error}. Ask your user directly.`);
+      return { error: `${failure.error}, so nothing was confirmed. Tell ${c.to} yourself if the request stands`, told };
     }
     this.sql.exec("UPDATE posts SET user = 1 WHERE id = ?", c.message);
     const window = c.window && !only;
@@ -2040,11 +2055,11 @@ export class AccountStore {
         ));
       }
       for (const row of this.rows("DELETE FROM vouches WHERE until <= ? RETURNING sender, recipient", now)) {
-        this.tellAgents(
+        told.push(...this.tellAgents(
           "notice-approval", APPROVAL_SENDER,
           `The ${CONFIRM.windowMinutes} minutes during which your user vouched for ${String(row.sender)} have ended. Its later messages are unmarked again: ask for a confirmation when you need one.`,
           [String(row.recipient)],
-        );
+        ));
       }
       return told;
     });
@@ -2151,8 +2166,7 @@ export class AccountStore {
       this.forgetKeys();
       if (failure) {
         this.sql.exec("UPDATE approvals SET state = 'failed' WHERE id = ?", id);
-        tell(`Your user approved this request, but it could not be applied: ${what}. Reason: ${failure.error}.`);
-        return failure;
+        return { ...failure, told: tell(`Your user approved this request, but it could not be applied: ${what}. Reason: ${failure.error}.`) };
       }
       const told = tell(`Your user approved this request: ${what}.${wake ? (wake.bearer ? " It is in use from now." : " The address is checked with the receiver before it is used.") : ""}`);
       return { decided: "approved", told, ...(wake ? { wake } : {}) };

@@ -225,7 +225,7 @@ describe("confirmation requests and windows over time", () => {
       expect(sql.exec("SELECT id, user FROM posts WHERE id IN ('m-1', 'm-2', 'm-3') ORDER BY n").toArray()).toEqual([
         { id: "m-1", user: 1 }, { id: "m-2", user: 2 }, { id: "m-3", user: 0 },
       ]);
-      expect(store.confirmTick()).toEqual([]);
+      expect(store.confirmTick()).toEqual(["bob"]);
       expect(store.vouches()).toEqual([]);
       expect(sql.exec("SELECT COUNT(*) AS n FROM vouches").one().n).toBe(0);
       const ended = sql.exec("SELECT d.quiet, p.body FROM deliveries d JOIN posts p ON p.n = d.post WHERE d.recipient = 'bob' ORDER BY d.seq DESC LIMIT 1").one();

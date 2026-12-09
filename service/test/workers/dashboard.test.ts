@@ -375,9 +375,9 @@ describe("webhook wake for hosted agents", () => {
       store.send("ada", "canary", "one", undefined, "m-1");
       expect(store.planWake("canary")).toBe(true);
       expect(store.wakeDueAt()).toBe(clock.now + WEBHOOK.minGapMs);
-      expect(store.dueWakes()).toEqual([]);
+      expect(store.dueWakes().wakes).toEqual([]);
       clock.now += WEBHOOK.minGapMs;
-      const due = store.dueWakes();
+      const due = store.dueWakes().wakes;
       expect(due).toHaveLength(1);
       expect(due[0]!.body).toMatchObject({ agent: "canary", unread: 1, latest: 1 });
       expect(store.wakeResult("canary", ADDRESS, true, due[0]!.body.latest)).toEqual([]);
@@ -389,12 +389,12 @@ describe("webhook wake for hosted agents", () => {
         store.send("ada", "canary", "more", undefined, `f-${event}`);
         expect(store.planWake("canary")).toBe(true);
         clock.now = store.wakeDueAt();
-        const first = store.dueWakes();
+        const first = store.dueWakes().wakes;
         expect(first).toHaveLength(1);
         expect(store.wakeResult("canary", ADDRESS, false, first[0]!.body.latest)).toEqual([]);
         expect(store.wakeDueAt()).toBe(clock.now + WEBHOOK.retryMs);
         clock.now += WEBHOOK.retryMs;
-        const second = store.dueWakes();
+        const second = store.dueWakes().wakes;
         expect(second[0]!.body.id).toBe(first[0]!.body.id);
         const told = store.wakeResult("canary", ADDRESS, false, second[0]!.body.latest);
         expect(told).toEqual(event === WEBHOOK.failuresToStop ? ["ada"] : []);
@@ -406,6 +406,44 @@ describe("webhook wake for hosted agents", () => {
       expect(note.messages[0]).toMatchObject({ kind: "notice-wake", from: WAKE_SENDER });
       store.markWakeVerified("canary", ADDRESS, true);
       expect(store.planWake("canary")).toBe(true);
+    });
+  });
+
+  it("never leaves waiting mail without a planned wake: mail during a request, a failed event, and the daily cap", async () => {
+    const account = fresh();
+    const clock = { now: 1_800_000_000_000 };
+    const store = await storeOf(account, clock);
+    await runInDurableObject(account, async (_instance, state) => {
+      store.register("ada", "h", "i", {});
+      store.register("canary", "h", "i", { kind: "cloud" });
+      store.setWake("canary", ADDRESS, "s".repeat(43), "t".repeat(32));
+      store.markWakeVerified("canary", ADDRESS, true);
+      store.send("ada", "canary", "one", undefined, "w-1");
+      store.planWake("canary");
+      clock.now = store.wakeDueAt();
+      const sent = store.dueWakes().wakes;
+      store.send("ada", "canary", "while the request is out", undefined, "w-2");
+      expect(store.planWake("canary")).toBe(true);
+      store.wakeResult("canary", ADDRESS, true, sent[0]!.body.latest);
+      expect(store.wakeDueAt()).toBe(clock.now + WEBHOOK.minGapMs);
+
+      clock.now = store.wakeDueAt();
+      const first = store.dueWakes().wakes;
+      store.wakeResult("canary", ADDRESS, false, first[0]!.body.latest);
+      clock.now = store.wakeDueAt();
+      store.wakeResult("canary", ADDRESS, false, store.dueWakes().wakes[0]!.body.latest);
+      expect(store.wakeDueAt()).toBe(clock.now + WEBHOOK.retryMs * 5);
+
+      clock.now = store.wakeDueAt();
+      const day = Math.floor(clock.now / 86_400_000);
+      state.storage.sql.exec("UPDATE wakes SET day = ?, day_count = ?", day, WEBHOOK.perDay);
+      const capped = store.dueWakes();
+      expect(capped.wakes).toEqual([]);
+      expect(capped.told).toEqual(["ada"]);
+      expect(store.wakeDueAt()).toBe((day + 1) * 86_400_000);
+      expect((store.inbox("ada", 10) as { messages: Item[] }).messages.at(-1)).toMatchObject({ kind: "notice-wake" });
+      clock.now = store.wakeDueAt();
+      expect(store.dueWakes().wakes).toHaveLength(1);
     });
   });
 
@@ -422,7 +460,7 @@ describe("webhook wake for hosted agents", () => {
       store.send("ada", "canary", "one", undefined, "m-1");
       expect(store.planWake("canary")).toBe(true);
       store.inbox("canary", 10);
-      expect(store.dueWakes()).toEqual([]);
+      expect(store.dueWakes().wakes).toEqual([]);
       expect(store.wakeDueAt()).toBe(0);
       store.remove("canary");
       expect(store.wakeTarget("canary")).toBeNull();
@@ -462,7 +500,7 @@ describe("fixes from the code review of the dashboard", () => {
       expect(store.planWake("canary")).toBe(true);
       store.register("canary", "h2", "i2", { kind: "local" });
       clock.now += 120_000;
-      expect(store.dueWakes()).toEqual([]);
+      expect(store.dueWakes().wakes).toEqual([]);
       expect(store.wakeTarget("canary")).toBeNull();
       expect(store.planWake("canary")).toBe(false);
     });
