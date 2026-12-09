@@ -154,7 +154,7 @@ class Store:
 
     def seen(self, session):
         data = self._read(session, ".seen") or {}
-        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at", "refused_at", "refused_for", "woke", "woke_urgent", "woke_at")}
+        return {key: data[key] if isinstance(data.get(key), (int, float)) else 0 for key in ("announced", "nudges", "nudged_at", "refused_at", "refused_for", "woke", "woke_urgent", "woke_at", "unreached_at")}
 
     def save_seen(self, session, seen):
         return self._write(session, ".seen", seen)

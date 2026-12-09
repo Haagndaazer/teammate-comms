@@ -154,9 +154,10 @@ export async function receiveMail(message: InboundMessage, parts: MailParts): Pr
   if (parts.knows && !(await parts.knows(account, message.to))) return message.setReject("no such address");
   const empty = { headers: [], parsedFrom: "", subject: "", text: "", html: "", attachments: [] };
   const small = message.rawSize <= MAIL.rawBytes;
-  let body: Omit<Parsed, "to" | "rawSize">;
+  let body: Omit<Parsed, "to" | "rawSize"> = empty;
+  const raw = small && !(message.raw instanceof ArrayBuffer) ? await new Response(message.raw).arrayBuffer() : message.raw;
   try {
-    body = small ? await (parts.parse ?? parseMime)(message.raw) : empty;
+    if (small) body = await (parts.parse ?? parseMime)(raw);
   } catch {
     return message.setReject("this email could not be read");
   }

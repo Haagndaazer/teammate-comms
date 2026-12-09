@@ -119,9 +119,9 @@ const app = createApp({
       inboxUnread: (caller, input) => stub.inboxUnread(me(caller), input),
       emailSend: (caller, input) => stub.emailSend(me(caller), input),
       async emailAttach(caller, input) {
+        if (!env.SESSION_KEY) return { error: "attachments are not set up on this service. Tell your user" };
         const done = (await stub.emailAttach(me(caller), input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };
         if (!done.ticket) return done;
-        if (!env.SESSION_KEY) return { error: "attachments are not set up on this service. Tell your user" };
         const address = await fileAddress(env.SESSION_KEY, stage.origin, "up", identity.accountId, done.ticket);
         return {
           attachment: done.attachment, expires_in_seconds: done.expires_in_seconds, upload_address: address,
