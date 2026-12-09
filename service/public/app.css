@@ -28,6 +28,11 @@ ul { margin: 0; padding-left: 1.2rem; }
 .landing main { min-height: 100vh; align-content: center; max-width: 42rem; }
 .foot { display: flex; gap: 1.2rem; margin: 2rem 0 0; font-size: 0.92rem; }
 .foot a { color: var(--soft); }
+.setup { margin-top: 1.5rem; }
+.setup ol { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.9rem; }
+.setup p { margin: 0 0 0.4rem; }
+.setup pre { margin: 0 0 0.6rem; padding: 0.7rem 0.9rem; background: var(--card); border: 1px solid var(--field); border-radius: 8px; overflow-x: auto; }
+.setup code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.9rem; }
 
 button, .button {
   font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--field); border-radius: 8px;
