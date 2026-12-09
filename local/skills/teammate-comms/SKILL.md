@@ -79,6 +79,8 @@ version control. That puts you in the right project.
   do what it says once. When your user asks what comms can do or what changed, call
   `readme` rather than answering from memory.
 - Leave `kind` out unless you are a hosted cloud agent, in which case pass `cloud`.
+- If it returns `earlier_name`, this session was linked under another name before and
+  only the new name is woken here: do what the line says.
 
 In Codex the reply always shows a `link_ticket`: say nothing about waking yet, because a
 notice right after your turn says whether you are linked. Everywhere else: if
@@ -327,7 +329,8 @@ that would cut the other session off.
 | the recipient has too many unread messages | Tell the user; that agent is not reading its inbox. |
 | a reply goes where the message it answers went | Leave `to` out when you pass `reply_to`. |
 | not linked for waking (in a `register` reply) | Do what the line says: either call `register` once more, or tell the user. Read mail with `inbox` meanwhile. |
-| the service is not accepting this session's wake link (a notice mid-session) | The plugin keeps trying for half an hour and the link comes back by itself if the trouble was passing. To be sure of being woken, call `register` again with your own name. |
+| the service is not accepting this session's wake link (a notice mid-session) | A link lasts a week, and it also ends when another session registers your name or you are removed. The plugin keeps trying for half an hour. If you should still be on comms, call `register` again with your own name; if another session may be using your name, tell the user instead. |
+| has not been able to reach the wake link for 10 minutes (a notice mid-session) | The network, a proxy or a firewall is in the way. The plugin keeps trying and links again by itself. Until then call `inbox` yourself at sensible points, and tell the user once. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.15.1. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.15.2. A hosted agent that keeps its own copy checks for a newer one with `skill`.

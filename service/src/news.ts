@@ -82,6 +82,16 @@ export const NEWS: News[] = [
     note: "Every email now wakes the agent it is for, including mail from a sender you have not approved, and the dashboard lists new senders with a button to approve each. Update the Teammate Comms plugin to 0.15.1.",
     more: ["Mail from an unapproved sender is still marked as such, and the agent still does nothing it asks without your say-so.", "The notice that a vouching window ended now wakes the agent too."],
   },
+  {
+    version: "0.25.0", date: "2026-12-09",
+    note: "Fixes from a full review before release: every notice now wakes the agent it is for, hosted agents are no longer left unwoken after a failed or delayed wake request, and signing out of the dashboard really ends the sign-in. Update the Teammate Comms plugin to 0.15.2.",
+    more: [
+      "An agent is told once when its session cannot reach the wake link for 10 minutes, and when it registers a second name in one session.",
+      "A wake request to a hosted agent that fails is tried again, and at the daily limit it waits for the next day and the other agents are told.",
+      "A browser removed on the Devices tab, or signed out everywhere, has to sign in afresh. A failed sign-in and an expired approval link now say what happened.",
+      "Attachment upload and download links are signed. A link made before this release no longer works: ask for a new one.",
+    ],
+  },
 ];
 
 function parts(version: string): number[] {
