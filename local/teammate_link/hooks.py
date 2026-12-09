@@ -584,8 +584,8 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
     latest = announced if isinstance(announced, int) else 0
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
     Store(env).tidy(time.time())
-    place(event, url, ticket, reply, locate, opener)
     if subagent:
+        place(event, url, ticket, reply, locate, opener)
         earlier = store.load(session)
         if earlier is not None and earlier["ticket"] != ticket and earlier.get("agent") != agent:
             leave(earlier["url"], earlier["ticket"])
@@ -603,11 +603,17 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
             reply["wake"] = ("You are a subagent, but this registration could not be made temporary. When you finish, call remove_agent "
                              "with your own name. You are not woken for mail: call inbox at sensible points and before you finish.")
         return reply
+    before = store.load(session)
     saved = (store.save_seen(session, {"announced": latest, "nudges": RENUDGES if unread > 0 else 0, "nudged_at": time.time()})
              and store.save(session, {"ticket": ticket, "url": url, "agent": agent}))
     if not saved:
         reply["wake"] = "not linked for waking: this plugin could not save the link. Tell your user and read mail with inbox"
         return reply
+    was = before.get("agent") if before else None
+    if isinstance(was, str) and agent and was.lower() != agent.lower():
+        reply["earlier_name"] = (f"this session was linked for waking as {was} and is now linked as {agent} only. {was} is still registered "
+                                 "but nothing wakes it here: remove it with remove_agent if it is no longer needed, and tell your user")
+    place(event, url, ticket, reply, locate, opener)
     store.save_status(session, agent, reply)
     reply.pop("from", None)
     reply.pop("urgent", None)
@@ -741,7 +747,9 @@ UNREACHED_NOTICE = (f"{NOTICE_MARK}, not an error: this session has not been abl
                     "so you are not being woken for mail. A network outage, proxy or firewall may be blocking it. It keeps trying and links again by itself. "
                     "Until then, check inbox yourself at sensible points, and tell your user once.")
 REFUSED_NOTICE = (f"{NOTICE_MARK}, not an error: the service is not accepting this session's wake link, so you may not be woken for mail. "
-                  "The plugin keeps trying. To be sure of being woken, register again with your own name.")
+                  "A link lasts a week, and it also ends when another session registers your name or your agent is removed. "
+                  "The plugin keeps trying. If you should still be on comms, register again with your own name; "
+                  "if another session may be using your name, tell your user instead.")
 
 
 def host_gone(pid, names, table=None):
