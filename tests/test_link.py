@@ -803,6 +803,26 @@ def test_listen_hook():
               f"it then keeps trying quietly at a slow pace, and gives the link up after half an hour: {naps.count(hooks.POLL_SECONDS)}")
         service.close()
 
+        store.save("s3", {"ticket": TICKET, "url": "https://unreachable.invalid", "agent": "Ada"})
+        away = {"now": 1_000.0, "tries": 0}
+
+        def down(url, path, ticket):
+            away["tries"] += 1
+            raise OSError("no route")
+
+        def pass_time(seconds):
+            away["now"] += 200
+            if away["tries"] > 12:
+                store.forget("s3", TICKET)
+
+        out = io.StringIO()
+        check(hooks.listen(event("s3"), env, connect=down, sleep=pass_time, clock=lambda: away["now"], out=out) == hooks.WAKE_EXIT
+              and "has not been able to reach" in out.getvalue() and store.seen("s3").get("unreached_at"),
+              f"a wake link that cannot be reached for ten minutes is reported once: {out.getvalue()!r}")
+        out = io.StringIO()
+        check(hooks.listen(event("s3"), env, connect=down, sleep=pass_time, clock=lambda: away["now"], out=out) == 0 and out.getvalue() == "",
+              "and it then keeps trying without saying so again")
+
         service = FakeService(lambda s, conn, n: None, status=403)
         store.save("s5", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         store.save_seen("s5", {"announced": 0, "nudges": 0, "nudged_at": 0, "refused_at": 1, "refused_for": 12345})

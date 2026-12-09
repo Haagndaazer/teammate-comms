@@ -14,6 +14,7 @@ PING_SECONDS = 30
 SILENCE_SECONDS = 90
 POLL_SECONDS = 5
 BACKOFF_MAX_SECONDS = 60
+UNREACHED_NOTICE_SECONDS = 600
 PROBE_SECONDS = 8
 PROBE_TOTAL_SECONDS = 10
 LEAVE_SECONDS = 5
@@ -736,6 +737,9 @@ def tell(text, out):
     sys.stderr.buffer.flush()
 
 
+UNREACHED_NOTICE = (f"{NOTICE_MARK}, not an error: this session has not been able to reach the service's wake link for 10 minutes, "
+                    "so you are not being woken for mail. A network outage, proxy or firewall may be blocking it. It keeps trying and links again by itself. "
+                    "Until then, check inbox yourself at sensible points, and tell your user once.")
 REFUSED_NOTICE = (f"{NOTICE_MARK}, not an error: the service is not accepting this session's wake link, so you may not be woken for mail. "
                   "The plugin keeps trying. To be sure of being woken, register again with your own name.")
 
@@ -790,6 +794,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
 
         delay = 0.0
         refusals = 0
+        unreached = None
         host = find_host() if find_host is not None else None
         watched = time.monotonic()
 
@@ -840,6 +845,11 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                         last_heard = now
                         delay = 0.0
                         refusals = 0
+                        if unreached is not None or store.seen(session).get("unreached_at"):
+                            unreached = None
+                            cleared = store.seen(session)
+                            if cleared.pop("unreached_at", None):
+                                store.save_seen(session, cleared)
                         try:
                             frame = json.loads(text) if text != "pong" else None
                         except ValueError:
@@ -918,6 +928,14 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                 tell(f"{NOTICE_MARK}, not an error: no longer linked for waking because {ENDINGS[ended]}. "
                      "To stay on comms, register again with your own name.", out)
                 return WAKE_EXIT
+            if state is None:
+                unreached = clock() if unreached is None else unreached
+                if clock() - unreached >= UNREACHED_NOTICE_SECONDS and not store.seen(session).get("unreached_at"):
+                    seen = store.seen(session)
+                    seen["unreached_at"] = clock()
+                    store.save_seen(session, seen)
+                    tell(UNREACHED_NOTICE, out)
+                    return WAKE_EXIT
             delay = random.uniform(0, 5) if delay == 0.0 else min(BACKOFF_MAX_SECONDS, delay * 2)
             sleep(delay + random.uniform(0, 1))
     finally:
@@ -1027,6 +1045,8 @@ def detached(arguments, env, run=None):
     command = [sys.executable, str(Path(__file__).resolve().parent.parent / "launch.py"), *arguments]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     options = dict(env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    if os.name != "nt":
+        options["start_new_session"] = True
     for extra in (getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), 0):
         try:
             (run or subprocess.Popen)(command, creationflags=flags | extra, **options)

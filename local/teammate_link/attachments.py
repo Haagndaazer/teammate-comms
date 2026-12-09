@@ -1,5 +1,6 @@
 """Saves approved email attachments to this computer, with the protections the old relay applied."""
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -179,13 +180,13 @@ def save_all(reply, link, tool_input, env, fetcher=fetch, now=None):
             data = fetcher(f["url"], f["size"])
             if len(data) != f["size"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
                 raise OSError("does not match what was declared")
-            with open(partial, "wb") as out:
+            with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as out:
                 out.write(data)
             os.replace(partial, path)
             mark_downloaded(path)
             taken.append(name)
             saved.append(str(path))
-        except (OSError, ValueError, urllib.error.URLError):
+        except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             partial.unlink(missing_ok=True)
             failed.append(name)
     try:
