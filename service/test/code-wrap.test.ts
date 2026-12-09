@@ -18,9 +18,7 @@ describe("the wrapper around an agent's script", () => {
   });
 
   it("runs a script whose last line ends in a comment", async () => {
-    expect(await run("async () => {
-  return 2;
-} // done", {})).toBe(2);
+    expect(await run("async () => {\n  return 2;\n} // done", {})).toBe(2);
   });
 
   it("fails, naming the call, when a call the script did not wait for is refused", async () => {
