@@ -25,7 +25,7 @@ const START =
 export function readme(topic: unknown, origin: string): Record<string, unknown> {
   if (topic === undefined || topic === null || topic === "") return { text: START, topics: README_TOPICS };
   if (topic === "changelog") return { error: "the changelog is no longer a readme topic: call changelog" };
-  const found = typeof topic === "string" ? TOPICS[topic.toLowerCase()] : undefined;
+  const found = typeof topic === "string" && Object.hasOwn(TOPICS, topic.toLowerCase()) ? TOPICS[topic.toLowerCase()] : undefined;
   return found ? { text: found(origin) } : { error: `there is no topic by that name. Topics: ${README_TOPICS.join(", ")}` };
 }
 

@@ -87,7 +87,7 @@ export type Kind = (typeof KINDS)[number];
 export type Priority = (typeof PRIORITIES)[number];
 
 export const BAD_KEY =
-  "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again";
+  "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again. A temporary registration, such as a subagent's, ends after 6 hours without a call: register again with the same name and temporary set to true";
 export const NO_RECIPIENT = "there is no agent by that name in this account. Call roster to see who is registered";
 export const NO_MESSAGE = "there is no message with that id that you can see. Use an id from inbox, thread or group history";
 export const NO_GROUP = "there is no group by that name. Call group with action list to see the groups";

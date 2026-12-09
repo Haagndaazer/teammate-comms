@@ -1,5 +1,5 @@
 import type { JWTVerifyGetKey } from "jose";
-import { bearer, identify, uuidv5, type Identity } from "./auth";
+import { bearer, identify, ProviderDown, uuidv5, type Identity } from "./auth";
 import { readStage, type Stage, type StageEnv } from "./stage";
 import { canIssue, readTicket, type TicketClaims } from "./ticket";
 import { serveFiles, type FileParts } from "./files";
@@ -158,11 +158,13 @@ function createRouter(parts: AppParts) {
       });
       const token = bearer(request.headers.get("authorization"));
       if (!token) return refuse();
-      const identity = await identify(token, {
-        issuer: stage.issuer,
-        audience: stage.mcpResource,
-        keys: parts.keysFor(stage.issuer),
-      });
+      let identity: Awaited<ReturnType<typeof identify>>;
+      try {
+        identity = await identify(token, { issuer: stage.issuer, audience: stage.mcpResource, keys: parts.keysFor(stage.issuer) });
+      } catch (e) {
+        if (!(e instanceof ProviderDown)) throw e;
+        return json({ error: "the sign-in provider could not be reached to check your sign-in. Nothing is wrong with it: try again in a minute" }, 503, { "retry-after": "30" });
+      }
       if (!identity) return refuse();
       if (parts.signIn && !(await parts.signIn(request, env, identity))) return refuse();
       return parts.serveMcp(request, env, ctx, { identity, stage });

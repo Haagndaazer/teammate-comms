@@ -459,7 +459,7 @@ export function codeDescription(defs: ToolDef[], parts: Pick<CodeParts, "types">
   const inside = scripted(defs);
   const names = inside.map((def) => def.name).join(",");
   if (!cachedTypes || cachedTypes.names !== names) {
-    const tools = Object.fromEntries(inside.map((def) => [def.name, { description: def.description, inputSchema: z.toJSONSchema(inner(def), { io: "input" }) }]));
+    const tools = Object.fromEntries(inside.map((def) => [def.name, { description: def.description.replace(" Needs no agent or key.", ""), inputSchema: z.toJSONSchema(inner(def), { io: "input" }) }]));
     cachedTypes = { names, text: parts.types(tools) };
   }
   return [
@@ -574,7 +574,7 @@ export function codeHandler(inside: ToolDef[], parts: CodeParts, account?: Unrea
         result: undefined,
         error: parse
           ? `the script is not valid JavaScript: ${(e as Error).message.split("\n")[0]!.replace(/\s+at .*$/, "").slice(0, 120)}. Write plain JavaScript with no TypeScript syntax`
-          : "the script could not be run to the end. It ran too long, used too much processing time, or is not valid JavaScript",
+          : "the script could not be run to the end. It ran too long, used too much processing time, or is not valid JavaScript. Check for a loop that never ends, and do less in one script",
       };
     }
     over = true;
@@ -593,7 +593,8 @@ export function codeHandler(inside: ToolDef[], parts: CodeParts, account?: Unrea
       const calls = made.length
         ? `\nCalls made, in order: ${made.join("; ")}. A call marked done was carried out and is not undone; one marked started may have taken effect.`
         : "\nNo calls were made.";
-      return failed(done.error || "the script failed", `${calls}${logs ? `\nConsole output:\n${logs}` : ""}`);
+      const why = /timed out/i.test(done.error) ? `${done.error}. A script may run for 30 seconds: do less in one script` : done.error;
+      return failed(why || "the script failed", `${calls}${logs ? `\nConsole output:\n${logs}` : ""}`);
     }
     const cap = read.length ? CODE.mailReplyChars : CODE.replyChars;
     const shaped = parts.shape(done.result, cap);

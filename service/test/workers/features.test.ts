@@ -495,6 +495,7 @@ describe("what's new", () => {
     for (const topic of README_TOPICS) expect(typeof readme(topic, "https://x.test").text).toBe("string");
     expect(readme("dashboard", "https://x.test").text).toContain("https://x.test/app");
     expect(readme("changelog", "").error).toContain("call changelog");
+    for (const odd of ["__proto__", "constructor", "toString"]) expect(readme(odd, "").error).toContain("there is no topic");
     expect(readme("nonsense", "")).toHaveProperty("error");
     expect(welcome("https://x.test")).toContain("https://x.test/app");
   });

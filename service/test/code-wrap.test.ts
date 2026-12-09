@@ -17,6 +17,12 @@ describe("the wrapper around an agent's script", () => {
     expect(sent).toEqual([{ to: "Bob" }]);
   });
 
+  it("runs a script whose last line ends in a comment", async () => {
+    expect(await run("async () => {
+  return 2;
+} // done", {})).toBe(2);
+  });
+
   it("fails, naming the call, when a call the script did not wait for is refused", async () => {
     const fns: Fns = { send: async () => { await later(null); throw new Error("no such agent"); } };
     await expect(run("async () => { codemode.send({}); return 'ok'; }", fns))

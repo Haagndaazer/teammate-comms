@@ -39,6 +39,9 @@ export function bearer(header: string | null): string | null {
   return match ? match[1]! : null;
 }
 
+// The sign-in provider's keys could not be fetched: nothing is wrong with the caller's token.
+export class ProviderDown extends Error {}
+
 // null means refused; the caller answers 401 without saying why.
 export async function identify(token: string, config: AuthConfig): Promise<Identity | null> {
   if (!config.issuer || !config.audience || !config.keys) return null;
@@ -55,7 +58,9 @@ export async function identify(token: string, config: AuthConfig): Promise<Ident
     const client = typeof payload.client_id === "string" ? payload.client_id.slice(0, 200) : "";
     const grant = typeof payload.sid === "string" ? payload.sid.slice(0, 200) : "";
     return { accountId: await uuidv5(`${config.issuer}|${payload.sub}`), subject: payload.sub, signIn: await signInId(client, grant), client };
-  } catch {
+  } catch (e) {
+    const code = (e as { code?: unknown })?.code;
+    if (code === "ERR_JWKS_TIMEOUT" || code === "ERR_JOSE_GENERIC" || e instanceof TypeError) throw new ProviderDown();
     return null;
   }
 }
