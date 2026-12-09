@@ -406,6 +406,7 @@ export class EmailStore {
       const entry = entries[address];
       const owner = this.owner(address);
       if (!entry || !owner || typeof row.sender !== "string" || !parseAddress(row.sender) || onList(row.sender, entry.senders)) continue;
+      if (row.sender.toLowerCase().endsWith(`@${this.domain}`)) continue;
       out.push({ address, agent: owner.name, from: row.sender, count: Number(row.n), last: Number(row.last) });
       if (out.length >= 20) break;
     }

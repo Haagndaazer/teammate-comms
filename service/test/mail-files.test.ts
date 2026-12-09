@@ -139,7 +139,9 @@ describe("the mail handler", () => {
 
 describe("one-time file addresses", () => {
   const ORIGIN = "https://staging.teammatecomms.app";
-  const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "" };
+  const FILE_KEY = "f".repeat(48);
+  const env: StageEnv = { STAGE: "staging", PUBLIC_ORIGIN: ORIGIN, MCP_RESOURCE: `${ORIGIN}/mcp`, AUTH_ISSUER: "", SESSION_KEY: FILE_KEY };
+  const at = async (kind: "up" | "dl", account: string, ticket: string) => (await fileAddress(FILE_KEY, ORIGIN, kind, account, ticket)).slice(ORIGIN.length);
   const calls: { kind: string; account: string; ticket: string; size?: number }[] = [];
   const USED = "u".repeat(43);
   const app = createApp({
@@ -162,23 +164,30 @@ describe("one-time file addresses", () => {
   });
   const call = (path: string, init: RequestInit = {}) => app(new Request(`${ORIGIN}${path}`, init), env, {} as ExecutionContext);
 
-  it("builds addresses that carry the account and the ticket", () => {
-    expect(fileAddress(ORIGIN, "dl", ACCOUNT, TICKET)).toBe(`${ORIGIN}/dl/${ACCOUNT}.${TICKET}`);
+  it("builds signed addresses, and turns an unsigned or wrongly signed one away before any account is looked at", async () => {
+    const made = await fileAddress(FILE_KEY, ORIGIN, "dl", ACCOUNT, TICKET);
+    expect(made).toMatch(new RegExp(`^${ORIGIN}/dl/${ACCOUNT}\.${TICKET}\.[0-9a-f]{32}$`));
+    const before = calls.length;
+    expect((await call(`/dl/${ACCOUNT}.${TICKET}`)).status).toBe(404);
+    expect((await call(`/dl/${ACCOUNT}.${TICKET}.${"0".repeat(32)}`)).status).toBe(404);
+    expect((await call((await at("up", ACCOUNT, TICKET)).replace("/up/", "/dl/"))).status).toBe(404);
+    expect((await call(`/up/${ACCOUNT}.${TICKET}.${"0".repeat(32)}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]), headers: { "content-length": "4" } })).status).toBe(404);
+    expect(calls.length).toBe(before);
   });
 
   it("accepts an upload once the bytes arrive, and refuses a wrong file", async () => {
-    const good = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: new Uint8Array([1, 2, 3, 4]), headers: { "content-length": "4" } });
+    const good = await call(await at("up", ACCOUNT, TICKET), { method: "PUT", body: new Uint8Array([1, 2, 3, 4]), headers: { "content-length": "4" } });
     expect(good.status).toBe(200);
     expect(await good.json()).toEqual({ uploaded: true });
     expect(calls.filter((c) => c.kind === "up")).toHaveLength(1);
-    expect((await call(`/up/${ACCOUNT}.${TICKET}`, { method: "GET" })).status).toBe(404);
+    expect((await call(await at("up", ACCOUNT, TICKET), { method: "GET" })).status).toBe(404);
     expect((await call(`/up/not-an-account.${TICKET}`, { method: "PUT", body: "x" })).status).toBe(404);
     expect((await call(`/up/${ACCOUNT}.short`, { method: "PUT", body: "x" })).status).toBe(404);
   });
 
   it("says in plain words why an upload was refused", async () => {
     const put = (ticket: string, bytes: number[], headers: Record<string, string> = { "content-length": String(bytes.length) }) =>
-      call(`/up/${ACCOUNT}.${ticket}`, { method: "PUT", body: new Uint8Array(bytes), headers });
+      at("up", ACCOUNT, ticket).then((path) => call(path, { method: "PUT", body: new Uint8Array(bytes), headers }));
     const said = async (response: Response) => ((await response.json()) as { error: string }).error;
 
     const unknown = await put("x".repeat(43), [1, 2, 3, 4]);
@@ -197,7 +206,7 @@ describe("one-time file addresses", () => {
     const long = await put(TICKET, [1, 2, 3, 4, 5, 6]);
     expect(long.status).toBe(413);
     expect(await said(long)).toContain("the file is 6 bytes but email_attach was told 4");
-    const huge = await call(`/up/${ACCOUNT}.${TICKET}`, { method: "PUT", body: "x", headers: { "content-length": String(30 * 1024 * 1024) } });
+    const huge = await call(await at("up", ACCOUNT, TICKET), { method: "PUT", body: "x", headers: { "content-length": String(30 * 1024 * 1024) } });
     expect(huge.status).toBe(413);
     expect(await said(huge)).toContain("email_attach");
     const unsized = await put(TICKET, [1, 2, 3, 4], {});
@@ -211,15 +220,15 @@ describe("one-time file addresses", () => {
   });
 
   it("serves a download as an attachment that a browser will not open, and nothing for a bad ticket", async () => {
-    const file = await call(`/dl/${ACCOUNT}.${TICKET}`);
+    const file = await call(await at("dl", ACCOUNT, TICKET));
     expect(file.status).toBe(200);
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     expect(file.headers.get("content-type")).toBe("application/octet-stream");
     expect(file.headers.get("content-disposition")).toBe("attachment");
     expect(file.headers.get("x-content-type-options")).toBe("nosniff");
     expect(file.headers.get("cache-control")).toBe("no-store");
-    expect((await call(`/dl/${ACCOUNT}.${"x".repeat(43)}`)).status).toBe(404);
-    expect((await call(`/dl/${ACCOUNT}.${TICKET}`, { method: "POST" })).status).toBe(404);
+    expect((await call(await at("dl", ACCOUNT, "x".repeat(43)))).status).toBe(404);
+    expect((await call(await at("dl", ACCOUNT, TICKET), { method: "POST" })).status).toBe(404);
     expect((await call(`/dl/../etc`)).status).toBe(404);
   });
 });

@@ -340,6 +340,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     }
     const mail = done.outside as { from: string; to: string; subject: string; text: string; reserved_at: number; attachments: { id: string; filename: string; content: ArrayBuffer }[] };
     let error: string | null = null;
+    let taken = false;
     const cap = (this.env as { SENDCAP?: DurableObjectNamespace<SendCap> }).SENDCAP;
     try {
       const allowed = this.sendAllowed
@@ -347,6 +348,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
         : cap ? await cap.get(cap.idFromName("sendcap")).take(this.ctx.id.toString()) : true;
       if (!allowed) error = "this service has sent as much outside email as it may today. Try again tomorrow";
       else {
+        taken = !this.sendAllowed && Boolean(cap);
         await sender!.send({
           from: mail.from, to: mail.to, subject: mail.subject, text: mail.text,
           attachments: mail.attachments.map((a) => ({ content: a.content, filename: a.filename, type: "application/octet-stream", disposition: "attachment" })),
@@ -355,6 +357,7 @@ export class Account extends DurableObject<Record<string, unknown>> {
     } catch (e) {
       const code = (e as { code?: unknown })?.code;
       error = typeof code === "string" && /^[A-Za-z0-9_ .-]{1,80}$/.test(code) ? code : "the sending service refused it";
+      if (taken && cap) await cap.get(cap.idFromName("sendcap")).giveBack(this.ctx.id.toString()).catch(() => undefined);
     }
     return this.mail.finishSend(mail, request, error);
   }

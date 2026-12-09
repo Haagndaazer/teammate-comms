@@ -33,6 +33,11 @@ export class SendCap extends DurableObject<Record<string, unknown>> {
     sql.exec("INSERT INTO sent(account, at) VALUES(?, ?)", account, now);
     return true;
   }
+
+  // An email that was counted but never left gives its place back.
+  async giveBack(account: string): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM sent WHERE rowid = (SELECT rowid FROM sent WHERE account = ? ORDER BY at DESC LIMIT 1)", account);
+  }
 }
 
 // One instance per stage: which account holds which username. Nothing else is stored here.

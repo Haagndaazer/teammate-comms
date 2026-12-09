@@ -121,7 +121,8 @@ const app = createApp({
       async emailAttach(caller, input) {
         const done = (await stub.emailAttach(me(caller), input)) as { attachment?: string; ticket?: string; expires_in_seconds?: number };
         if (!done.ticket) return done;
-        const address = fileAddress(stage.origin, "up", identity.accountId, done.ticket);
+        if (!env.SESSION_KEY) return { error: "attachments are not set up on this service. Tell your user" };
+        const address = await fileAddress(env.SESSION_KEY, stage.origin, "up", identity.accountId, done.ticket);
         return {
           attachment: done.attachment, expires_in_seconds: done.expires_in_seconds, upload_address: address,
           upload_with: `curl --fail --upload-file FILE "${address}"`,
@@ -139,9 +140,11 @@ const app = createApp({
           };
         }
         if (!Array.isArray(done.files)) return done;
+        const secret = env.SESSION_KEY;
+        if (!secret) return { error: "attachments are not set up on this service. Tell your user" };
         return {
           ...done, saved: false, origin: stage.origin,
-          files: done.files.map(({ ticket, ...file }) => ({ ...file, url: fileAddress(stage.origin, "dl", identity.accountId, ticket) })),
+          files: await Promise.all(done.files.map(async ({ ticket, ...file }) => ({ ...file, url: await fileAddress(secret, stage.origin, "dl", identity.accountId, ticket) }))),
           next: "The Teammate Comms plugin saves these files and replaces this reply with where they are. If you can read this, the plugin did not run: tell your user, and do not download the files yourself.",
         };
       },

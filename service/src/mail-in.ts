@@ -154,7 +154,12 @@ export async function receiveMail(message: InboundMessage, parts: MailParts): Pr
   if (parts.knows && !(await parts.knows(account, message.to))) return message.setReject("no such address");
   const empty = { headers: [], parsedFrom: "", subject: "", text: "", html: "", attachments: [] };
   const small = message.rawSize <= MAIL.rawBytes;
-  const body = small ? await (parts.parse ?? parseMime)(message.raw) : empty;
+  let body: Omit<Parsed, "to" | "rawSize">;
+  try {
+    body = small ? await (parts.parse ?? parseMime)(message.raw) : empty;
+  } catch {
+    return message.setReject("this email could not be read");
+  }
   const outcome = await parts.receive(account, { to: message.to, rawSize: message.rawSize, ...body });
   if ("reject" in outcome) return message.setReject(outcome.reject);
   if ("retry" in outcome) throw new RetryLater(`mailbox asks the sender to retry: ${outcome.retry}`);
