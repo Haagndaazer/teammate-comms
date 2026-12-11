@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"

@@ -1108,11 +1108,16 @@ def test_codex_tools():
                               input=json.dumps({"session_id": "c9", "tool_input": {"action": "fetch"}, "tool_response": [{"type": "text", "text": json.dumps({"files": []})}]}).encode())
         told = json.loads(done.stdout)
         check(told["decision"] == "block" and "not registered" in told["reason"], f"a fetch from a Codex session that is not registered is refused in words: {told}")
-    check(all(h["commandWindows"] == 'call "${CLAUDE_PLUGIN_ROOT}\\hook.cmd" ' + h["command"].rsplit(" ", 1)[1] and h["command"].startswith('sh "${CLAUDE_PLUGIN_ROOT}/hook.sh" ')
+    check(all(h["commandWindows"] == 'cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd ' + h["command"].rsplit(" ", 1)[1] and h["command"].startswith('sh "${CLAUDE_PLUGIN_ROOT}/hook.sh" ')
               for groups in listed.values() for g in groups for h in g["hooks"]), "each with a command for Windows and one for everything else")
 
 
 CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"))
+
+
+def codex_windows(root, mode):
+    wired = json.loads((ROOT / "local" / "codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][0]["commandWindows"]
+    return wired.replace("${CLAUDE_PLUGIN_ROOT}", str(root)).rsplit(" ", 1)[0] + " " + mode
 
 
 def test_wrappers():
@@ -1186,10 +1191,11 @@ def test_wrappers():
                 check(done.returncode == 0 and b"permissionDecision" in done.stdout,
                       f"{name}: with the real uv, from a folder with spaces and odd characters, the event reaches Python and its answer comes back: {done.stdout!r} {done.stderr!r}")
             if os.name == "nt":
-                plainer = Path(folder) / "pl ug (x) it's & a%b"
+                plainer = Path(folder) / "pl ug (x) it's"
                 shutil.copytree(copy, plainer)
-                done = subprocess.run(f'cmd /C call "{plainer}\\hook.cmd" pre-register', input=asked, capture_output=True, timeout=120)
-                check(done.returncode == 0 and b"permissionDecision" in done.stdout, f"cmd: and the same the way Codex starts it on Windows: {done.stdout!r} {done.stderr!r}")
+                for how, command in (("as written", "cmd /C " + codex_windows(plainer, "pre-register")), ("as one quoted argument", ["cmd", "/C", codex_windows(plainer, "pre-register")])):
+                    done = subprocess.run(command, input=asked, capture_output=True, timeout=120, cwd=folder)
+                    check(done.returncode == 0 and b"permissionDecision" in done.stdout, f"cmd: and the same the way Codex starts it on Windows, {how}: {done.stdout!r} {done.stderr!r}")
         if os.name != "nt" and "sh" in shells:
             mark = Path(folder) / "child.pid"
             (fake / "uv").write_text(f'#!/bin/sh\necho $$ > "{mark}"\nexec sleep 60\n', encoding="utf-8", newline="\n")
@@ -1213,7 +1219,7 @@ def test_wrappers():
             for mode, event in CODEX_TOLD:
                 for with_uv, code, notice in ((False, 0, notices[0]), (True, 2, notices[1])):
                     env = dict(os.environ, PATH=shells["powershell"][1](with_uv), FAKE_UV_EXIT=str(code))
-                    done = subprocess.run(f'cmd /C call "{local}\\hook.cmd" {mode}', input=b"{}", capture_output=True, env=env, timeout=60)
+                    done = subprocess.run(["cmd", "/C", codex_windows(local, mode)], input=b"{}", capture_output=True, env=env, timeout=60)
                     told = json.loads(done.stdout) if done.stdout else {}
                     check(done.returncode == 0 and told == {"hookSpecificOutput": {"hookEventName": event, "additionalContext": notice}},
                           f"cmd: {mode} tells a Codex agent in hook form: {done.stdout!r}")

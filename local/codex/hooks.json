@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-start",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-start",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-start",
             "timeout": 120,
             "additionalContextLimit": 400
           }
@@ -22,7 +22,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-register",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-register",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-register",
             "timeout": 60
           }
         ]
@@ -33,7 +33,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-attachments",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-attachments",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-attachments",
             "timeout": 180
           }
         ]
@@ -44,7 +44,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-code",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-code",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-code",
             "timeout": 180
           }
         ]
@@ -55,7 +55,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-remove",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-remove",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-remove",
             "timeout": 15
           }
         ]
@@ -67,7 +67,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-pause",
-            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-pause",
+            "commandWindows": "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-pause",
             "timeout": 3
           }
         ]
