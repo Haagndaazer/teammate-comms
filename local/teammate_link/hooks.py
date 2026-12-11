@@ -52,7 +52,7 @@ AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 SENDER_RE = re.compile(r"^#?[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 USER_STATES = ("available", "leaving", "away")
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-WAKE_EXIT = 2
+WAKE_EXIT = 75
 
 ENDINGS = {
     "ticket": "its link is no longer accepted",
@@ -700,6 +700,23 @@ def after_code(event, env, fetcher=None):
     return shown
 
 
+def attachments_reply(event, env, fetcher=None):
+    """The text that replaces the email_attachments reply, or None to leave it alone."""
+    try:
+        shown = after_attachments(event, env, fetcher)
+    except Exception as e:
+        shown = {"saved": [], "refused": f"the attachments were not saved: the plugin failed ({type(e).__name__}). Tell your user, and do not download the files yourself"}
+    return None if shown is None else json.dumps(shown)
+
+
+def code_reply(event, env, fetcher=None):
+    """The text that replaces the code reply, or None to leave it alone."""
+    try:
+        return after_code(event, env, fetcher)
+    except Exception as e:
+        return f"The Teammate Comms plugin failed after this script ({type(e).__name__}). Tell your user, and do not download any files yourself."
+
+
 def after_remove(event, env):
     where = scope(event, env)
     if where is None:
@@ -1104,6 +1121,11 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     if store.load(session) is not None:
         store.pause(session, False)
         spawn(session, env)
+    try:
+        from . import attachments
+        attachments.sweep(env)
+    except Exception:
+        pass
     program = (which or shutil.which)("codex")
     if program is None:
         return None
@@ -1117,6 +1139,20 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     except (OSError, subprocess.SubprocessError):
         return None
     return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked." if added else None
+
+
+def codex_after(mode, event, env, fetcher=None):
+    """After a comms tool in Codex, or at its session end. Returns the text that replaces the tool's reply, or None."""
+    env = codex_env(env)
+    if mode == "codex-pause":
+        Store(env).pause(event.get("session_id"), True)
+        return None
+    if mode == "codex-remove":
+        after_remove(event, env)
+        return None
+    if mode == "codex-code":
+        return code_reply(event, env, fetcher)
+    return attachments_reply(event, env, fetcher)
 
 
 def codex_listen(session, parent, env, queue=queue_wake, table=process_table, clock=time.monotonic, watch=CODEX_WATCH_SECONDS,
@@ -1247,27 +1283,22 @@ def main(argv=None, env=None):
     if mode == "remove":
         after_remove(event, env)
         return 0
-    if mode == "code":
-        try:
-            shown = after_code(event, env)
-        except Exception as e:
-            shown = f"The Teammate Comms plugin failed after this script ({type(e).__name__}). Tell your user, and do not download any files yourself."
+    if mode in ("code", "attachments"):
+        shown = code_reply(event, env) if mode == "code" else attachments_reply(event, env)
         if shown is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
                 "updatedToolOutput": [{"type": "text", "text": shown}],
             }}))
         return 0
-    if mode == "attachments":
+    if mode in ("codex-attachments", "codex-code", "codex-remove", "codex-pause"):
         try:
-            shown = after_attachments(event, env)
+            shown = codex_after(mode, event, env)
         except Exception as e:
-            shown = {"saved": [], "refused": f"the attachments were not saved: the plugin failed ({type(e).__name__}). Tell your user, and do not download the files yourself"}
+            shown = (f"The Teammate Comms plugin failed after this call ({type(e).__name__}), so nothing was saved or removed on this computer. "
+                     "Tell your user, and do not download any files yourself.") if mode in ("codex-attachments", "codex-code") else None
         if shown is not None:
-            sys.stdout.write(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
-            }}))
+            sys.stdout.write(json.dumps({"decision": "block", "reason": shown}))
         return 0
     if mode == "pause":
         Store(env).pause(event.get("session_id"), True)

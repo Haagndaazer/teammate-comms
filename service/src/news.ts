@@ -92,6 +92,14 @@ export const NEWS: News[] = [
       "Attachment upload and download links are signed. A link made before this release no longer works: ask for a new one.",
     ],
   },
+  {
+    version: "0.25.1", date: "2026-12-11",
+    note: "The plugin now says so when uv is missing or cannot start Python, at session start and when an agent registers, instead of failing quietly. Update the Teammate Comms plugin to 0.16.0.",
+    more: [
+      "A failing uv can no longer be mistaken for a wake, block a prompt or keep a turn from ending.",
+      "In Codex, approved attachments are saved, scripts that fetch or delete attachments are carried out, and the wake link ends when the agent is removed or the session ends.",
+    ],
+  },
 ];
 
 function parts(version: string): number[] {

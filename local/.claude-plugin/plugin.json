@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" register",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" register #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" register; exit $LASTEXITCODE",
             "timeout": 30,
             "statusMessage": "Linking this session for waking"
           }
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" remove",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" remove #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" remove; exit $LASTEXITCODE",
             "timeout": 15
           }
         ]
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" attachments",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" attachments #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" attachments; exit $LASTEXITCODE",
             "timeout": 180,
             "statusMessage": "Saving attachments"
           }
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" code",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" code #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" code; exit $LASTEXITCODE",
             "timeout": 180
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
           }
@@ -67,12 +67,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" idle",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" idle #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" idle; exit $LASTEXITCODE",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
           }
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen-start",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen-start #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen-start; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
           }
@@ -96,7 +96,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" pause",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" pause #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" pause; exit $LASTEXITCODE",
             "timeout": 15
           }
         ]
@@ -107,13 +107,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" answered",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" answered #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" answered; exit $LASTEXITCODE",
             "async": true,
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" listen",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
           }
@@ -126,7 +126,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" pre-register",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" pre-register #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" pre-register; exit $LASTEXITCODE",
             "timeout": 10
           }
         ]
@@ -137,7 +137,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" sub-stop",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" sub-stop #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" sub-stop; exit $LASTEXITCODE",
             "timeout": 15
           }
         ]

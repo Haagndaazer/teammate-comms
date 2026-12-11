@@ -1038,6 +1038,162 @@ def test_command():
         service.close()
 
 
+def test_codex_tools():
+    with tempfile.TemporaryDirectory() as folder:
+        origin = "https://staging.teammatecomms.app"
+        env = {"PLUGIN_DATA": folder}
+        store = hooks.Store(hooks.codex_env(env))
+        store.save("c1", {"ticket": TICKET, "url": origin, "agent": "Ada"})
+        good = b"%PDF-1.7 hello"
+        email = "ab" * 16
+        body = {"email": email, "from": "pat@example.com", "approved_by": "your user", "files": [
+            {"n": 0, "name": "Quote.pdf", "size": len(good), "sha256": hashlib.sha256(good).hexdigest(), "url": origin + "/dl/acct.t1"}]}
+
+        def said(text):
+            return [{"type": "text", "text": text}]
+
+        shown = hooks.codex_after("codex-attachments", {"session_id": "c1", "tool_input": {"agent": "ada", "action": "fetch"}, "tool_response": said(json.dumps(body))},
+                                  env, fetcher=lambda url, limit: good)
+        saved = json.loads(shown)
+        check(len(saved["saved"]) == 1 and Path(saved["saved"][0]).is_file() and "/dl/" not in shown, f"in Codex a fetch saves the files and the reply shows the saved paths only: {shown}")
+        check(hooks.codex_after("codex-attachments", {"session_id": "c1", "tool_input": {"agent": "ada", "action": "list"}, "tool_response": said('{"ok":true}')}, env) is None,
+              "a reply with no files is left alone")
+        shown = hooks.codex_after("codex-code", {"session_id": "c1", "tool_input": {"agent": "ada", "code": "x"},
+                                                 "tool_response": said("done" + hooks.PLUGIN_MARK + json.dumps({"deleted": [email]}))}, env)
+        check(shown.startswith("done") and "removed" in shown and hooks.PLUGIN_MARK not in shown and not Path(saved["saved"][0]).exists(),
+              f"a script's delete is carried out in Codex and the plugin line is taken off: {shown}")
+        check(hooks.codex_after("codex-pause", {"session_id": "c1"}, env) is None and store.paused("c1"), "the Codex session end pauses the link")
+        check(hooks.codex_after("codex-remove", {"session_id": "c1", "tool_input": {"name": "Bob"}}, env) is None and store.load("c1") is not None, "removing another agent keeps the link")
+        check(hooks.codex_after("codex-remove", {"session_id": "c1", "tool_input": {"name": "ADA"}}, env) is None and store.load("c1") is None, "removing itself forgets the link")
+        done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "codex-code"], capture_output=True, timeout=30, env=dict(os.environ, PLUGIN_DATA=folder, CLAUDE_PLUGIN_DATA=folder),
+                              input=json.dumps({"session_id": "c1", "tool_response": said("x" + hooks.PLUGIN_MARK + "{not json")}).encode())
+        told = json.loads(done.stdout)
+        check(done.returncode == 0 and told["decision"] == "block" and "could not read" in told["reason"] and set(told) == {"decision", "reason"},
+              f"the Codex hook replaces the reply through a block decision: {told}")
+    listed = json.loads((ROOT / "local" / "codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    modes = sorted(h["command"].rsplit(" ", 1)[1] for groups in listed.values() for g in groups for h in g["hooks"])
+    check(modes == ["codex-attachments", "codex-code", "codex-pause", "codex-register", "codex-remove", "codex-start"], f"Codex has a hook for each of them: {modes}")
+    wired = {(event, g.get("matcher"), h["command"].rsplit(" ", 1)[1], h.get("timeout")) for event, groups in listed.items() for g in groups for h in g["hooks"]}
+    check(wired == {("SessionStart", "startup|resume|clear", "codex-start", 120), ("PostToolUse", "mcp__comms__register", "codex-register", 60),
+                    ("PostToolUse", "mcp__comms__email_attachments", "codex-attachments", 180), ("PostToolUse", "mcp__comms__code", "codex-code", 180),
+                    ("PostToolUse", "mcp__comms__remove_agent", "codex-remove", 15), ("SessionEnd", None, "codex-pause", 3)}, f"each on its own event and tool: {sorted(map(str, wired))}")
+    with tempfile.TemporaryDirectory() as folder:
+        done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "codex-attachments"], capture_output=True, timeout=30,
+                              env=dict(os.environ, PLUGIN_DATA=folder, CLAUDE_PLUGIN_DATA=folder),
+                              input=json.dumps({"session_id": "c9", "tool_input": {"action": "fetch"}, "tool_response": [{"type": "text", "text": json.dumps({"files": []})}]}).encode())
+        told = json.loads(done.stdout)
+        check(told["decision"] == "block" and "not registered" in told["reason"], f"a fetch from a Codex session that is not registered is refused in words: {told}")
+    check(all(h["commandWindows"] == 'call "${CLAUDE_PLUGIN_ROOT}\\hook.cmd" ' + h["command"].rsplit(" ", 1)[1] and h["command"].startswith('sh "${CLAUDE_PLUGIN_ROOT}/hook.sh" ')
+              for groups in listed.values() for g in groups for h in g["hooks"]), "each with a command for Windows and one for everything else")
+
+
+CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"))
+
+
+def test_wrappers():
+    import shutil
+    local = ROOT / "local"
+    sh_text = (local / "hook.sh").read_text(encoding="utf-8")
+    cmd_bytes = (local / "hook.cmd").read_bytes()
+    cmd_text = cmd_bytes.decode("ascii")
+    notices = [line.split('="', 1)[1].rstrip('"') for line in sh_text.splitlines() if line.startswith(("missing=", "failed="))]
+    check(len(notices) == 2 and all(cmd_text.count(n) == 1 and not set(n) & set('"\\%&|<>^()!\'`$') for n in notices),
+          "both wrappers carry the same two notices, and neither notice has a character a shell or JSON would change")
+    check(b"\r\n" in cmd_bytes and b"\n" not in cmd_bytes.replace(b"\r\n", b"") and "\r" not in sh_text, "each wrapper has the line endings its shell needs")
+    listed = json.loads((local / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["hooks"]
+    commands = [h["command"] for groups in listed.values() for g in groups for h in g["hooks"]]
+
+    def line(mode):
+        return ('echo `# <#` >/dev/null; sh "$CLAUDE_PLUGIN_ROOT/hook.sh" ' + mode + ' #> > $null; & "$env:CLAUDE_PLUGIN_ROOT\\hook.cmd" ' + mode + '; exit $LASTEXITCODE')
+
+    modes = [c.split('hook.sh" ', 1)[1].split(" ", 1)[0] for c in commands]
+    check(len(commands) == 13 and all(c == line(m) for c, m in zip(commands, modes)), "every Claude Code hook goes through the wrapper, in a form sh and PowerShell both run")
+    with tempfile.TemporaryDirectory() as folder:
+        fake = Path(folder) / "bin"
+        fake.mkdir()
+        (fake / "uv").write_text("#!/bin/sh\nexit ${FAKE_UV_EXIT:-0}\n", encoding="utf-8", newline="\n")
+        os.chmod(fake / "uv", 0o755)
+        (fake / "uv.cmd").write_bytes(b"@exit /b %FAKE_UV_EXIT%\r\n")
+        system = os.environ.get("SystemRoot", "")
+        shells = {}
+        sh = next((p for p in ("/bin/sh", r"C:\Program Files\Git\usr\bin\sh.exe") if Path(p).is_file()), None)
+        if sh:
+            tools = str(Path(sh).parent)
+            shells["sh"] = ([sh, "-c"], lambda with_uv: os.pathsep.join(([str(fake)] if with_uv else []) + [tools]))
+        if os.name == "nt":
+            windows = [system + r"\System32", system + r"\System32\WindowsPowerShell\v1.0"]
+            shells["powershell"] = (["powershell", "-NoProfile", "-Command"], lambda with_uv: os.pathsep.join(([str(fake)] if with_uv else []) + windows))
+        if not shells:
+            print("SKIP no shell was found; the wrappers were not exercised")
+        for name, (shell, path) in shells.items():
+            def run(mode, with_uv=True, code=0, command=None):
+                env = dict(os.environ, PATH=path(with_uv), CLAUDE_PLUGIN_ROOT=str(local), FAKE_UV_EXIT=str(code))
+                return subprocess.run(shell + [command or line(mode)], input=b"{}", capture_output=True, env=env, timeout=60)
+
+            check(run("listen").returncode == 0 and run("listen", code=75).returncode == 2 and run("idle", code=1).returncode == 1,
+                  f"{name}: a wake leaves with the code Claude Code wakes on, and other results pass through")
+            for mode in ("listen-start", "register", "attachments", "code"):
+                gone, broken = run(mode, with_uv=False), run(mode, code=2)
+                check(gone.returncode == 2 and notices[0] in gone.stderr.decode() and broken.returncode == 2 and notices[1] in broken.stderr.decode(),
+                      f"{name}: {mode} says that uv is missing, or that it could not start Python")
+            for mode in ("idle", "listen", "pre-register", "answered", "pause", "codex-pause"):
+                gone, broken = run(mode, with_uv=False), run(mode, code=2)
+                check(gone.returncode == 0 and broken.returncode == 0 and gone.stdout + broken.stdout + gone.stderr + broken.stderr == b"",
+                      f"{name}: {mode} never blocks or wakes when uv is missing or failing")
+            if name == "sh":
+                for mode, event in CODEX_TOLD:
+                    for done, notice in ((run(mode, with_uv=False, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[0]),
+                                         (run(mode, code=2, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[1])):
+                        told = json.loads(done.stdout) if done.stdout else {}
+                        check(done.returncode == 0 and told == {"hookSpecificOutput": {"hookEventName": event, "additionalContext": notice}},
+                              f"sh: {mode} tells a Codex agent in hook form: {done.stdout!r}")
+        copy = Path(folder) / "pl ug (x) it's & ^a%b"
+        copy.mkdir()
+        for name in ("hook.sh", "hook.cmd", "launch.py"):
+            shutil.copy(local / name, copy / name)
+        shutil.copytree(local / "teammate_link", copy / "teammate_link", ignore=shutil.ignore_patterns("__pycache__"))
+        asked = json.dumps({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper"}}).encode()
+        if shutil.which("uv") is None:
+            print("SKIP uv is not installed; the wrappers were not run against the real program")
+        else:
+            for name, (shell, _path) in shells.items():
+                done = subprocess.run(shell + [line("pre-register")], input=asked, capture_output=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(copy)), timeout=120)
+                check(done.returncode == 0 and b"permissionDecision" in done.stdout,
+                      f"{name}: with the real uv, from a folder with spaces and odd characters, the event reaches Python and its answer comes back: {done.stdout!r} {done.stderr!r}")
+            if os.name == "nt":
+                plainer = Path(folder) / "pl ug (x) it's & a%b"
+                shutil.copytree(copy, plainer)
+                done = subprocess.run(f'cmd /C call "{plainer}\\hook.cmd" pre-register', input=asked, capture_output=True, timeout=120)
+                check(done.returncode == 0 and b"permissionDecision" in done.stdout, f"cmd: and the same the way Codex starts it on Windows: {done.stdout!r} {done.stderr!r}")
+        if os.name != "nt" and "sh" in shells:
+            mark = Path(folder) / "child.pid"
+            (fake / "uv").write_text(f'#!/bin/sh\necho $$ > "{mark}"\nexec sleep 60\n', encoding="utf-8", newline="\n")
+            running = subprocess.Popen(shells["sh"][0] + [line("listen")], stdin=subprocess.DEVNULL,
+                                       env=dict(os.environ, PATH=shells["sh"][1](True) + os.pathsep + "/usr/bin" + os.pathsep + "/bin", CLAUDE_PLUGIN_ROOT=str(local)))
+            wait_for(mark.is_file, 10)
+            time.sleep(0.3)
+            child = int(mark.read_text().strip())
+            running.terminate()
+            running.wait(10)
+
+            def ended():
+                try:
+                    os.kill(child, 0)
+                    return False
+                except OSError:
+                    return True
+
+            check(wait_for(ended, 10), "sh: ending the hook also ends the program it started")
+        if os.name == "nt":
+            for mode, event in CODEX_TOLD:
+                for with_uv, code, notice in ((False, 0, notices[0]), (True, 2, notices[1])):
+                    env = dict(os.environ, PATH=shells["powershell"][1](with_uv), FAKE_UV_EXIT=str(code))
+                    done = subprocess.run(f'cmd /C call "{local}\\hook.cmd" {mode}', input=b"{}", capture_output=True, env=env, timeout=60)
+                    told = json.loads(done.stdout) if done.stdout else {}
+                    check(done.returncode == 0 and told == {"hookSpecificOutput": {"hookEventName": event, "additionalContext": notice}},
+                          f"cmd: {mode} tells a Codex agent in hook form: {done.stdout!r}")
+
+
 if __name__ == "__main__":
     hooks.POLL_SECONDS = 0.2
     hooks.PROBE_SECONDS = 2
@@ -1051,6 +1207,8 @@ if __name__ == "__main__":
     test_register_hook()
     test_listen_hook()
     test_codex()
+    test_codex_tools()
+    test_wrappers()
     test_bounded()
     test_command()
     print(f"\n{len(failures)} failure(s)")

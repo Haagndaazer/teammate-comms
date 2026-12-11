@@ -1,5 +1,5 @@
 {
-  "description": "Teammate Comms: adds the comms server at session start and links a registered session for waking",
+  "description": "Teammate Comms: adds the comms server at session start, links a registered session for waking, saves approved attachments and ends the link when the agent or the session leaves",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" codex-start",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-start",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-start",
             "timeout": 120,
             "additionalContextLimit": 400
           }
@@ -20,8 +21,54 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python \"${CLAUDE_PLUGIN_ROOT}/launch.py\" codex-register",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-register",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-register",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__comms__email_attachments",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-attachments",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-attachments",
+            "timeout": 180
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__comms__code",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-code",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-code",
+            "timeout": 180
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__comms__remove_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-remove",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-remove",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-pause",
+            "commandWindows": "call \"${CLAUDE_PLUGIN_ROOT}\\hook.cmd\" codex-pause",
+            "timeout": 3
           }
         ]
       }

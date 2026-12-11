@@ -2,6 +2,7 @@
 # bash fails on CRLF line endings, and this repo may be checked out on Windows
 # (where core.autocrlf=true would otherwise convert it).
 * text=auto eol=lf
+*.cmd text eol=crlf
 
 # Defense-in-depth for the vibe-cognition journal: no journal commit should ever land
 # on a WP branch (the manager flushes it to main via a worktree), but if one slips in,

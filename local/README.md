@@ -17,8 +17,19 @@ Waking is done by the plugin's hooks, which the agent never sees:
   prompt is submitted, after each tool call and when a turn ends; only one runs at a time.
 - When the agent removes itself, or the session ends, the listener stops.
 
-The hooks are small Python scripts in `teammate_link/`, run with `uv`. The link for a
-session is kept in the plugin's own data folder and expires after a week.
+The hooks are small Python scripts in `teammate_link/`, run with `uv` through one wrapper,
+`hook.sh` (or `hook.cmd` where the hook runs in PowerShell or cmd). The wrapper checks that
+`uv` is there and that it could start Python. If not, the agent is told at session start
+and when it registers, with what to tell its user, and every other hook steps aside
+quietly so that nothing is blocked. A wake leaves Python with code 75, which the wrapper
+turns into the code Claude Code wakes on, so a failure of `uv` itself is never read as a
+wake. The link for a session is kept in the plugin's own data folder and expires after a
+week.
+
+In Codex the same wrapper runs the hooks in `codex/hooks.json`: adding the server and
+restarting the listener at session start, linking after `register`, saving attachments
+after `email_attachments` and `code`, and ending the link after `remove_agent` and at
+session end.
 
 ## Trying it against staging
 
@@ -146,6 +157,5 @@ production only records it (`observe`) until it is switched on there.
 ## Limits of this build
 
 - No proxy support: the hooks dial the service directly over TLS.
-- Claude Code only. Codex is not packaged yet.
 - Needs a Claude Code version with `asyncRewake` hooks.
 - Tests: `uv run --no-sync python tests/test_link.py` from the repository root.

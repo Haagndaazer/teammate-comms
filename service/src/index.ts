@@ -100,7 +100,7 @@ const app = createApp({
           ...shown,
           link_ticket: ticket,
           wake: ticket
-            ? "link_ticket is for the Teammate Comms plugin: do nothing with it and write it nowhere. Seeing it here means no plugin linked this session, so you are not woken: read mail with inbox. In Codex a notice after this turn says whether you are linked."
+            ? "link_ticket is for the Teammate Comms plugin: do nothing with it and write it nowhere. Seeing it here means no plugin linked this session, so you are not woken: read mail with inbox. If the Teammate Comms plugin is installed, its hooks did not run: tell your user to check that uv is installed (uv --version in a new terminal) and to restart this session. In Codex a notice after this turn says whether you are linked."
             : "Waking is not available on this server; check your inbox yourself.",
         };
       },
