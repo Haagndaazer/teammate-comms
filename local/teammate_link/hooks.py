@@ -1129,16 +1129,30 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     program = (which or shutil.which)("codex")
     if program is None:
         return None
-    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+    quiet = dict(stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    try:
-        if (run or subprocess.run)([program, "mcp", "get", CODEX_SERVER], **quiet).returncode == 0:
-            return None
-        base = (env.get("TEAMMATE_COMMS_URL") or ORIGINS["staging"]).rstrip("/")
-        added = (run or subprocess.run)([program, "mcp", "add", CODEX_SERVER, "--url", f"{base}/mcp"], **quiet).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+    address = (env.get("TEAMMATE_COMMS_URL") or ORIGINS["staging"]).rstrip("/") + "/mcp"
+
+    def known():
+        try:
+            done = (run or subprocess.run)([program, "mcp", "get", CODEX_SERVER, "--json"], stdout=subprocess.PIPE, **quiet)
+            if done.returncode != 0:
+                return False
+            out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) else done.stdout
+            return ((json.loads(out).get("transport") or {}).get("url") or "").rstrip("/") == address
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            return False
+
+    if known():
         return None
-    return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked." if added else None
+    try:
+        (run or subprocess.run)([program, "mcp", "add", CODEX_SERVER, "--url", address], stdout=subprocess.DEVNULL, **quiet)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if known():
+        return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked."
+    return (f"Teammate Comms notice: the comms server could not be added to Codex, so its tools are missing. Tell your user to run "
+            f"codex mcp add {CODEX_SERVER} --url {address} in a terminal, then restart Codex.")
 
 
 def codex_after(mode, event, env, fetcher=None):

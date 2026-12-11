@@ -902,21 +902,46 @@ def test_codex():
         env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
         store = hooks.Store(env)
         started = []
-        check(hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=lambda args, **kw: Done(), which=lambda name: "codex") is None and started == [],
+
+        def known(args, **kw):
+            done = Done()
+            done.stdout = json.dumps({"transport": {"url": service.url + "/mcp"}})
+            return done
+
+        check(hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=known, which=lambda name: "codex") is None and started == [],
               "a session that never registered starts no listener, and a known server is left alone")
         ran = []
 
-        def absent(args, **kw):
-            ran.append(args[1:4])
-            done = Done()
-            done.returncode = 1 if args[2] == "get" else 0
-            return done
+        def codex(first, later=None, adds=True):
+            state = {"url": first}
 
-        line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=absent, which=lambda name: "codex")
-        check(line is not None and "restart Codex" in line and ran == [["mcp", "get", "comms"], ["mcp", "add", "comms"]], f"an unknown server is added once and the user is told to restart: {ran}")
+            def call(args, **kw):
+                ran.append(args[1:4])
+                done = Done()
+                if args[2] == "add":
+                    if adds:
+                        state["url"] = args[-1] if later is None else later
+                    done.returncode = 0 if adds else 1
+                    return done
+                done.returncode = 0 if state["url"] else 1
+                done.stdout = json.dumps({"name": "comms", "transport": {"type": "streamable_http", "url": state["url"]}})
+                return done
+            return call
+
+        line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=codex(None), which=lambda name: "codex")
+        check(line is not None and "restart Codex" in line and ran == [["mcp", "get", "comms"], ["mcp", "add", "comms"], ["mcp", "get", "comms"]],
+              f"an unknown server is added once and the user is told to restart: {ran}")
+        del ran[:]
+        line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s),
+                                 run=codex("${TEAMMATE_COMMS_URL:-https://staging.teammatecomms.app}/mcp"), which=lambda name: "codex")
+        check(line is not None and "restart Codex" in line and ["mcp", "add", "comms"] in ran,
+              f"a server entry whose address Codex cannot use is replaced: {ran}")
+        line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=codex(None, adds=False), which=lambda name: "codex")
+        check(line is not None and "could not be added" in line and f"codex mcp add comms --url {service.url}/mcp" in line,
+              f"a server that could not be added is reported with the command to run: {line}")
         store.save("c1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
         store.save_seen("c1", {"announced": 5, "nudges": 0, "nudged_at": 0})
-        hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=lambda args, **kw: Done(), which=lambda name: "codex")
+        hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=known, which=lambda name: "codex")
         check(started == ["c1"], "a linked session gets its listener back at session start")
         queued, result = [], []
         alive = {"table": {77: (1, "codex.exe")}}
