@@ -17,6 +17,8 @@ let openAgent = null;
 let openProject = null;
 let dragging = null;
 let approvalsShown = "";
+let loads = 0;
+let forced = false;
 
 function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
@@ -62,21 +64,28 @@ async function call(path, body) {
   return data;
 }
 
-async function act(path, body, confirmText) {
-  if (confirmText && !window.confirm(confirmText)) return null;
+async function change(path, body, force) {
   try {
     banner("");
     const done = await call(path, body);
-    if (!done || !done.leave) await load();
+    if (!done || !done.leave) await load(force);
     return done;
   } catch (e) {
-    if (e.message !== "signed out") banner(e.message);
+    if (e.message === "signed out") return null;
+    const why = e.message;
+    await load(force);
+    banner(why);
     return null;
   }
 }
 
+function act(path, body, confirmText) {
+  if (confirmText && !window.confirm(confirmText)) return Promise.resolve(null);
+  return change(path, body, true);
+}
+
 async function save(path, body) {
-  const done = await act(path, body);
+  const done = await change(path, body, false);
   if (!done) return null;
   $("saved").hidden = false;
   clearTimeout(savedTimer);
@@ -243,8 +252,8 @@ function wakeLine(a) {
 }
 
 function wakeControls(a) {
-  const address = el("input", { type: "url", maxlength: "500", placeholder: "https://" });
-  const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "Only for a webhook that takes a bearer key" });
+  const address = el("input", { type: "url", maxlength: "500", placeholder: "https://", "data-keep": `wake-address ${a.name}` });
+  const key = el("input", { type: "password", maxlength: "512", autocomplete: "off", placeholder: "Only for a webhook that takes a bearer key", "data-keep": `wake-key ${a.name}` });
   const controls = a.wake ? [
     el("button", { type: "button", text: "Send test", on: { click: async () => {
       const done = await act("/api/wake/test", { agent: a.name });
@@ -262,16 +271,15 @@ function wakeControls(a) {
   return [el("div", { class: "strong small", text: "Waking" }), el("div", { class: "soft small", text: wakeLine(a) }), el("div", { class: "fields" }, controls)];
 }
 
-function listBox(label, values, hint) {
-  const box = el("textarea", { rows: "2", spellcheck: "false" });
-  box.value = values.join(String.fromCharCode(10));
+function listBox(label, values, hint, keep) {
+  const box = el("textarea", { rows: "2", spellcheck: "false", "data-keep": keep, text: values.join(String.fromCharCode(10)) });
   return { box, node: el("label", { class: "field" }, [document.createTextNode(label), box, el("span", { text: hint })]) };
 }
 
 function emailControls(a, mail) {
   const head = el("div", { class: "strong small", text: "Email" });
   if (!state.email.username) {
-    const username = el("input", { maxlength: "30", pattern: "[a-z0-9]{3,30}", "aria-label": "Username" });
+    const username = el("input", { maxlength: "30", pattern: "[a-z0-9]{3,30}", "aria-label": "Username", "data-keep": "username" });
     return [head,
       el("div", { class: "soft small", text: "Choose a username first. It is part of every address your agents get, and it cannot be changed. 3 to 30 lower-case letters and digits." }),
       el("div", { class: "fields" }, [
@@ -291,10 +299,10 @@ function emailControls(a, mail) {
   }
   const outside = mail.attachments_from.filter((x) => !mail.agents_from.includes(x));
   const counts = mail.counts || {};
-  const senders = listBox("Approved senders", mail.senders, "One per line: a full address, or @domain.");
-  const sendTo = listBox("May write to", mail.can_send_to, "Full outside addresses, one per line.");
-  const trusted = listBox("Save attachments without asking from", outside, "Your own agents are always trusted.");
-  const perDay = el("input", { type: "number", min: "1", max: "200", value: String(mail.sends_per_day) });
+  const senders = listBox("Approved senders", mail.senders, "One per line: a full address, or @domain.", `senders ${mail.address}`);
+  const sendTo = listBox("May write to", mail.can_send_to, "Full outside addresses, one per line.", `send-to ${mail.address}`);
+  const trusted = listBox("Save attachments without asking from", outside, "Your own agents are always trusted.", `trusted ${mail.address}`);
+  const perDay = el("input", { type: "number", min: "1", max: "200", value: String(mail.sends_per_day), "data-keep": `per-day ${mail.address}` });
   for (const [name, box] of [["senders", senders.box], ["send_to", sendTo.box], ["attachments_from", trusted.box]]) {
     box.addEventListener("change", async () => {
       const done = await save("/api/email/settings", { address: mail.address, settings: { [name]: lines(box.value) } });
@@ -376,9 +384,10 @@ function agentRow(a, mail, from) {
 }
 
 function projectPanel(p) {
-  const name = el("input", { maxlength: "64", value: p ? p.name : "" });
-  const location = el("input", { maxlength: "300", value: p && p.location ? p.location : "", placeholder: "github.com/you/repository, or a folder path" });
-  const summary = el("input", { maxlength: "500", value: p && p.summary ? p.summary : "" });
+  const keep = `project ${p ? p.name : NEW_PROJECT}`;
+  const name = el("input", { maxlength: "64", value: p ? p.name : "", "data-keep": `${keep} name` });
+  const location = el("input", { maxlength: "300", value: p && p.location ? p.location : "", placeholder: "github.com/you/repository, or a folder path", "data-keep": `${keep} location` });
+  const summary = el("input", { maxlength: "500", value: p && p.summary ? p.summary : "", "data-keep": `${keep} summary` });
   const close = () => {
     openProject = null;
     renderAgents(true);
@@ -455,11 +464,17 @@ function renderAgents(force) {
   for (const s of state.signins || []) for (const held of s.agents) froms.set(held.toLowerCase(), s);
   const known = new Set(projects.map((p) => p.name.toLowerCase()));
   const loose = agents.filter((a) => !a.project || !known.has(a.project.toLowerCase()));
+  const kept = new Map([...$("agents").querySelectorAll("[data-keep]")].filter((node) => node.value !== node.defaultValue).map((node) => [node.dataset.keep, node.value]));
+  const focused = within("agents") ? document.activeElement.dataset.keep : null;
   replace($("agents"), [
     openProject === NEW_PROJECT ? projectPanel(null) : null,
     ...projects.map((p) => projectGroup(p, agents.filter((a) => a.project && a.project.toLowerCase() === p.name.toLowerCase()), mails, froms)),
     loose.length || (projects.length && agents.length) ? projectGroup(null, loose, mails, froms) : null,
   ]);
+  for (const node of $("agents").querySelectorAll("[data-keep]")) {
+    if (kept.has(node.dataset.keep)) node.value = kept.get(node.dataset.keep);
+    if (focused && node.dataset.keep === focused) node.focus();
+  }
 }
 
 function renderOrphans(email) {
@@ -532,7 +547,7 @@ function renderMails(prefs) {
   for (const m of MAILS.filter((x) => x.key)) $(`mail-${m.key}`).checked = prefs[m.key] !== false;
 }
 
-function render() {
+function render(force) {
   $("account").textContent = `Account ${state.account.slice(0, 8)}`;
   $("stage").textContent = state.stage;
   $("stage").hidden = state.stage === "production";
@@ -540,7 +555,7 @@ function render() {
   renderVouches(state.vouches || []);
   renderNewSenders((state.email && state.email.new_senders) || []);
   renderUser(state.user);
-  renderAgents(false);
+  renderAgents(force === true);
   renderOrphans(state.email);
   renderGroups(state.groups);
   renderSignIns(state.signins || []);
@@ -550,10 +565,16 @@ function render() {
   $("app").hidden = false;
 }
 
-async function load() {
+async function load(force) {
+  const mine = ++loads;
+  if (force === true) forced = true;
   try {
-    state = await call("/api/state");
-    render();
+    const fresh = await call("/api/state");
+    if (mine !== loads) return;
+    state = fresh;
+    const all = forced;
+    forced = false;
+    render(all);
   } catch (e) {
     if (e.message !== "signed out") banner(e.message);
   }
