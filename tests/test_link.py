@@ -1045,6 +1045,56 @@ def test_codex():
         worker.join(10)
         service.close()
         hooks.RENUDGES = 3
+    def turn(later, urgent=False):
+        """One listener for a session in a turn: mail arrives, then the turn ends and the service says `later`. Returns what was queued before and after."""
+        with tempfile.TemporaryDirectory() as folder:
+            calls, done = [], threading.Event()
+
+            def script(service, conn, n):
+                calls.append(n)
+                if len(calls) == 1:
+                    conn.sendall(state(0, 5))
+                    time.sleep(0.3)
+                    conn.sendall(state(1, 6, urgent))
+                else:
+                    conn.sendall(state(*later))
+                done.wait(30)
+
+            service = FakeService(script)
+            env = {"CLAUDE_PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
+            store = hooks.Store(env)
+            store.save("t1", {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+            store.save_seen("t1", {"announced": 5, "nudges": 0, "nudged_at": 0})
+            hooks.in_turn(store, "t1", True)
+            queued = []
+            worker = threading.Thread(target=lambda: hooks.codex_listen("t1", 0, env, queue=lambda s, text: queued.append(text) or True, watch=0.3, retry=0.2, poll=0.1))
+            worker.start()
+            wait_for(lambda: len(calls) >= 1, 10)
+            time.sleep(2)
+            during = list(queued)
+            hooks.in_turn(store, "t1", False)
+            wait_for(lambda: len(calls) >= 2, 20)
+            wait_for(lambda: len(queued) > len(during), 3)
+            time.sleep(1.5)
+            after = list(queued)
+            store.pause("t1", True)
+            worker.join(30)
+            done.set()
+            service.close()
+            return during, after, worker.is_alive()
+
+    with tempfile.TemporaryDirectory() as folder:
+        store = hooks.Store({"CLAUDE_PLUGIN_DATA": folder})
+        check(hooks.in_turn(store, "t1") is False and hooks.in_turn(store, "t1", True) and hooks.in_turn(store, "t1")
+              and not hooks.in_turn(store, "t1", now=time.time() + hooks.CODEX_TURN_STALE_SECONDS + 5),
+              "a Codex turn is noted when it starts, and one that went silent for half an hour counts as over")
+    during, after, alive = turn((0, 6))
+    check(during == [] and after == [] and not alive, f"mail read during a turn is held and wakes nobody afterwards: {during} {after}")
+    during, after, alive = turn((1, 6))
+    check(during == [] and len(after) == 1 and "check comms inbox" in after[0] and not alive, f"mail still unread when the turn ends becomes the next turn, once: {during} {after}")
+    during, after, alive = turn((1, 6, True), urgent=True)
+    check(len(during) == 1 and "urgent" in during[0].lower(), f"urgent mail is handed over at once, turn or not: {during}")
+    hooks.RENUDGES = 3
 
 
 def test_bounded():

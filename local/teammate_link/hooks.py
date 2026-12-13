@@ -200,7 +200,7 @@ class Store:
             current = self.load(session)
             if current is not None and current["ticket"] != ticket:
                 return False
-        for suffix in (".json", ".seen", ".stop", ".status", ".idle", ".unqueued", ".unqueued-told"):
+        for suffix in (".json", ".seen", ".stop", ".status", ".idle", ".unqueued", ".unqueued-told", ".turn"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -984,6 +984,8 @@ UNQUEUED_NOTICE = (f"{NOTICE_MARK}: a wake could not be handed to this session b
                    "Check inbox yourself at sensible points and tell your user.")
 CODEX_WATCH_SECONDS = 15
 CODEX_RETRY_SECONDS = 30
+CODEX_TURN_POLL_SECONDS = 2
+CODEX_TURN_STALE_SECONDS = 1800
 
 
 def codex_env(env):
@@ -1127,6 +1129,26 @@ def unqueued(store, session, failed=None):
     return None
 
 
+def in_turn(store, session, started=None, now=None):
+    """Whether the Codex session is in the middle of a turn. Pass started (True or False) to note a turn starting or ending.
+
+    A turn that showed no sign of life for half an hour counts as over, so a session that died mid-turn is still woken."""
+    mark = store.path(session, ".turn")
+    if mark is None:
+        return False
+    try:
+        if started is True:
+            mark.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            mark.write_text("", encoding="utf-8")
+            return True
+        if started is False:
+            mark.unlink(missing_ok=True)
+            return False
+        return (time.time() if now is None else now) - mark.stat().st_mtime < CODEX_TURN_STALE_SECONDS
+    except OSError:
+        return False
+
+
 def codex_register(event, env, spawn=spawn_listener, connect=None, which=None):
     """After register in Codex: links the session, starts its listener and returns one line saying how it went, or None."""
     import shutil
@@ -1159,6 +1181,7 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     if store.load(session) is not None:
         store.pause(session, False)
         unqueued(store, session, False)
+        in_turn(store, session, False)
         spawn(session, env)
     try:
         from . import attachments
@@ -1262,11 +1285,14 @@ def codex_hook(mode, event, env):
             return None if reason is None else {"hookSpecificOutput": {
                 "hookEventName": name, "permissionDecision": "deny", "permissionDecisionReason": reason}}
         elif mode == "codex-answered":
+            if event.get("agent_id") is None:
+                in_turn(Store(codex_env(env)), event.get("session_id"), True)
             resumed(event, codex_env(env))
             answered(event, codex_env(env))
             out = None
         elif mode == "codex-idle":
             made = codex_env(env)
+            in_turn(Store(made), event.get("session_id"), False)
             if not Store(made).children(event.get("session_id")):
                 went_idle(event, made)
             out = None
@@ -1278,6 +1304,8 @@ def codex_hook(mode, event, env):
         else:
             out = codex_after(mode, event, env)
         if mode in CODEX_AFTER_TOOL:
+            if event.get("agent_id") is None and in_turn(Store(codex_env(env)), event.get("session_id")):
+                in_turn(Store(codex_env(env)), event.get("session_id"), True)
             working({**event, "hook_event_name": "PostToolUse"}, codex_env(env))
     except Exception as e:
         if quiet or mode == "codex-answered":
@@ -1301,8 +1329,12 @@ def codex_hook(mode, event, env):
     return codex_note(out["hookSpecificOutput"]["additionalContext"] + "\n" + trouble, name)
 
 
-def codex_listen(session, parent, env, queue=queue_wake, table=process_table, watch=CODEX_WATCH_SECONDS, retry=CODEX_RETRY_SECONDS):
-    """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session."""
+def codex_listen(session, parent, env, queue=queue_wake, table=process_table, watch=CODEX_WATCH_SECONDS, retry=CODEX_RETRY_SECONDS,
+                 poll=CODEX_TURN_POLL_SECONDS):
+    """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session.
+
+    Mail that arrives during a turn is held until the turn ends and handed over only if it is still unread then.
+    Urgent mail and notices are handed over at once."""
     import io
     import threading
     global RENUDGES
@@ -1326,6 +1358,14 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, wa
             if code != WAKE_EXIT or store.paused(session):
                 return 0
             line = out.getvalue()
+            if line.strip() == wake_text(False).strip() and in_turn(store, session):
+                while in_turn(store, session):
+                    if stop.wait(poll) or store.paused(session) or store.load(session) is None:
+                        return 0
+                seen = store.seen(session)
+                seen.update(announced=0, woke=0, woke_urgent=0, woke_at=0)
+                store.save_seen(session, seen)
+                continue
             took = queue(session, line)
             if store.load(session) is None:
                 return 0

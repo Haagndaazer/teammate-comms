@@ -336,4 +336,4 @@ that would cut the other session off.
 | this plugin cannot run on this computer (a notice at session start or after `register`) | The plugin's hooks need `uv`, and it is missing or could not start Python. Tell your user exactly what the notice says. Until they fix it and restart the session you are not woken and attachments are not saved: read mail with `inbox`. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.17.0. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.17.1. A hosted agent that keeps its own copy checks for a newer one with `skill`.
