@@ -1,5 +1,5 @@
 {
-  "description": "Teammate Comms: adds the comms server at session start, links a registered session for waking, saves approved attachments and ends the link when the agent or the session leaves",
+  "description": "Teammate Comms: links a registered session for waking, saves approved attachments, keeps a subagent's registration temporary, notes when the user answers or the agent goes idle, and ends the link when the agent or the session leaves",
   "hooks": {
     "SessionStart": [
       {
@@ -11,6 +11,31 @@
             "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-start\"",
             "timeout": 120,
             "additionalContextLimit": 400
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-answered",
+            "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-answered\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__comms__register",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-pre-register",
+            "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-pre-register\"",
+            "timeout": 15
           }
         ]
       }
@@ -57,6 +82,30 @@
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-remove",
             "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-remove\"",
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-idle",
+            "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-idle\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-sub-stop",
+            "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-sub-stop\"",
+            "timeout": 20
           }
         ]
       }

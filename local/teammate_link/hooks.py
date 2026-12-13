@@ -200,7 +200,7 @@ class Store:
             current = self.load(session)
             if current is not None and current["ticket"] != ticket:
                 return False
-        for suffix in (".json", ".seen", ".stop", ".status", ".idle"):
+        for suffix in (".json", ".seen", ".stop", ".status", ".idle", ".unqueued", ".unqueued-told"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -503,7 +503,7 @@ def answered(event, env, opener=None):
     return leave(link["url"], link["ticket"], opener, "/link/answered")
 
 
-def notify(agent, needs, env, run=None):
+def notify(agent, needs, env, run=None, pid=None):
     """A desktop notification that the agent needs its user; clicking it brings that terminal window forward. Windows only."""
     if os.name != "nt" and run is None:
         return False
@@ -514,7 +514,7 @@ def notify(agent, needs, env, run=None):
         script = (Path(__file__).parent / "notify.ps1").read_text(encoding="utf-8")
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         child = dict(os.environ)
-        child.update(TC_NOTIFY_PID=str(os.getpid()), TC_NOTIFY_TITLE=f"{agent} needs you", TC_NOTIFY_TEXT=f"{needs}\nClick to open its terminal.")
+        child.update(TC_NOTIFY_PID=str(pid or os.getpid()), TC_NOTIFY_TITLE=f"{agent} needs you", TC_NOTIFY_TEXT=f"{needs}\nClick to open its terminal.")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if run is None else 0
         (run or subprocess.Popen)(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
@@ -655,8 +655,10 @@ def after_attachments(event, env, fetcher=None):
     return attachments.save_all(reply, link, tool_input, env, fetcher=fetcher)
 
 
-def after_code(event, env, fetcher=None):
-    """After the comms code tool: acts on what the script fetched, deleted or removed. Returns the reply text the agent should see, or None to leave it alone."""
+def code_parts(event, env, fetcher=None):
+    """After the comms code tool: acts on what the script fetched, deleted or removed.
+
+    Returns the script's own output, the lines the plugin adds, and whether the raw reply must not be shown; None when there is nothing to do."""
     text = first_text(event.get("tool_response"))
     if not isinstance(text, str) or PLUGIN_MARK not in text:
         return None
@@ -666,7 +668,8 @@ def after_code(event, env, fetcher=None):
     except ValueError:
         record = None
     if not isinstance(record, dict):
-        return shown + "\nThe Teammate Comms plugin could not read what this script asked of it, so nothing was saved or removed on this computer. Tell your user."
+        return {"shown": shown, "hide": True, "added": [
+            "The Teammate Comms plugin could not read what this script asked of it, so nothing was saved or removed on this computer. Tell your user."]}
     given = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
 
     def listed(key, kind):
@@ -693,11 +696,18 @@ def after_code(event, env, fetcher=None):
             results.append(result)
     for name in listed("removed", str):
         after_remove(as_tool({"name": name}, {"ok": True}), env)
+    added = []
     if results:
-        shown += "\nAttachments: " + json.dumps(results[0] if len(results) == 1 else results)
+        added.append("Attachments: " + json.dumps(results[0] if len(results) == 1 else results))
     if deleted:
-        shown += "\nAttachments deleted: " + json.dumps(deleted)
-    return shown
+        added.append("Attachments deleted: " + json.dumps(deleted))
+    return {"shown": shown, "added": added, "hide": bool(record.get("fetched"))}
+
+
+def after_code(event, env, fetcher=None):
+    """The reply text the agent should see after the comms code tool, or None to leave it alone."""
+    parts = code_parts(event, env, fetcher)
+    return None if parts is None else "\n".join([parts["shown"], *parts["added"]])
 
 
 def attachments_reply(event, env, fetcher=None):
@@ -969,7 +979,9 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
 
 CODEX_SERVER = "comms"
 CODEX_HOSTS = ("codex.exe", "codex")
-CODEX_LIFETIME_SECONDS = 3 * 86400
+CODEX_LEAD = "Teammate Comms reply to this call, completed by the plugin. Nothing failed unless the text below says so.\n"
+UNQUEUED_NOTICE = (f"{NOTICE_MARK}: a wake could not be handed to this session because the codex queue command failed, so you may not be woken for mail. "
+                   "Check inbox yourself at sensible points and tell your user.")
 CODEX_WATCH_SECONDS = 15
 CODEX_RETRY_SECONDS = 30
 
@@ -1088,31 +1100,57 @@ def spawn_listener(session, env, run=None):
     return detached(["codex-listen", session, str(host_pid() or 0)], env, run)
 
 
-def say_later(session, line, env, run=None):
-    """Hands the Codex session a line the same way a wake arrives, without holding up the hook."""
-    if not isinstance(session, str) or not SESSION_RE.match(session):
-        return False
-    return detached(["codex-say", session, line], env, run)
+def codex_note(text, event="PostToolUse"):
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
-def codex_register(event, env, spawn=spawn_listener, connect=None, say=say_later):
-    """After register in Codex: links the session, starts its listener and queues one line saying how it went."""
+def codex_replace(text):
+    return {"decision": "block", "reason": CODEX_LEAD + text}
+
+
+def unqueued(store, session, failed=None):
+    """Notes that a wake could not be queued (failed True or False), or returns the notice once per failure when failed is None."""
+    mark, told = store.path(session, ".unqueued"), store.path(session, ".unqueued-told")
+    if mark is None or told is None:
+        return None
+    try:
+        if failed is True:
+            mark.write_text("", encoding="utf-8")
+        elif failed is False:
+            mark.unlink(missing_ok=True)
+            told.unlink(missing_ok=True)
+        elif mark.exists():
+            os.close(os.open(told, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return UNQUEUED_NOTICE
+    except OSError:
+        pass
+    return None
+
+
+def codex_register(event, env, spawn=spawn_listener, connect=None, which=None):
+    """After register in Codex: links the session, starts its listener and returns one line saying how it went, or None."""
+    import shutil
     env = codex_env(env)
     session = event.get("session_id")
     shown = after_register(event, env, connect)
     if shown is None:
         return None
-    if Store(env).load(session) is not None:
-        spawn(session, env)
-    line = "linked for waking" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
-    say(session, f"Teammate Comms notice: {line.rstrip('.')}. No reply needed.", env)
-    return shown
+    line = "linked for waking; the wake line in the register reply no longer applies" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
+    if event.get("agent_id") is None and Store(env).load(session) is not None:
+        if (which or shutil.which)("codex") is None:
+            line = ("not woken for mail: the codex command was not found on PATH, so a wake cannot be handed to this session. "
+                    "Read mail with inbox and tell your user")
+        elif not spawn(session, env):
+            line = ("not woken for mail: the plugin could not start its listener. Call register once more; if this repeats, "
+                    "read mail with inbox and tell your user")
+    more = shown.get("earlier_name")
+    return f"{NOTICE_MARK}: {line.rstrip('.')}." + (f" Also: {more.rstrip('.')}." if isinstance(more, str) else "")
 
 
 def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
-    """At a Codex session start: makes sure Codex knows the comms server, and restarts the listener of a linked session.
+    """At a Codex session start: restarts the listener of a linked session and checks that Codex can reach the comms server.
 
-    Returns a line for the agent only when the server was just added and Codex must be restarted."""
+    Returns a line for the agent only when the user has something to do: sign in, or restart after the server was added."""
     import shutil
     import subprocess
     env = codex_env(env)
@@ -1120,6 +1158,7 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     store = Store(env)
     if store.load(session) is not None:
         store.pause(session, False)
+        unqueued(store, session, False)
         spawn(session, env)
     try:
         from . import attachments
@@ -1134,16 +1173,29 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
     address = (env.get("TEAMMATE_COMMS_URL") or ORIGINS["staging"]).rstrip("/") + "/mcp"
 
     def known():
+        """The comms server as Codex lists it when it has this address, None when it has not, and False when the list could not be read."""
         try:
-            done = (run or subprocess.run)([program, "mcp", "get", CODEX_SERVER, "--json"], stdout=subprocess.PIPE, **quiet)
+            done = (run or subprocess.run)([program, "mcp", "list", "--json"], stdout=subprocess.PIPE, **quiet)
             if done.returncode != 0:
                 return False
             out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) else done.stdout
-            return ((json.loads(out).get("transport") or {}).get("url") or "").rstrip("/") == address
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            rows = json.loads(out)
+            if not isinstance(rows, list):
+                return False
+            for row in rows:
+                if isinstance(row, dict) and row.get("name") == CODEX_SERVER:
+                    return row if ((row.get("transport") or {}).get("url") or "").rstrip("/") == address else None
+        except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError):
             return False
+        return None
 
-    if known():
+    entry = known()
+    if entry is False:
+        return None
+    if entry is not None:
+        if entry.get("auth_status") == "not_logged_in":
+            return (f"{NOTICE_MARK}: Codex is not signed in to Teammate Comms, so the comms tools are missing. Tell your user to run "
+                    f"codex mcp login {CODEX_SERVER} in a terminal and sign in. If the comms tools are still missing after that, they restart Codex.")
         return None
     try:
         (run or subprocess.run)([program, "mcp", "add", CODEX_SERVER, "--url", address], stdout=subprocess.DEVNULL, **quiet)
@@ -1151,12 +1203,14 @@ def codex_start(event, env, spawn=spawn_listener, run=None, which=None):
         pass
     if known():
         return "Teammate Comms was added to Codex. Tell your user to restart Codex once, then sign in when asked."
-    return (f"Teammate Comms notice: the comms server could not be added to Codex, so its tools are missing. Tell your user to run "
+    return (f"{NOTICE_MARK}: the comms server could not be added to Codex, so its tools are missing. Tell your user to run "
             f"codex mcp add {CODEX_SERVER} --url {address} in a terminal, then restart Codex.")
 
 
 def codex_after(mode, event, env, fetcher=None):
-    """After a comms tool in Codex, or at its session end. Returns the text that replaces the tool's reply, or None."""
+    """After a comms tool in Codex, or at its session end. Returns the hook output, or None for none.
+
+    A reply that carries download links is replaced; anything else is left alone and what the plugin did is added beside it."""
     env = codex_env(env)
     if mode == "codex-pause":
         Store(env).pause(event.get("session_id"), True)
@@ -1165,12 +1219,89 @@ def codex_after(mode, event, env, fetcher=None):
         after_remove(event, env)
         return None
     if mode == "codex-code":
-        return code_reply(event, env, fetcher)
-    return attachments_reply(event, env, fetcher)
+        try:
+            parts = code_parts(event, env, fetcher)
+        except Exception as e:
+            return codex_replace(f"The Teammate Comms plugin failed after this script ({type(e).__name__}). Tell your user, and do not download any files yourself.")
+        if parts is None:
+            return None
+        if parts["hide"]:
+            return codex_replace("\n".join([parts["shown"], *parts["added"]]))
+        return codex_note("Teammate Comms plugin: " + " ".join(parts["added"])) if parts["added"] else None
+    try:
+        shown = after_attachments(event, env, fetcher)
+    except Exception as e:
+        shown = {"saved": [], "refused": f"the attachments were not saved: the plugin failed ({type(e).__name__}). Tell your user, and do not download the files yourself"}
+    if shown is None:
+        return None
+    if set(shown) == {"ok", "local"}:
+        return codex_note(f"Teammate Comms plugin: {shown['local']}.")
+    return codex_replace(json.dumps(shown))
 
 
-def codex_listen(session, parent, env, queue=queue_wake, table=process_table, clock=time.monotonic, watch=CODEX_WATCH_SECONDS,
-                 retry=CODEX_RETRY_SECONDS):
+CODEX_EVENTS = {"codex-start": "SessionStart", "codex-answered": "UserPromptSubmit", "codex-pre-register": "PreToolUse"}
+CODEX_AFTER_TOOL = ("codex-register", "codex-attachments", "codex-code", "codex-remove")
+CODEX_QUIET = ("codex-pause", "codex-idle", "codex-sub-stop")
+CODEX_MODES = ("codex-start", "codex-register", "codex-attachments", "codex-code", "codex-remove", "codex-pause",
+               "codex-pre-register", "codex-answered", "codex-idle", "codex-sub-stop")
+
+
+def codex_hook(mode, event, env):
+    """Runs one Codex hook and returns what to print, or None. Never raises: a failure is said in words."""
+    name = CODEX_EVENTS.get(mode, "PostToolUse")
+    quiet = mode in CODEX_QUIET
+    try:
+        if mode == "codex-start":
+            line = codex_start(event, env)
+            out = codex_note(line, name) if line else None
+        elif mode == "codex-register":
+            line = codex_register(event, env)
+            out = codex_note(line) if line else None
+        elif mode == "codex-pre-register":
+            reason = before_register(event)
+            return None if reason is None else {"hookSpecificOutput": {
+                "hookEventName": name, "permissionDecision": "deny", "permissionDecisionReason": reason}}
+        elif mode == "codex-answered":
+            resumed(event, codex_env(env))
+            answered(event, codex_env(env))
+            out = None
+        elif mode == "codex-idle":
+            made = codex_env(env)
+            if not Store(made).children(event.get("session_id")):
+                went_idle(event, made)
+            out = None
+        elif mode == "codex-sub-stop":
+            agent = event.get("agent_id")
+            if isinstance(agent, str) and SESSION_RE.match(agent):
+                forget_subagents(event, codex_env(env), only=agent)
+            out = None
+        else:
+            out = codex_after(mode, event, env)
+        if mode in CODEX_AFTER_TOOL:
+            working({**event, "hook_event_name": "PostToolUse"}, codex_env(env))
+    except Exception as e:
+        if quiet or mode == "codex-answered":
+            return None
+        return codex_note(f"{NOTICE_MARK}: the plugin failed in this step ({type(e).__name__}), so waking and saved attachments may not work in this session. "
+                          "Tell your user.", name)
+    if quiet or event.get("agent_id") is not None:
+        return out
+    try:
+        store = Store(codex_env(env))
+        session = event.get("session_id")
+        trouble = unqueued(store, session) if store.load(session) is not None else None
+    except Exception:
+        trouble = None
+    if trouble is None:
+        return out
+    if out is None:
+        return codex_note(trouble, name)
+    if "reason" in out:
+        return {**out, "reason": out["reason"] + "\n" + trouble}
+    return codex_note(out["hookSpecificOutput"]["additionalContext"] + "\n" + trouble, name)
+
+
+def codex_listen(session, parent, env, queue=queue_wake, table=process_table, watch=CODEX_WATCH_SECONDS, retry=CODEX_RETRY_SECONDS):
     """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session."""
     import io
     import threading
@@ -1178,13 +1309,11 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
     RENUDGES = 0
     env = codex_env(env)
     store = Store(env)
-    started = clock()
     stop = threading.Event()
 
     def guard():
         while not stop.wait(watch):
-            gone = host_gone(parent, CODEX_HOSTS, table)
-            if gone or clock() - started > CODEX_LIFETIME_SECONDS:
+            if host_gone(parent, CODEX_HOSTS, table):
                 store.pause(session, True)
                 stop.set()
                 return
@@ -1193,13 +1322,14 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, cl
     try:
         while True:
             out = io.StringIO()
-            code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda *a: None)
+            code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda agent, needs, e: notify(agent, needs, e, pid=parent or None))
             if code != WAKE_EXIT or store.paused(session):
                 return 0
             line = out.getvalue()
             took = queue(session, line)
             if store.load(session) is None:
                 return 0
+            unqueued(store, session, not took)
             if not took:
                 if WAKE_MARK in line:
                     seen = store.seen(session)
@@ -1238,10 +1368,6 @@ def main(argv=None, env=None):
     if mode == "codex-listen":
         parent = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0
         return codex_listen(argv[1], parent, env) if len(argv) > 1 and SESSION_RE.match(argv[1]) else 0
-    if mode == "codex-say":
-        if len(argv) > 2 and SESSION_RE.match(argv[1]):
-            queue_wake(argv[1], argv[2])
-        return 0
     if mode in ("register", "listen-start"):
         publish(env)
     try:
@@ -1261,19 +1387,10 @@ def main(argv=None, env=None):
                 "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
             }}))
         return 0
-    if mode == "codex-register":
-        try:
-            codex_register(event, env)
-        except Exception:
-            pass
-        return 0
-    if mode == "codex-start":
-        try:
-            line = codex_start(event, env)
-        except Exception:
-            line = None
-        if line:
-            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
+    if mode in CODEX_MODES:
+        out = codex_hook(mode, event, env)
+        if out is not None:
+            sys.stdout.write(json.dumps(out))
         return 0
     if mode == "pre-register":
         reason = before_register(event)
@@ -1304,15 +1421,6 @@ def main(argv=None, env=None):
                 "hookEventName": "PostToolUse",
                 "updatedToolOutput": [{"type": "text", "text": shown}],
             }}))
-        return 0
-    if mode in ("codex-attachments", "codex-code", "codex-remove", "codex-pause"):
-        try:
-            shown = codex_after(mode, event, env)
-        except Exception as e:
-            shown = (f"The Teammate Comms plugin failed after this call ({type(e).__name__}), so nothing was saved or removed on this computer. "
-                     "Tell your user, and do not download any files yourself.") if mode in ("codex-attachments", "codex-code") else None
-        if shown is not None:
-            sys.stdout.write(json.dumps({"decision": "block", "reason": shown}))
         return 0
     if mode == "pause":
         Store(env).pause(event.get("session_id"), True)

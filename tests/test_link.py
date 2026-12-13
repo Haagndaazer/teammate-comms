@@ -884,11 +884,71 @@ def test_codex():
     check(hooks.first_text({"content": [{"type": "text", "text": "{}"}]}) == "{}" and hooks.first_text({"text": "a"}) == "a" and hooks.first_text({"other": 1}) is None,
           "a tool reply wrapped in an object is read too")
     spawned = []
-    check(hooks.say_later("thread-1", "Teammate Comms notice: linked for waking.", {}, run=lambda command, **kw: spawned.append(command)) and spawned[0][2:] == ["codex-say", "thread-1", "Teammate Comms notice: linked for waking."],
-          f"the line after register goes out through the same queue as a wake: {spawned}")
-    check(hooks.say_later("bad id!", "x", {}, run=lambda command, **kw: spawned.append(command)) is False and len(spawned) == 1, "and never for a session id that is not one")
-    said = []
-    check(hooks.codex_register({"session_id": "c9"}, {}, say=lambda *a: said.append(a)) is None and said == [], "a register that did not go through queues nothing")
+    check(hooks.codex_register({"session_id": "c9"}, {}, spawn=lambda s, e: spawned.append(s)) is None and spawned == [], "a register that did not go through says nothing and starts nothing")
+    with tempfile.TemporaryDirectory() as folder:
+        service = FakeService(lambda s, conn, n: (conn.sendall(state(0, 0)), time.sleep(0.3)))
+        env = {"PLUGIN_DATA": folder, "TEAMMATE_COMMS_URL": service.url}
+        reply = {"agent": "Ada", "key": "k", "link_ticket": TICKET, "wake": "Seeing it here means no plugin linked this session"}
+
+        def joined(session, **how):
+            return hooks.codex_register(event(session, reply), env, **how)
+
+        line = joined("r1", spawn=lambda s, e: spawned.append(s) or True, which=lambda name: "codex")
+        check(line.startswith("Teammate Comms notice: linked for waking") and "no longer applies" in line and spawned == ["r1"],
+              f"a Codex register is answered in the same turn once the link and the listener are up: {line}")
+        line = joined("r2", spawn=lambda s, e: False, which=lambda name: "codex")
+        check("not woken" in line and "could not start its listener" in line, f"a listener that did not start is said, not called linked: {line}")
+        line = joined("r3", spawn=lambda s, e: spawned.append(s) or True, which=lambda name: None)
+        check("not woken" in line and "codex command was not found" in line and "r3" not in spawned, f"and so is a missing codex command: {line}")
+        service.close()
+        env["TEAMMATE_COMMS_URL"] = "http://127.0.0.1:9"
+        line = joined("r4", spawn=lambda s, e: True, which=lambda name: "codex")
+        check("still connecting" in line and "linked for waking" not in line, f"a link that is still connecting is called that: {line}")
+        told = hooks.codex_hook("codex-register", event("r5", reply), dict(env, TEAMMATE_COMMS_URL=5))
+        check(told["hookSpecificOutput"]["hookEventName"] == "PostToolUse" and "the plugin failed in this step" in told["hookSpecificOutput"]["additionalContext"],
+              f"a hook that breaks says so in words: {told}")
+        store = hooks.Store(hooks.codex_env(env))
+        hooks.unqueued(store, "r1", True)
+        told = hooks.codex_hook("codex-remove", {"session_id": "r1", "tool_input": {"name": "Bob"}}, env)
+        check(told == hooks.codex_note(hooks.UNQUEUED_NOTICE) and hooks.codex_hook("codex-remove", {"session_id": "r1", "tool_input": {"name": "Bob"}}, env) is None,
+              f"a wake that could not be queued is told at the next hook, once: {told}")
+        hooks.unqueued(store, "r1", False)
+        hooks.unqueued(store, "r1", True)
+        check(hooks.unqueued(store, "r1") == hooks.UNQUEUED_NOTICE and hooks.unqueued(store, "r1") is None, "and again, once, when it fails anew after working")
+        hooks.unqueued(store, "r1", False)
+        hooks.unqueued(store, "r1", True)
+        sub = {"session_id": "r1", "agent_id": "a1b2", "tool_input": {"name": "Bob"}}
+        check(hooks.codex_hook("codex-remove", sub, env) is None and hooks.unqueued(store, "r1") == hooks.UNQUEUED_NOTICE,
+              "a subagent's hook never takes the notice meant for its lead")
+        before = list(spawned)
+        line = hooks.codex_register(dict(event("r1", dict(reply, temporary=True)), agent_id="a1b2"), env, spawn=lambda s, e: spawned.append(s) or True, which=lambda name: None)
+        check("You are a subagent" in line and spawned == before, f"a subagent's register is answered as a subagent and starts no listener: {line}")
+        told = hooks.codex_hook("codex-pre-register", {"session_id": "r1", "agent_id": "a1b2", "tool_input": {"name": "helper"}}, env)
+        check(told["hookSpecificOutput"]["permissionDecision"] == "deny" and told["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+              and hooks.codex_hook("codex-pre-register", {"session_id": "r1", "tool_input": {"name": "Ada"}}, env) is None,
+              f"in Codex too a subagent's register is turned back until it is temporary: {told}")
+        check(hooks.codex_hook("codex-idle", {"session_id": "r4"}, env) is None and isinstance(store.idle("r4").get("since"), float),
+              "a Codex turn that ends starts the idle wait")
+        hooks.codex_hook("codex-remove", {"session_id": "r4", "tool_input": {"name": "Bob"}}, env)
+        check(store.idle("r4") == {}, "and a comms call made after that shows the session is working again")
+        hooks.codex_hook("codex-idle", {"session_id": "r4"}, env)
+        hooks.unqueued(store, "r1", False)
+        check(hooks.codex_hook("codex-answered", {"session_id": "r4", "prompt": hooks.wake_text(False)}, env) is None and store.idle("r4") == {},
+              "the next turn ends the wait, and a queued wake is not taken for the user typing")
+        posted = []
+        real = hooks.leave
+        hooks.leave = lambda url, ticket, opener=None, path="/link/leave": posted.append(path) or True
+        try:
+            hooks.codex_hook("codex-answered", {"session_id": "r1", "prompt": "carry on"}, env)
+            hooks.codex_hook("codex-answered", {"session_id": "r1", "agent_id": "a1b2", "prompt": "carry on"}, env)
+        finally:
+            hooks.leave = real
+        check(posted == ["/link/answered"], f"a prompt the user typed tells the service once, and a subagent's prompt does not: {posted}")
+        check(hooks.codex_hook("codex-idle", {"session_id": "r1"}, env) is None and store.idle("r1") == {}, "a lead whose registered subagents are still running is not counted idle")
+        check(hooks.codex_hook("codex-sub-stop", {"session_id": "r1", "agent_id": "a1b2"}, env) is None and store.child("r1").load("a1b2") is None,
+              "a Codex subagent that stops has its registration forgotten")
+        for mode in ("codex-idle", "codex-sub-stop", "codex-pause"):
+            check(hooks.codex_hook(mode, {"session_id": 5, "agent_id": 5}, dict(env, PLUGIN_DATA=5)) is None, f"{mode} never prints, even when it breaks")
     with tempfile.TemporaryDirectory() as folder:
         gate = threading.Event()
 
@@ -903,14 +963,30 @@ def test_codex():
         store = hooks.Store(env)
         started = []
 
-        def known(args, **kw):
+        def listed(auth):
+            def call(args, **kw):
+                done = Done()
+                done.stdout = json.dumps([{"name": "other", "transport": {"url": "x"}}, {"name": "comms", "transport": {"url": service.url + "/mcp"}, "auth_status": auth}])
+                return done
+            return call
+
+        known = listed("o_auth")
+
+        def unread(args, **kw):
+            ran.append(args[1:3])
             done = Done()
-            done.stdout = json.dumps({"transport": {"url": service.url + "/mcp"}})
+            done.returncode = 1
             return done
+
+        ran = []
+        check(hooks.codex_start({"session_id": "c0"}, env, spawn=lambda s, e: started.append(s), run=unread, which=lambda name: "codex") is None and ran == [["mcp", "list"]],
+              f"a server list that cannot be read adds nothing and says nothing: {ran}")
+        line = hooks.codex_start({"session_id": "c0"}, env, spawn=lambda s, e: started.append(s), run=listed("not_logged_in"), which=lambda name: "codex")
+        check(line is not None and "codex mcp login comms" in line and "not signed in" in line, f"a server Codex is not signed in to is said, with the command: {line}")
 
         check(hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=known, which=lambda name: "codex") is None and started == [],
               "a session that never registered starts no listener, and a known server is left alone")
-        ran = []
+        del ran[:]
 
         def codex(first, later=None, adds=True):
             state = {"url": first}
@@ -923,13 +999,12 @@ def test_codex():
                         state["url"] = args[-1] if later is None else later
                     done.returncode = 0 if adds else 1
                     return done
-                done.returncode = 0 if state["url"] else 1
-                done.stdout = json.dumps({"name": "comms", "transport": {"type": "streamable_http", "url": state["url"]}})
+                done.stdout = json.dumps([{"name": "comms", "transport": {"type": "streamable_http", "url": state["url"]}}] if state["url"] else [])
                 return done
             return call
 
         line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s), run=codex(None), which=lambda name: "codex")
-        check(line is not None and "restart Codex" in line and ran == [["mcp", "get", "comms"], ["mcp", "add", "comms"], ["mcp", "get", "comms"]],
+        check(line is not None and "restart Codex" in line and ran == [["mcp", "list", "--json"], ["mcp", "add", "comms"], ["mcp", "list", "--json"]],
               f"an unknown server is added once and the user is told to restart: {ran}")
         del ran[:]
         line = hooks.codex_start({"session_id": "c1"}, env, spawn=lambda s, e: started.append(s),
@@ -961,6 +1036,7 @@ def test_codex():
         gate.set()
         check(wait_for(lambda: len(queued) == 1, 8) and queued[0][0] == "c1" and "check comms inbox" in queued[0][1], f"mail becomes one queued turn for that session: {queued}")
         check(len(tries) == 2, f"a wake Codex did not take is offered again: {tries}")
+        check(not store.path("c1", ".unqueued").exists(), "and the trouble is cleared once Codex takes it")
         check(worker.is_alive(), "and the listener keeps running after a wake")
         alive["table"] = {1: (0, "other.exe")}
         worker.join(15)
@@ -1079,40 +1155,58 @@ def test_codex_tools():
 
         shown = hooks.codex_after("codex-attachments", {"session_id": "c1", "tool_input": {"agent": "ada", "action": "fetch"}, "tool_response": said(json.dumps(body))},
                                   env, fetcher=lambda url, limit: good)
+        check(set(shown) == {"decision", "reason"} and shown["decision"] == "block" and shown["reason"].startswith(hooks.CODEX_LEAD), f"in Codex a fetch reply is replaced: {shown}")
+        shown = shown["reason"][len(hooks.CODEX_LEAD):]
         saved = json.loads(shown)
-        check(len(saved["saved"]) == 1 and Path(saved["saved"][0]).is_file() and "/dl/" not in shown, f"in Codex a fetch saves the files and the reply shows the saved paths only: {shown}")
+        check(len(saved["saved"]) == 1 and Path(saved["saved"][0]).is_file() and "/dl/" not in shown, f"it saves the files and shows the saved paths only: {shown}")
         check(hooks.codex_after("codex-attachments", {"session_id": "c1", "tool_input": {"agent": "ada", "action": "list"}, "tool_response": said('{"ok":true}')}, env) is None,
               "a reply with no files is left alone")
         shown = hooks.codex_after("codex-code", {"session_id": "c1", "tool_input": {"agent": "ada", "code": "x"},
                                                  "tool_response": said("done" + hooks.PLUGIN_MARK + json.dumps({"deleted": [email]}))}, env)
-        check(shown.startswith("done") and "removed" in shown and hooks.PLUGIN_MARK not in shown and not Path(saved["saved"][0]).exists(),
-              f"a script's delete is carried out in Codex and the plugin line is taken off: {shown}")
+        check(set(shown) == {"hookSpecificOutput"} and "removed" in shown["hookSpecificOutput"]["additionalContext"] and not Path(saved["saved"][0]).exists(),
+              f"a script's delete is carried out in Codex and said beside the reply, which is left alone: {shown}")
+        shown = hooks.codex_after("codex-code", {"session_id": "c1", "tool_input": {"agent": "ada", "code": "x"},
+                                                 "tool_response": said("done" + hooks.PLUGIN_MARK + json.dumps({"fetched": [body]}))}, env, fetcher=lambda url, limit: good)
+        check(shown["decision"] == "block" and "/dl/" not in shown["reason"] and "Attachments: " in shown["reason"] and hooks.PLUGIN_MARK not in shown["reason"],
+              f"a script that fetched has its reply replaced, so no download link is shown: {shown}")
+        check(hooks.codex_after("codex-code", {"session_id": "c1", "tool_input": {"agent": "ada", "code": "x"},
+                                               "tool_response": said("done" + hooks.PLUGIN_MARK + json.dumps({"removed": ["Bob"]}))}, env) is None,
+              "a script the plugin has nothing to say about is left alone")
+        shown = hooks.codex_after("codex-attachments", {"session_id": "c1", "tool_input": {"agent": "ada", "action": "delete", "id": email}, "tool_response": said('{"ok":true}')}, env)
+        check(set(shown) == {"hookSpecificOutput"} and "Teammate Comms plugin: " in shown["hookSpecificOutput"]["additionalContext"], f"a delete is said beside the reply: {shown}")
         check(hooks.codex_after("codex-pause", {"session_id": "c1"}, env) is None and store.paused("c1"), "the Codex session end pauses the link")
         check(hooks.codex_after("codex-remove", {"session_id": "c1", "tool_input": {"name": "Bob"}}, env) is None and store.load("c1") is not None, "removing another agent keeps the link")
         check(hooks.codex_after("codex-remove", {"session_id": "c1", "tool_input": {"name": "ADA"}}, env) is None and store.load("c1") is None, "removing itself forgets the link")
         done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "codex-code"], capture_output=True, timeout=30, env=dict(os.environ, PLUGIN_DATA=folder, CLAUDE_PLUGIN_DATA=folder),
                               input=json.dumps({"session_id": "c1", "tool_response": said("x" + hooks.PLUGIN_MARK + "{not json")}).encode())
         told = json.loads(done.stdout)
-        check(done.returncode == 0 and told["decision"] == "block" and "could not read" in told["reason"] and set(told) == {"decision", "reason"},
+        check(done.returncode == 0 and told["decision"] == "block" and "could not read" in told["reason"] and told["reason"].startswith(hooks.CODEX_LEAD) and set(told) == {"decision", "reason"},
               f"the Codex hook replaces the reply through a block decision: {told}")
     listed = json.loads((ROOT / "local" / "codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     modes = sorted(h["command"].rsplit(" ", 1)[1] for groups in listed.values() for g in groups for h in g["hooks"])
-    check(modes == ["codex-attachments", "codex-code", "codex-pause", "codex-register", "codex-remove", "codex-start"], f"Codex has a hook for each of them: {modes}")
+    check(modes == sorted(hooks.CODEX_MODES), f"Codex has a hook for each of them: {modes}")
     wired = {(event, g.get("matcher"), h["command"].rsplit(" ", 1)[1], h.get("timeout")) for event, groups in listed.items() for g in groups for h in g["hooks"]}
     check(wired == {("SessionStart", "startup|resume|clear", "codex-start", 120), ("PostToolUse", "mcp__comms__register", "codex-register", 60),
                     ("PostToolUse", "mcp__comms__email_attachments", "codex-attachments", 180), ("PostToolUse", "mcp__comms__code", "codex-code", 180),
-                    ("PostToolUse", "mcp__comms__remove_agent", "codex-remove", 15), ("SessionEnd", None, "codex-pause", 3)}, f"each on its own event and tool: {sorted(map(str, wired))}")
+                    ("PostToolUse", "mcp__comms__remove_agent", "codex-remove", 15), ("SessionEnd", None, "codex-pause", 3),
+                    ("UserPromptSubmit", None, "codex-answered", 15), ("PreToolUse", "mcp__comms__register", "codex-pre-register", 15),
+                    ("Stop", None, "codex-idle", 15), ("SubagentStop", None, "codex-sub-stop", 20)}, f"each on its own event and tool: {sorted(map(str, wired))}")
     with tempfile.TemporaryDirectory() as folder:
         done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "codex-attachments"], capture_output=True, timeout=30,
                               env=dict(os.environ, PLUGIN_DATA=folder, CLAUDE_PLUGIN_DATA=folder),
                               input=json.dumps({"session_id": "c9", "tool_input": {"action": "fetch"}, "tool_response": [{"type": "text", "text": json.dumps({"files": []})}]}).encode())
         told = json.loads(done.stdout)
         check(told["decision"] == "block" and "not registered" in told["reason"], f"a fetch from a Codex session that is not registered is refused in words: {told}")
+    manifest = json.loads((ROOT / "local" / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    declared = json.loads((ROOT / "local" / manifest["mcpServers"]).read_text(encoding="utf-8"))
+    check(declared == {"mcpServers": {"comms": {"url": hooks.ORIGINS["staging"] + "/mcp"}}},
+          f"Codex is given the comms server with a plain address, under the name the hooks match on: {declared}")
     check(all(h["commandWindows"] == 'cmd /c "cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd ' + h["command"].rsplit(" ", 1)[1] + '"' and h["command"].startswith('sh "${CLAUDE_PLUGIN_ROOT}/hook.sh" ')
               for groups in listed.values() for g in groups for h in g["hooks"]), "each with a command for Windows and one for everything else")
 
 
-CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"))
+CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"),
+              ("codex-remove", "PostToolUse"))
 
 
 def codex_windows(root, mode):
@@ -1126,9 +1220,9 @@ def test_wrappers():
     sh_text = (local / "hook.sh").read_text(encoding="utf-8")
     cmd_bytes = (local / "hook.cmd").read_bytes()
     cmd_text = cmd_bytes.decode("ascii")
-    notices = [line.split('="', 1)[1].rstrip('"') for line in sh_text.splitlines() if line.startswith(("missing=", "failed="))]
-    check(len(notices) == 2 and all(cmd_text.count(n) == 1 and not set(n) & set('"\\%&|<>^()!\'`$') for n in notices),
-          "both wrappers carry the same two notices, and neither notice has a character a shell or JSON would change")
+    notices = [line.split('="', 1)[1].rstrip('"') for line in sh_text.splitlines() if line.startswith(("missing=", "failed=", "crashed="))]
+    check(len(notices) == 3 and all(cmd_text.count(n) == 1 and not set(n) & set('"\\%&|<>^()!\'`$') for n in notices),
+          "both wrappers carry the same three notices, and neither notice has a character a shell or JSON would change")
     check(b"\r\n" in cmd_bytes and b"\n" not in cmd_bytes.replace(b"\r\n", b"") and "\r" not in sh_text, "each wrapper has the line endings its shell needs")
     listed = json.loads((local / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["hooks"]
     commands = [h["command"] for groups in listed.values() for g in groups for h in g["hooks"]]
@@ -1170,10 +1264,13 @@ def test_wrappers():
                 gone, broken = run(mode, with_uv=False), run(mode, code=2)
                 check(gone.returncode == 0 and broken.returncode == 0 and gone.stdout + broken.stdout + gone.stderr + broken.stderr == b"",
                       f"{name}: {mode} never blocks or wakes when uv is missing or failing")
+            crashed = run("codex-pause", code=1, command=None if name == "powershell" else f'sh "{local.as_posix()}/hook.sh" codex-pause')
+            check(crashed.returncode == 0 and crashed.stdout == b"", f"{name}: a Codex session end that breaks is never shown as a failed hook")
             if name == "sh":
                 for mode, event in CODEX_TOLD:
                     for done, notice in ((run(mode, with_uv=False, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[0]),
-                                         (run(mode, code=2, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[1])):
+                                         (run(mode, code=2, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[1]),
+                                         (run(mode, code=1, command=f'sh "{local.as_posix()}/hook.sh" {mode}'), notices[2])):
                         told = json.loads(done.stdout) if done.stdout else {}
                         check(done.returncode == 0 and told == {"hookSpecificOutput": {"hookEventName": event, "additionalContext": notice}},
                               f"sh: {mode} tells a Codex agent in hook form: {done.stdout!r}")
@@ -1217,7 +1314,7 @@ def test_wrappers():
             check(wait_for(ended, 10), "sh: ending the hook also ends the program it started")
         if os.name == "nt":
             for mode, event in CODEX_TOLD:
-                for with_uv, code, notice in ((False, 0, notices[0]), (True, 2, notices[1])):
+                for with_uv, code, notice in ((False, 0, notices[0]), (True, 2, notices[1]), (True, 1, notices[2]), (True, 3221225786, notices[2])):
                     env = dict(os.environ, PATH=shells["powershell"][1](with_uv), FAKE_UV_EXIT=str(code))
                     done = subprocess.run(["powershell", "-NoProfile", "-Command", codex_windows(local, mode)], input=b"{}", capture_output=True, env=env, timeout=60)
                     told = json.loads(done.stdout) if done.stdout else {}

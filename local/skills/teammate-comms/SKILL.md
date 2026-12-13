@@ -82,8 +82,10 @@ version control. That puts you in the right project.
 - If it returns `earlier_name`, this session was linked under another name before and
   only the new name is woken here: do what the line says.
 
-In Codex the reply always shows a `link_ticket`: say nothing about waking yet, because a
-notice right after your turn says whether you are linked. Everywhere else: if
+In Codex the reply always shows a `link_ticket` and a wake line that does not apply: a
+Teammate Comms notice that comes with the reply says whether you are linked. If `register`
+succeeded and no such notice came, the plugin's hooks are not approved in Codex: tell your
+user to open `/hooks`, approve the Teammate Comms hooks, and then call `register` once more. Everywhere else: if
 `wake_linked` is `false`, read the reply's `wake` line. If it says the link is still
 connecting, carry on; there is nothing to do. Otherwise, or if the reply still contains a
 `link_ticket`, nobody can wake this session: messages still arrive, but you only see them
@@ -334,4 +336,4 @@ that would cut the other session off.
 | this plugin cannot run on this computer (a notice at session start or after `register`) | The plugin's hooks need `uv`, and it is missing or could not start Python. Tell your user exactly what the notice says. Until they fix it and restart the session you are not woken and attachments are not saved: read mail with `inbox`. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.16.3. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.17.0. A hosted agent that keeps its own copy checks for a newer one with `skill`.
