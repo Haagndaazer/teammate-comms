@@ -42,6 +42,8 @@ RENUDGES = 3
 REFUSED_RETRY_SECONDS = 60
 REFUSED_GIVE_UP_SECONDS = 1800
 HOST_WATCH_SECONDS = 15
+WAKE_CHECK_SECONDS = 90
+WAKE_CHECK_POLL_SECONDS = 5
 CLAUDE_HOSTS = ("claude.exe", "claude")
 STALE_SECONDS = 8 * 86400
 TICKET_MAX_CHARS = 1024
@@ -92,6 +94,7 @@ class Store:
     <id>.status agent name and unread mail, for a status line
     <id>.stop  the session ended; a running listener stops
     <id>.owner a newer session start asked to take the listening over
+    <id>.woke  an idle session was woken and has not run a hook since
     <id>.lock  held by the one running listener
     <id>.idle  when the session last finished its work, or that it has been asked since
     """
@@ -200,7 +203,7 @@ class Store:
             current = self.load(session)
             if current is not None and current["ticket"] != ticket:
                 return False
-        for suffix in (".json", ".seen", ".stop", ".status", ".idle", ".unqueued", ".unqueued-told", ".turn"):
+        for suffix in (".json", ".seen", ".stop", ".status", ".idle", ".unqueued", ".unqueued-told", ".turn", ".woke"):
             path = self.path(session, suffix)
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -503,8 +506,8 @@ def answered(event, env, opener=None):
     return leave(link["url"], link["ticket"], opener, "/link/answered")
 
 
-def notify(agent, needs, env, run=None, pid=None):
-    """A desktop notification that the agent needs its user; clicking it brings that terminal window forward. Windows only."""
+def notify(agent, needs, env, run=None, pid=None, title=None):
+    """A desktop notification about one agent; clicking it brings that terminal window forward. Windows only."""
     if os.name != "nt" and run is None:
         return False
     if (env.get("TEAMMATE_COMMS_NOTIFY") or "").lower() in ("off", "0", "no", "false"):
@@ -514,7 +517,7 @@ def notify(agent, needs, env, run=None, pid=None):
         script = (Path(__file__).parent / "notify.ps1").read_text(encoding="utf-8")
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         child = dict(os.environ)
-        child.update(TC_NOTIFY_PID=str(pid or os.getpid()), TC_NOTIFY_TITLE=f"{agent} needs you", TC_NOTIFY_TEXT=f"{needs}\nClick to open its terminal.")
+        child.update(TC_NOTIFY_PID=str(pid or os.getpid()), TC_NOTIFY_TITLE=title or f"{agent} needs you", TC_NOTIFY_TEXT=f"{needs}\nClick to open its terminal.")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if run is None else 0
         (run or subprocess.Popen)(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
@@ -787,7 +790,7 @@ def host_gone(pid, names, table=None):
     return bool(rows) and rows.get(pid, (0, ""))[1] not in names
 
 
-def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify, find_host=None, table=None):
+def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify, find_host=None, table=None, woke=None):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
     store = Store(env)
     session = event.get("session_id")
@@ -855,6 +858,11 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
 
             def wake_now():
                 tell(wake_text(state.get("urgent") is True), out)
+                if woke is not None:
+                    try:
+                        woke(bool(store.idle(session)))
+                    except Exception:
+                        pass
                 store.save_idle(session, None)
                 return WAKE_EXIT
 
@@ -1102,6 +1110,74 @@ def spawn_listener(session, env, run=None):
     return detached(["codex-listen", session, str(host_pid() or 0)], env, run)
 
 
+MISSED_WAKE = "It has unread mail on Teammate Comms and may not have been woken for it. Type anything to it and it will read its mail."
+
+
+def expect_wake(store, session, env, pid=None, spawn=None):
+    """An idle session was just woken for mail: starts the check that it responds."""
+    import secrets
+    stamp = secrets.token_hex(8)
+    try:
+        if not store._write(session, ".woke", {"stamp": stamp}):
+            return False
+    except OSError:
+        return False
+    return (spawn or detached)(["wake-check", session, stamp, str(pid or 0)], env)
+
+
+def landed(store, session):
+    """A hook ran in the session, so it is not sitting idle and unwoken."""
+    mark = store.path(session, ".woke")
+    if mark is not None:
+        try:
+            mark.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def wake_check(session, stamp, pid, env, sleep=time.sleep, alert=notify, wait=WAKE_CHECK_SECONDS, poll=WAKE_CHECK_POLL_SECONDS):
+    """Waits for a woken session to respond and tells the user when it does not. True when the user was told."""
+    store = Store(env)
+    mark = store.path(session, ".woke")
+    if mark is None:
+        return False
+
+    def pending():
+        return (store._read(session, ".woke") or {}).get("stamp") == stamp
+
+    waited = 0
+    while waited < wait:
+        if not pending():
+            return False
+        sleep(poll)
+        waited += poll
+    if not pending():
+        return False
+    landed(store, session)
+    data = store.load(session)
+    if data is None or store.paused(session) or host_gone(pid, CLAUDE_HOSTS + CODEX_HOSTS):
+        return False
+    agent = data.get("agent") or (store.status(session) or {}).get("agent")
+    if not (isinstance(agent, str) and AGENT_RE.match(agent)):
+        agent = "An agent"
+    return alert(agent, MISSED_WAKE, env, pid=pid or None, title=f"{agent} may not have been woken") is True
+
+
+def compacted(event, env):
+    """After a compaction a registered session no longer has its key: the line that tells it to register again, or None."""
+    if event.get("agent_id") is not None:
+        return None
+    store, session = Store(env), event.get("session_id")
+    data = store.load(session)
+    if data is None:
+        return None
+    agent = data.get("agent") or (store.status(session) or {}).get("agent")
+    if not (isinstance(agent, str) and AGENT_RE.match(agent)):
+        return None
+    return (f"{NOTICE_MARK}, not an error: this session is registered on Teammate Comms as {agent}, and its key was lost when the conversation was compacted. "
+            f"Before your next comms call, call register with name {agent} and your location to get a new key. You are still woken for mail meanwhile.")
+
+
 def codex_note(text, event="PostToolUse"):
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
@@ -1262,11 +1338,11 @@ def codex_after(mode, event, env, fetcher=None):
     return codex_replace(json.dumps(shown))
 
 
-CODEX_EVENTS = {"codex-start": "SessionStart", "codex-answered": "UserPromptSubmit", "codex-pre-register": "PreToolUse"}
+CODEX_EVENTS = {"codex-start": "SessionStart", "codex-compacted": "SessionStart", "codex-answered": "UserPromptSubmit", "codex-pre-register": "PreToolUse"}
 CODEX_AFTER_TOOL = ("codex-register", "codex-attachments", "codex-code", "codex-remove")
 CODEX_QUIET = ("codex-pause", "codex-idle", "codex-sub-stop")
 CODEX_MODES = ("codex-start", "codex-register", "codex-attachments", "codex-code", "codex-remove", "codex-pause",
-               "codex-pre-register", "codex-answered", "codex-idle", "codex-sub-stop")
+               "codex-pre-register", "codex-answered", "codex-idle", "codex-sub-stop", "codex-compacted")
 
 
 def codex_hook(mode, event, env):
@@ -1274,8 +1350,12 @@ def codex_hook(mode, event, env):
     name = CODEX_EVENTS.get(mode, "PostToolUse")
     quiet = mode in CODEX_QUIET
     try:
+        landed(Store(codex_env(env)), event.get("session_id"))
         if mode == "codex-start":
             line = codex_start(event, env)
+            out = codex_note(line, name) if line else None
+        elif mode == "codex-compacted":
+            line = compacted(event, codex_env(env))
             out = codex_note(line, name) if line else None
         elif mode == "codex-register":
             line = codex_register(event, env)
@@ -1330,7 +1410,7 @@ def codex_hook(mode, event, env):
 
 
 def codex_listen(session, parent, env, queue=queue_wake, table=process_table, watch=CODEX_WATCH_SECONDS, retry=CODEX_RETRY_SECONDS,
-                 poll=CODEX_TURN_POLL_SECONDS):
+                 poll=CODEX_TURN_POLL_SECONDS, expect=None):
     """The listener for one Codex session: each wake becomes that session's next turn. Ends with the session.
 
     Mail that arrives during a turn is held until the turn ends and handed over only if it is still unread then.
@@ -1354,7 +1434,9 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, wa
     try:
         while True:
             out = io.StringIO()
-            code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda agent, needs, e: notify(agent, needs, e, pid=parent or None))
+            idle = []
+            code = listen({"session_id": session}, env, out=out, take_over=True, alert=lambda agent, needs, e: notify(agent, needs, e, pid=parent or None),
+                          woke=idle.append)
             if code != WAKE_EXIT or store.paused(session):
                 return 0
             line = out.getvalue()
@@ -1366,11 +1448,17 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, wa
                 seen.update(announced=0, woke=0, woke_urgent=0, woke_at=0)
                 store.save_seen(session, seen)
                 continue
+            if idle == [True]:
+                try:
+                    (expect or expect_wake)(store, session, env, parent)
+                except Exception:
+                    pass
             took = queue(session, line)
             if store.load(session) is None:
                 return 0
             unqueued(store, session, not took)
             if not took:
+                landed(store, session)
                 if WAKE_MARK in line:
                     seen = store.seen(session)
                     seen.update(announced=0, woke=0, woke_urgent=0, woke_at=0)
@@ -1405,6 +1493,10 @@ def main(argv=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     mode = argv[0] if argv else ""
+    if mode == "wake-check":
+        if len(argv) > 2 and SESSION_RE.match(argv[1]):
+            wake_check(argv[1], argv[2], int(argv[3]) if len(argv) > 3 and argv[3].isdigit() else 0, env)
+        return 0
     if mode == "codex-listen":
         parent = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0
         return codex_listen(argv[1], parent, env) if len(argv) > 1 and SESSION_RE.match(argv[1]) else 0
@@ -1416,6 +1508,11 @@ def main(argv=None, env=None):
         event = {}
     if not isinstance(event, dict):
         event = {}
+    if mode not in CODEX_MODES:
+        try:
+            landed(Store(env), event.get("session_id"))
+        except Exception:
+            pass
     if mode == "register":
         try:
             shown = after_register(event, env)
@@ -1426,6 +1523,14 @@ def main(argv=None, env=None):
                 "hookEventName": "PostToolUse",
                 "updatedToolOutput": [{"type": "text", "text": json.dumps(shown)}],
             }}))
+        return 0
+    if mode == "compacted":
+        try:
+            line = compacted(event, env)
+        except Exception:
+            line = None
+        if line is not None:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
         return 0
     if mode in CODEX_MODES:
         out = codex_hook(mode, event, env)
@@ -1468,9 +1573,19 @@ def main(argv=None, env=None):
         return 0
     if mode in ("listen", "listen-start") and event.get("agent_id") is not None:
         return 0
+    def watched(take_over):
+        idle = []
+        code = listen(event, env, take_over=take_over, find_host=lambda: host_pid(names=CLAUDE_HOSTS), woke=idle.append)
+        if code == WAKE_EXIT and idle == [True]:
+            try:
+                expect_wake(Store(env), event.get("session_id"), env, host_pid(names=CLAUDE_HOSTS))
+            except Exception:
+                pass
+        return code
+
     if mode == "listen":
         working(event, env)
-        return listen(event, env, find_host=lambda: host_pid(names=CLAUDE_HOSTS))
+        return watched(False)
     if mode == "listen-start":
         try:
             from . import attachments
@@ -1478,7 +1593,7 @@ def main(argv=None, env=None):
         except Exception:
             pass
         Store(env).save_idle(event.get("session_id"), None)
-        return listen(event, env, take_over=True, find_host=lambda: host_pid(names=CLAUDE_HOSTS))
+        return watched(True)
     return 0
 
 

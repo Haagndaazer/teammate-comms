@@ -9,7 +9,7 @@ report() {
     listen-start|register|attachments|code)
       printf '%s\n' "$1" >&2
       exit 2 ;;
-    codex-start)
+    codex-start|codex-compacted)
       printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$1"
       exit 0 ;;
     codex-register|codex-attachments|codex-code|codex-remove)

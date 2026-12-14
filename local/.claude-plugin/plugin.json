@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.17.1",
+  "version": "0.17.2",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -87,6 +87,16 @@
             "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen-start #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen-start; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" compacted #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" compacted; exit $LASTEXITCODE",
+            "timeout": 15
           }
         ]
       }

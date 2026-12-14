@@ -13,6 +13,18 @@
             "additionalContextLimit": 400
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hook.sh\" codex-compacted",
+            "commandWindows": "cmd /c \"cd /d ${CLAUDE_PLUGIN_ROOT}&& .\\hook.cmd codex-compacted\"",
+            "timeout": 15,
+            "additionalContextLimit": 400
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

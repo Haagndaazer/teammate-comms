@@ -29,6 +29,7 @@ if "%mode%"=="register" goto loud
 if "%mode%"=="attachments" goto loud
 if "%mode%"=="code" goto loud
 if "%mode%"=="codex-start" goto started
+if "%mode%"=="codex-compacted" goto started
 if "%mode%"=="codex-register" goto registered
 if "%mode%"=="codex-attachments" goto registered
 if "%mode%"=="codex-code" goto registered

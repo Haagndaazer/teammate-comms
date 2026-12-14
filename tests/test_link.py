@@ -1097,6 +1097,155 @@ def test_codex():
     hooks.RENUDGES = 3
 
 
+def test_missed_wake():
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"CLAUDE_PLUGIN_DATA": folder}
+        store = hooks.Store(env)
+        store.save("w1", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Ada"})
+        spawned, told = [], []
+        table, hooks.process_table = hooks.process_table, lambda: {77: (1, "claude.exe")}
+
+        def spawn(arguments, e):
+            spawned.append(arguments)
+            return True
+
+        def alert(agent, text, e, pid=None, title=None):
+            told.append((agent, text, pid, title))
+            return True
+
+        def expect():
+            hooks.expect_wake(store, "w1", env, 77, spawn=spawn)
+            return spawned[-1][2]
+
+        stamp = expect()
+        check(spawned[0][:2] == ["wake-check", "w1"] and spawned[0][3] == "77" and len(stamp) == 16, f"waking an idle session starts a check on it: {spawned}")
+        slept = []
+        hooks.wake_check("w1", "another", 77, env, sleep=slept.append, alert=alert)
+        check(slept == [] and store.path("w1", ".woke").exists() and told == [], "a check that is not the current one ends at once and touches nothing")
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=slept.append, alert=lambda *a, **k: False) is False
+              and sum(slept) == hooks.WAKE_CHECK_SECONDS == 90 and set(slept) == {hooks.WAKE_CHECK_POLL_SECONDS},
+              f"the check waits a minute and a half before it tells anyone: {slept}")
+        stamp = expect()
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is True and told.pop() and hooks.expect_wake(store, "bad name!", env, 1, spawn=spawn) is False
+              and hooks.landed(store, None) is None and hooks.landed(store, "bad name!") is None, "a session id that is missing or malformed is a quiet no-op")
+        stamp = expect()
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is True
+              and told == [("Ada", hooks.MISSED_WAKE, 77, "Ada may not have been woken")] and not store.path("w1", ".woke").exists(),
+              f"a woken session that does nothing gets its user told, once: {told}")
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is False and len(told) == 1, "and the same check never tells twice")
+        stamp = expect()
+        hooks.landed(store, "w1")
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is False and len(told) == 1, "a session that ran a hook after the wake has it, so nobody is told")
+        stamp = expect()
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: hooks.landed(store, "w1"), alert=alert) is False and len(told) == 1, "nor when it responds during the wait")
+        older, newer = expect(), expect()
+        check(hooks.wake_check("w1", older, 77, env, sleep=lambda s: None, alert=alert) is False and store.path("w1", ".woke").exists(),
+              "a later wake takes the check over from an earlier one")
+        check(hooks.wake_check("w1", newer, 77, env, sleep=lambda s: None, alert=alert) is True and len(told) == 2, "and that one still tells")
+        stamp = expect()
+        hooks.process_table = lambda: {77: (1, "notepad.exe")}
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is False and len(told) == 2, "a session whose program is gone is not reported")
+        hooks.process_table = lambda: {77: (1, "claude.exe")}
+        stamp = expect()
+        store.pause("w1", True)
+        check(hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is False and len(told) == 2, "a session that ended is not reported")
+        store.pause("w1", False)
+        stamp = expect()
+        hooks.codex_hook("codex-idle", {"session_id": "w1", "agent_id": "sub1"}, env)
+        check(not store.path("w1", ".woke").exists(), "any Codex hook in the session, a subagent's too, shows it is at work")
+        stamp = expect()
+        done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "listen"], capture_output=True, timeout=30, env=dict(os.environ, CLAUDE_PLUGIN_DATA=folder),
+                              input=json.dumps({"session_id": "w1", "agent_id": "sub1"}).encode())
+        check(done.returncode == 0 and not store.path("w1", ".woke").exists(), "and so does a Claude Code hook of a subagent")
+        stamp = expect()
+        done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "idle"], capture_output=True, timeout=30, env=dict(os.environ, CLAUDE_PLUGIN_DATA=folder),
+                              input=json.dumps({"session_id": "w1"}).encode())
+        check(done.returncode == 0 and not store.path("w1", ".woke").exists(), "and so does a Claude Code hook")
+        stamp = expect()
+        store.forget("w1")
+        check(not store.path("w1", ".woke").exists() and hooks.wake_check("w1", stamp, 77, env, sleep=lambda s: None, alert=alert) is False, "signing off drops the check")
+
+        hooks.process_table = table
+        store.save("w2", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Ada"})
+        line = hooks.compacted(event("w2"), env)
+        check(isinstance(line, str) and line.startswith(hooks.NOTICE_MARK) and "registered on Teammate Comms as Ada" in line and "register with name Ada" in line,
+              f"after a compaction a registered session is told to register again under its name: {line}")
+        check(hooks.compacted(event("nobody"), env) is None and hooks.compacted(event("w2", agent_id="sub1"), env) is None,
+              "a session that never registered, or a subagent, is told nothing")
+        check(hooks.codex_hook("codex-compacted", event("w2"), env) == hooks.codex_note(line, "SessionStart") and hooks.codex_hook("codex-compacted", event("nobody"), env) is None,
+              "Codex is told the same way")
+        for session, wanted in (("w2", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}), ("nobody", None)):
+            done = subprocess.run([sys.executable, str(ROOT / "local" / "launch.py"), "compacted"], capture_output=True, timeout=30,
+                                  env=dict(os.environ, CLAUDE_PLUGIN_DATA=folder), input=json.dumps({"session_id": session, "source": "compact"}).encode())
+            check(done.returncode == 0 and (json.loads(done.stdout) if done.stdout else None) == wanted, f"the Claude Code hook says it as session-start context: {done.stdout!r}")
+
+        for idle in (True, False):
+            gate = threading.Event()
+
+            def script(service, conn, n):
+                conn.sendall(state(0, 5))
+                gate.wait(5)
+                conn.sendall(state(1, 6))
+                time.sleep(0.5)
+
+            service = FakeService(script)
+            name = "w3" if idle else "w4"
+            store.save(name, {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+            store.save_seen(name, {"announced": 5, "nudges": 0, "nudged_at": 0})
+            store.save_idle(name, {"since": time.time()} if idle else None)
+            was, result, out = [], [], io.StringIO()
+            thread = threading.Thread(target=lambda: result.append(hooks.listen(event(name), {**env, "TEAMMATE_COMMS_URL": service.url}, out=out, woke=was.append)))
+            thread.start()
+            wait_for(lambda: service.connections == 1)
+            gate.set()
+            thread.join(10)
+            check(result == [hooks.WAKE_EXIT] and was == [idle], f"a wake says whether the session was idle when it fired ({idle}): {result} {was}")
+            service.close()
+
+        def boom(idle):
+            raise RuntimeError("x")
+
+        for took in (True, False):
+            gate = threading.Event()
+
+            def script(service, conn, n):
+                conn.sendall(state(0, 5))
+                gate.wait(5)
+                conn.sendall(state(1, 6))
+                time.sleep(0.5)
+
+            service = FakeService(script)
+            name = "w5" if took else "w6"
+            local = {**env, "TEAMMATE_COMMS_URL": service.url}
+            store.save(name, {"ticket": TICKET, "url": service.url, "agent": "Ada"})
+            store.save_seen(name, {"announced": 5, "nudges": 0, "nudged_at": 0})
+            store.save_idle(name, {"since": time.time()})
+            order, after = [], []
+
+            def expect(s, session, e, pid):
+                order.append("check")
+                return hooks.expect_wake(s, session, e, pid, spawn=lambda a, e2: True)
+
+            def queue(session, line):
+                order.append("queue")
+                after.append(store.path(session, ".woke").exists())
+                return took
+
+            thread = threading.Thread(target=lambda: hooks.codex_listen(name, 0, local, queue=queue, retry=0.2, expect=expect), daemon=True)
+            thread.start()
+            wait_for(lambda: service.connections == 1)
+            gate.set()
+            wait_for(lambda: order[:2] == ["check", "queue"])
+            time.sleep(0.3)
+            marked = store.path(name, ".woke").exists()
+            store.forget(name)
+            thread.join(10)
+            check(order[:2] == ["check", "queue"] and after[0] is True and marked is took,
+                  f"Codex starts the check before it hands the wake over, and drops it when the hand-over fails ({took}): {order} {after} {marked}")
+            service.close()
+        hooks.RENUDGES = 3
+
+
 def test_bounded():
     check(hooks.bounded(lambda: "done", 2, "late") == "done", "work that finishes in time gives its result")
     check(hooks.bounded(lambda: time.sleep(3), 0.2, "late") == "late", "work that overruns gives the fallback")
@@ -1236,7 +1385,7 @@ def test_codex_tools():
     modes = sorted(h["command"].rsplit(" ", 1)[1] for groups in listed.values() for g in groups for h in g["hooks"])
     check(modes == sorted(hooks.CODEX_MODES), f"Codex has a hook for each of them: {modes}")
     wired = {(event, g.get("matcher"), h["command"].rsplit(" ", 1)[1], h.get("timeout")) for event, groups in listed.items() for g in groups for h in g["hooks"]}
-    check(wired == {("SessionStart", "startup|resume|clear", "codex-start", 120), ("PostToolUse", "mcp__comms__register", "codex-register", 60),
+    check(wired == {("SessionStart", "startup|resume|clear", "codex-start", 120), ("SessionStart", "compact", "codex-compacted", 15), ("PostToolUse", "mcp__comms__register", "codex-register", 60),
                     ("PostToolUse", "mcp__comms__email_attachments", "codex-attachments", 180), ("PostToolUse", "mcp__comms__code", "codex-code", 180),
                     ("PostToolUse", "mcp__comms__remove_agent", "codex-remove", 15), ("SessionEnd", None, "codex-pause", 3),
                     ("UserPromptSubmit", None, "codex-answered", 15), ("PreToolUse", "mcp__comms__register", "codex-pre-register", 15),
@@ -1255,7 +1404,7 @@ def test_codex_tools():
               for groups in listed.values() for g in groups for h in g["hooks"]), "each with a command for Windows and one for everything else")
 
 
-CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"),
+CODEX_TOLD = (("codex-start", "SessionStart"), ("codex-compacted", "SessionStart"), ("codex-register", "PostToolUse"), ("codex-attachments", "PostToolUse"), ("codex-code", "PostToolUse"),
               ("codex-remove", "PostToolUse"))
 
 
@@ -1281,7 +1430,7 @@ def test_wrappers():
         return ('echo `# <#` >/dev/null; sh "$CLAUDE_PLUGIN_ROOT/hook.sh" ' + mode + ' #> > $null; & "$env:CLAUDE_PLUGIN_ROOT\\hook.cmd" ' + mode + '; exit $LASTEXITCODE')
 
     modes = [c.split('hook.sh" ', 1)[1].split(" ", 1)[0] for c in commands]
-    check(len(commands) == 13 and all(c == line(m) for c, m in zip(commands, modes)), "every Claude Code hook goes through the wrapper, in a form sh and PowerShell both run")
+    check(len(commands) == 14 and all(c == line(m) for c, m in zip(commands, modes)), "every Claude Code hook goes through the wrapper, in a form sh and PowerShell both run")
     with tempfile.TemporaryDirectory() as folder:
         fake = Path(folder) / "bin"
         fake.mkdir()
@@ -1385,6 +1534,7 @@ if __name__ == "__main__":
     test_register_hook()
     test_listen_hook()
     test_codex()
+    test_missed_wake()
     test_codex_tools()
     test_wrappers()
     test_bounded()
