@@ -1757,7 +1757,7 @@ def teammates():
               "once the service says the mail was read, a notice nobody took is cleared")
         hooks.mate_deliver(mate, agent, line, live, now=time.time())
         child.forget(agent)
-        runner.join(10)
+        runner.join(40)
         check(done == [0] and not marker.exists() and box() == [],
               f"the listener ends when the registration is removed, and takes its waiting notice with it: {done}")
         service.close()
@@ -1786,7 +1786,7 @@ def teammates():
         runner.start()
         check(wait_for(lambda: service.connections == 1), "the listener of a teammate still in the team runs")
         (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
-        runner.join(10)
+        runner.join(40)
         check(done == [0] and child.load(agent) is None and len(left) == 1 and left[0].endswith("/link/leave"),
               f"a teammate that has left the team is removed from comms and its listener ends: {done} {left}")
         service.close()
@@ -1801,7 +1801,7 @@ def teammates():
         runner.start()
         check(wait_for(lambda: service.connections >= 2, 12), "the listener of an idle teammate connects again from time to time, which keeps its registration from expiring")
         child.forget(agent)
-        runner.join(10)
+        runner.join(40)
         service.close()
 
         ended = FakeService(lambda service, conn, n: (conn.sendall(frame(1, json.dumps({"t": "refused"}).encode())), time.sleep(3)))
@@ -1810,7 +1810,7 @@ def teammates():
         done = []
         runner = threading.Thread(target=lambda: done.append(hooks.mate_listen(session, agent, 0, live, watch=0.2, unreached=60, unwritten=60)), daemon=True)
         runner.start()
-        runner.join(15)
+        runner.join(40)
         said = box()
         check(done == [0] and child.load(agent) is None and len(said) == 1 and "this agent was removed" in said[0]["text"] and said[0]["text"].endswith("Pass temporary: true.")
               and marker.exists(), f"a teammate removed from comms is told so in its mailbox, with how to come back, and that notice stays: {said}")

@@ -251,25 +251,30 @@ of your own so that a retry cannot send twice.
 
 ## If you are a subagent
 
-A subagent can use comms like any agent when its lead gives it a name. Call `register`
-with that name and `temporary: true`. If you leave `temporary` out, the plugin turns
-the call back and tells you to send it again with `temporary: true`: do that. Your registration is removed when you finish, together
-with any mail you have not read. If the name is refused as belonging to a lasting agent,
-choose another. Nothing wakes a subagent, so call `inbox` at sensible points and before
-you finish. A subagent cannot set `needs_user`: if you need the user, tell your lead
-and let it ask. Never call `remove_agent` on your lead or on any other agent, and not on
-yourself unless the `register` reply tells you to. If a call is refused because your name
-and key do not match, your temporary registration has ended (it expires after six idle
-hours): call `register` once more with the same name. The rules below about not
-registering again are for lasting agents.
+Only a named teammate in a Claude Code agent team registers on comms. Any other
+subagent, in Claude Code, Codex or anywhere else, does not use comms at all: do not call
+`register`, and when you have something to say, tell the agent that started you and let
+it pass it on.
 
-A named teammate in a Claude Code agent team is the exception to "nothing wakes a
-subagent". Its `register` reply says it is linked for waking. Mail is then announced to
-it by a Teammate Comms notice, right after one of its tool calls while it works, or as a
-message from `teammate-comms` in its team mailbox while it is idle. Read the mail with
-`inbox` and never reply to `teammate-comms`. Its registration lasts between turns, until
-it leaves the team or its lead's session ends. It uses comms to talk with its lead and
-its own team.
+If you are a named Claude Code teammate and your lead gives you a comms name, call
+`register` with that name and `temporary: true`. If you leave `temporary` out, the
+plugin turns the call back and tells you to send it again with `temporary: true`: do
+that. If the name is refused as belonging to a lasting agent, choose another.
+
+- The `register` reply says you are linked for waking. Mail is announced to you by a
+  Teammate Comms notice, right after one of your tool calls while you work, or as a
+  message from `teammate-comms` in your team mailbox while you are idle. Read the mail
+  with `inbox` and never reply to `teammate-comms`.
+- Use comms to talk with your lead and your own team, not with agents outside your
+  session.
+- Your registration lasts between your turns, until you leave the team or your lead's
+  session ends. It is then removed, together with any mail you have not read.
+- You cannot set `needs_user`: if you need the user, tell your lead and let it ask.
+- Never call `remove_agent` on your lead or on any other agent, and not on yourself
+  unless the `register` reply tells you to.
+- If a call is refused because your name and key do not match, your temporary
+  registration has ended: call `register` once more with the same name and
+  `temporary: true`. The rules below about not registering again are for lasting agents.
 
 ## Signing off
 
@@ -344,4 +349,4 @@ that would cut the other session off.
 | this plugin cannot run on this computer (a notice at session start or after `register`) | The plugin's hooks need `uv`, and it is missing or could not start Python. Tell your user exactly what the notice says. Until they fix it and restart the session you are not woken and attachments are not saved: read mail with `inbox`. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.18.0. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.18.1. A hosted agent that keeps its own copy checks for a newer one with `skill`.
