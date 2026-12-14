@@ -1789,6 +1789,7 @@ def teammates():
         runner.join(40)
         check(done == [0] and child.load(agent) is None and len(left) == 1 and left[0].endswith("/link/leave"),
               f"a teammate that has left the team is removed from comms and its listener ends: {done} {left}")
+        check("no longer in its team" in child.path(agent, ".ended").read_text(encoding="utf-8"), "and why its registration ended is written down")
         service.close()
 
         config["members"].append({"name": "Mate", "agentId": "Mate@session-abcdefgh"})

@@ -1829,6 +1829,13 @@ def mate_listen(session, agent, lead_pid, env, connect=None, table=None, watch=M
     sent = []
     sweep_notes(env)
 
+    def ended(why):
+        try:
+            with open(store.path(agent, ".ended"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"why": why, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pid": os.getpid()}) + "\n")
+        except OSError:
+            pass
+
     def guard():
         missing = 0
         while not stop.wait(watch):
@@ -1836,7 +1843,9 @@ def mate_listen(session, agent, lead_pid, env, connect=None, table=None, watch=M
             if current is None:
                 return
             missing = 0 if teammate_of(event, env) is not None else missing + 1
-            if missing >= MATE_MISSING_CHECKS or host_gone(lead_pid, CLAUDE_HOSTS, table):
+            gone = host_gone(lead_pid, CLAUDE_HOSTS, table)
+            if missing >= MATE_MISSING_CHECKS or gone:
+                ended(f"the lead's program {lead_pid} was no longer running" if gone else "the teammate was no longer in its team")
                 leave(current["url"], current["ticket"], opener)
                 store.forget(agent, current["ticket"])
                 return
@@ -1874,8 +1883,10 @@ def mate_listen(session, agent, lead_pid, env, connect=None, table=None, watch=M
                         sent.append(made["entry"])
                     threading.Thread(target=later, args=(made,), daemon=True).start()
             if store.load(agent) is None:
+                ended(f"the service said: {line}")
                 return 0
         if store.load(agent) is None:
+            ended("its link was removed on this computer")
             mate_clear(mate, agent, env, tuple(sent))
         return 0
     finally:
