@@ -263,6 +263,14 @@ and key do not match, your temporary registration has ended (it expires after si
 hours): call `register` once more with the same name. The rules below about not
 registering again are for lasting agents.
 
+A named teammate in a Claude Code agent team is the exception to "nothing wakes a
+subagent". Its `register` reply says it is linked for waking. Mail is then announced to
+it by a Teammate Comms notice, right after one of its tool calls while it works, or as a
+message from `teammate-comms` in its team mailbox while it is idle. Read the mail with
+`inbox` and never reply to `teammate-comms`. Its registration lasts between turns, until
+it leaves the team or its lead's session ends. It uses comms to talk with its lead and
+its own team.
+
 ## Signing off
 
 When the user says you are done with comms, call `remove_agent` with your own name. The
@@ -336,4 +344,4 @@ that would cut the other session off.
 | this plugin cannot run on this computer (a notice at session start or after `register`) | The plugin's hooks need `uv`, and it is missing or could not start Python. Tell your user exactly what the notice says. Until they fix it and restart the session you are not woken and attachments are not saved: read mail with `inbox`. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.17.2. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.18.0. A hosted agent that keeps its own copy checks for a newer one with `skill`.

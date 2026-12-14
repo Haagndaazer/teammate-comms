@@ -1,6 +1,6 @@
 {
   "name": "teammate-comms-next",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "description": "Teammate Comms, hosted: messaging between your coding agents on any machine, with wake-on-message. Development build of the next teammate-comms.",
   "author": {
     "name": "Colton Dyck"
@@ -58,6 +58,15 @@
             "command": "echo `# <#` >/dev/null; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" listen #> > $null; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" listen; exit $LASTEXITCODE",
             "asyncRewake": true,
             "timeout": 604800
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo `# <#` >/dev/null; set -- \"$CLAUDE_PLUGIN_DATA\"/mail/*.json; [ -e \"$1\" ] || exit 0; sh \"$CLAUDE_PLUGIN_ROOT/hook.sh\" sub-tool #> > $null; if (-not (Get-ChildItem -LiteralPath \"$env:CLAUDE_PLUGIN_DATA\\mail\" -Filter *.json -ErrorAction Ignore)) { exit 0 }; & \"$env:CLAUDE_PLUGIN_ROOT\\hook.cmd\" sub-tool; exit $LASTEXITCODE",
+            "timeout": 10
           }
         ]
       }

@@ -1430,7 +1430,14 @@ def test_wrappers():
         return ('echo `# <#` >/dev/null; sh "$CLAUDE_PLUGIN_ROOT/hook.sh" ' + mode + ' #> > $null; & "$env:CLAUDE_PLUGIN_ROOT\\hook.cmd" ' + mode + '; exit $LASTEXITCODE')
 
     modes = [c.split('hook.sh" ', 1)[1].split(" ", 1)[0] for c in commands]
-    check(len(commands) == 14 and all(c == line(m) for c, m in zip(commands, modes)), "every Claude Code hook goes through the wrapper, in a form sh and PowerShell both run")
+    guarded = ('echo `# <#` >/dev/null; set -- "$CLAUDE_PLUGIN_DATA"/mail/*.json; [ -e "$1" ] || exit 0; sh "$CLAUDE_PLUGIN_ROOT/hook.sh" sub-tool #> > $null; '
+               'if (-not (Get-ChildItem -LiteralPath "$env:CLAUDE_PLUGIN_DATA\\mail" -Filter *.json -ErrorAction Ignore)) { exit 0 }; '
+               '& "$env:CLAUDE_PLUGIN_ROOT\\hook.cmd" sub-tool; exit $LASTEXITCODE')
+    check(len(commands) == 15 and modes.count("sub-tool") == 1 and all(c == (guarded if m == "sub-tool" else line(m)) for c, m in zip(commands, modes)),
+          "every Claude Code hook goes through the wrapper, in a form sh and PowerShell both run")
+    tool_hooks = [h for g in listed["PostToolUse"] if "matcher" not in g for h in g["hooks"]]
+    check([("sub-tool" in h["command"], h.get("asyncRewake"), h.get("async")) for h in tool_hooks] == [(False, True, None), (True, None, None)],
+          "the hook that tells a working teammate runs after every tool call and is waited for, beside the listener that is not")
     with tempfile.TemporaryDirectory() as folder:
         fake = Path(folder) / "bin"
         fake.mkdir()
@@ -1453,6 +1460,25 @@ def test_wrappers():
                 env = dict(os.environ, PATH=path(with_uv), CLAUDE_PLUGIN_ROOT=str(local), FAKE_UV_EXIT=str(code))
                 return subprocess.run(shell + [command or line(mode)], input=b"{}", capture_output=True, env=env, timeout=60)
 
+            with tempfile.TemporaryDirectory() as plain:
+                data = str(Path(plain) / "a [b] c")
+                Path(data).mkdir()
+                bare = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_DATA"}
+                unset = subprocess.run(shell + [guarded], input=b"{}", capture_output=True, timeout=60, env=dict(bare, PATH=path(True), CLAUDE_PLUGIN_ROOT=str(local), FAKE_UV_EXIT="1"))
+                check(unset.returncode == 0 and unset.stdout + unset.stderr == b"", f"{name}: with no data folder named, the tool hook ends quietly")
+
+                def tool(code, with_uv=True):
+                    env = dict(os.environ, PATH=path(with_uv), CLAUDE_PLUGIN_ROOT=str(local), CLAUDE_PLUGIN_DATA=data, FAKE_UV_EXIT=str(code))
+                    return subprocess.run(shell + [guarded], input=b"{}", capture_output=True, env=env, timeout=60)
+
+                idle = [tool(1), tool(1, with_uv=False)]
+                (Path(data) / "mail").mkdir()
+                idle.append(tool(1))
+                check(all(d.returncode == 0 and d.stdout + d.stderr == b"" for d in idle), f"{name}: with no notice waiting, the tool hook ends before anything is started")
+                (Path(data) / "mail" / "aMate-1.json").write_text("{}", encoding="utf-8")
+                (Path(data) / "mail" / "aMate-1.claim.7").write_text("{}", encoding="utf-8")
+                check(tool(1).returncode == 1 and tool(0).returncode == 0 and tool(1, with_uv=False).returncode == 0,
+                      f"{name}: with a notice waiting it runs the wrapper, and a missing uv never blocks a tool call")
             check(run("listen").returncode == 0 and run("listen", code=75).returncode == 2 and run("idle", code=1).returncode == 1,
                   f"{name}: a wake leaves with the code Claude Code wakes on, and other results pass through")
             for mode in ("listen-start", "register", "attachments", "code"):
@@ -1521,6 +1547,276 @@ def test_wrappers():
                           f"cmd: {mode} tells a Codex agent in hook form: {done.stdout!r}")
 
 
+def test_teammates():
+    renudges = hooks.RENUDGES
+    try:
+        teammates()
+    finally:
+        hooks.RENUDGES = renudges
+
+
+def teammates():
+    with tempfile.TemporaryDirectory() as folder:
+        session, agent = "abcdefgh-1234", "aMate-0f0f"
+        home = Path(folder) / "claude"
+        team = home / "teams" / "session-abcdefgh"
+        inboxes = team / "inboxes"
+        inboxes.mkdir(parents=True)
+        config = {"leadAgentId": "team-lead@session-abcdefgh", "leadProcess": {"pid": 4321},
+                  "members": [{"name": "team-lead", "agentId": "team-lead@session-abcdefgh"}, {"name": "Mate", "agentId": "Mate@session-abcdefgh"}]}
+        (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        inbox = inboxes / "Mate.json"
+
+        def box(path=None):
+            for _ in range(50):
+                try:
+                    return json.loads((path or inbox).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    time.sleep(0.02)
+            return None
+        env = {"CLAUDE_PLUGIN_DATA": str(Path(folder) / "data"), "CLAUDE_CONFIG_DIR": str(home), "TEAMMATE_COMMS_URL": "http://127.0.0.1:9"}
+        ev = {"session_id": session, "agent_id": agent, "agent_type": "Mate"}
+        mate = hooks.teammate_of(ev, env)
+        check(mate is not None and mate["name"] == "Mate" and mate["inbox"] == inbox and mate["lead"] == "team-lead" and mate["pid"] == 4321
+              and mate["lead_inbox"] == inboxes / "team-lead.json", f"a named teammate is known from its team's own files, before its mailbox exists: {mate}")
+        for label, bad in (("an unnamed helper", {**ev, "agent_id": "a1b2c3", "agent_type": "general-purpose"}),
+                           ("an agent type that is not its id", {**ev, "agent_id": "aOther-0f0f"}),
+                           ("a name the team does not list", {**ev, "agent_id": "aGhost-1", "agent_type": "Ghost"}),
+                           ("a name that is a path", {**ev, "agent_id": "a../x-1", "agent_type": "../x"}),
+                           ("a lead's own event", {"session_id": session}),
+                           ("another session", {**ev, "session_id": "zzzzzzzz-1"})):
+            check(hooks.teammate_of(bad, env) is None, f"{label} is not taken for a named teammate")
+        (team / "config.json").write_text("{not json", encoding="utf-8")
+        check(hooks.teammate_of(ev, env) is None, "a team file that cannot be read proves nothing")
+        (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+        add = lambda rows: (rows + [{"msg_id": "x1", "read": False}], "added")
+        check(hooks.mailbox_edit(inbox, add, wait=0.3) is None and list(inboxes.iterdir()) == [], "a mailbox that does not exist is never created")
+        inbox.write_text("[]", encoding="utf-8")
+        check(hooks.teammate_of({"session_id": "019b2c3d-codex", "agent_id": "a1"}, env) is None, "a Codex helper, which has no team, is never taken for a named teammate")
+        check(hooks.mailbox_edit(inbox, add) == "added" and box() == [{"msg_id": "x1", "read": False}]
+              and sorted(p.name for p in inboxes.iterdir()) == ["Mate.json"], "a mailbox is written under a lock folder that is gone afterwards, with no stray files")
+        lock = inboxes / "Mate.json.lock"
+        lock.mkdir()
+        began = time.monotonic()
+        check(hooks.mailbox_edit(inbox, add, wait=0.3) is None and time.monotonic() - began < 2 and len(box()) == 1 and lock.is_dir(),
+              "a mailbox another program holds is left alone, and its lock is not taken from it")
+        old = time.time() - 120
+        os.utime(lock, (old, old))
+        check(hooks.mailbox_edit(inbox, add, wait=0.3) == "added" and not lock.exists() and len(box()) == 2,
+              "a lock left behind long ago is cleared")
+        inbox.write_text("[{broken", encoding="utf-8")
+        check(hooks.mailbox_edit(inbox, add, wait=0.3) is None and inbox.read_text(encoding="utf-8") == "[{broken" and not lock.exists(),
+              "a mailbox that does not parse is never overwritten")
+        inbox.write_text(json.dumps([{"from": "team-lead", "text": "hi", "msg_id": "lead-1", "read": False}]), encoding="utf-8")
+
+        line = hooks.wake_text(False)
+        made = hooks.mate_deliver(mate, agent, line, env, now=1000)
+        rows = box()
+        marker = hooks.mate_marker(agent, env)
+        ours = rows[-1]
+        check(len(rows) == 2 and rows[0]["msg_id"] == "lead-1" and ours["from"] == "teammate-comms" and ours["text"] == line and ours["read"] is False
+              and ours["msgV"] == 1 and ours["type"] == "message" and ours["timestamp"].endswith("Z") and made["entry"] == ours["msg_id"]
+              and json.loads(marker.read_text(encoding="utf-8")) == made, f"a wake is added to the teammate's mailbox beside the lead's message, and noted for the tool hook: {rows}")
+        again = hooks.mate_deliver(mate, agent, line, env, now=1001)
+        check(again == made and len(box()) == 2, "a second wake while the first is still waiting adds nothing")
+        other = hooks.mate_deliver(mate, agent, "another notice", env, now=1002)
+        check(other["entry"] != made["entry"] and [r["msg_id"] for r in box()] == ["lead-1", other["entry"]], "a different notice takes the place of the one that waits")
+        hooks.mate_clear(mate, agent, env)
+        hooks.mailbox_edit(inbox, hooks.take_entry(made["entry"]))
+        check(not marker.exists() and [r["msg_id"] for r in box()] == ["lead-1"],
+              "taking a notice back removes only our own entry, never the lead's")
+
+        now = time.time()
+        made = hooks.mate_deliver(mate, agent, line, env, now=now)
+        check(hooks.sub_tool({"session_id": session, "tool_name": "Bash"}, env) is None and marker.exists(), "the lead's own tool calls are never given a teammate's notice")
+        check(hooks.sub_tool({**ev, "tool_name": "mcp__plugin_teammate-comms-next_comms__code"}, env) is None and marker.exists(),
+              "a comms call is not interrupted with the notice, which waits for the next tool call")
+        check(hooks.sub_tool({**ev, "agent_id": "aOther-1", "agent_type": "Other", "tool_name": "Bash"}, env) is None and marker.exists(), "another agent's tool call does not take it")
+        told = hooks.sub_tool({**ev, "tool_name": "Bash"}, env)
+        check(told == line and not marker.exists() and [r["msg_id"] for r in box()] == ["lead-1"]
+              and not any(p.name.startswith(agent) for p in marker.parent.iterdir()),
+              f"a working teammate is told after its next tool call, and the mailbox copy is taken back so it is not told twice: {told!r}")
+        check(hooks.sub_tool({**ev, "tool_name": "Bash"}, env) is None, "and is told once")
+        hooks.mate_deliver(mate, agent, line, env, now=now)
+        inbox.write_text("[]", encoding="utf-8")
+        check(hooks.sub_tool({**ev, "tool_name": "Bash"}, env) is None and not marker.exists(), "a notice Claude Code already delivered from the mailbox is not repeated after a tool call")
+        hooks.write_note(marker, {"entry": None, "text": line, "at": now})
+        check(hooks.sub_tool({**ev, "tool_name": "Bash"}, env) == line, "a notice whose mailbox copy could not be written still reaches a working teammate")
+        hooks.write_note(marker, {"entry": None, "text": line, "at": now - 2 * hooks.MATE_MARKER_STALE_SECONDS})
+        check(hooks.sub_tool({**ev, "tool_name": "Bash"}, env) is None and not marker.exists(), "a note left over from long ago is dropped unsaid")
+        left = marker.with_name("aGone-1.json")
+        hooks.write_note(left, {"entry": None, "text": line, "at": now})
+        long_ago = time.time() - 2 * hooks.MATE_MARKER_STALE_SECONDS
+        os.utime(left, (long_ago, long_ago))
+        hooks.sub_tool({"session_id": session, "tool_name": "Bash"}, env)
+        check(not left.exists(), "and a note whose teammate is gone is swept by any later tool call, so it stops costing every call")
+        made = hooks.mate_deliver(mate, agent, line, env, now=now)
+        lock.mkdir()
+        began = time.monotonic()
+        told = hooks.sub_tool({**ev, "tool_name": "Bash"}, env)
+        check(told == line and time.monotonic() - began < 3, "when the mailbox is held the teammate is still told, without the tool call being held up for long")
+        lock.rmdir()
+        inbox.write_text("[]", encoding="utf-8")
+
+        lead_inbox = inboxes / "team-lead.json"
+        made = hooks.mate_deliver(mate, agent, line, env, now=now)
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is False and not lead_inbox.exists(), "a lead with no mailbox is not given one")
+        lead_inbox.write_text("[]", encoding="utf-8")
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is True, "a notice that reached nobody is reported to the lead")
+        said = box(lead_inbox)
+        check(len(said) == 1 and said[0]["from"] == "teammate-comms" and "Mate" in said[0]["text"] and "180 seconds" in said[0]["text"] and "not an error" in said[0]["text"],
+              f"in the lead's own mailbox, naming the teammate: {said}")
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is False and len(box(lead_inbox)) == 1, "and is not stacked while the lead has not read it")
+        lead_inbox.write_text("[]", encoding="utf-8")
+        inbox.write_text("[]", encoding="utf-8")
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is False, "a notice the teammate took from its mailbox raises no alarm")
+        hooks.sub_tool({**ev, "tool_name": "Bash"}, env)
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is False and box(lead_inbox) == [], "nor does one it was told after a tool call")
+        unwritten = {"entry": None, "text": line, "at": now}
+        hooks.write_note(marker, unwritten)
+        check(hooks.mate_alarm(mate, agent, unwritten, env, 30) is True, "a notice that could not be put in the mailbox and was not picked up is reported to the lead")
+        marker.unlink()
+        lead_inbox.write_text("[]", encoding="utf-8")
+
+        store = hooks.Store(env)
+        child = store.child(session)
+        other = TICKET[:-1] + "Z"
+        child.save("aMate-old1", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Helper", "mate": "Mate"})
+        child.save("a1b2", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "plain"})
+        hooks.write_note(marker, {"entry": None, "text": "stale", "at": now})
+        spawned = []
+        reg = event(session, {"agent": "Helper", "key": "k", "temporary": True, "unread": 0, "latest": 7, "link_ticket": other}, agent_id=agent, agent_type="Mate")
+        shown = hooks.after_register(reg, env, spawn=lambda *a: spawned.append(a[:3]) or True)
+        link = child.load(agent)
+        check(shown["wake_linked"] is True and "named teammate" in shown["wake"] and "link_ticket" not in shown and spawned == [(session, agent, 4321)],
+              f"a named teammate that registers is linked for waking and its listener is started for the lead's program: {shown} {spawned}")
+        check(link["mate"] == "Mate" and link["agent"] == "Helper" and child.seen(agent)["announced"] == 7 and child.load("aMate-old1") is None
+              and child.load("a1b2") is not None and not marker.exists(),
+              "its link notes the teammate, an earlier link of the same teammate is dropped, other helpers are untouched and an old note is cleared")
+        shown = hooks.after_register(reg, env, spawn=lambda *a: False)
+        check(shown["wake_linked"] is False and "listener" in shown["wake"], f"a listener that cannot start is said plainly: {shown['wake']}")
+        plain = event(session, {"agent": "plain2", "key": "k", "temporary": True, "unread": 0, "latest": 0, "link_ticket": other}, agent_id="a9z9", agent_type="general-purpose")
+        shown = hooks.after_register(plain, env, spawn=lambda *a: spawned.append("wrong") or True)
+        check(shown["wake_linked"] is False and "not woken" in shown["wake"] and "wrong" not in spawned, "an unnamed helper is registered as before, with no listener")
+
+        again = []
+        check(hooks.stopped({"session_id": session, "agent_id": agent}, env, spawn=lambda *a: again.append(a[:3])) is False and child.load(agent) is not None
+              and again == [(session, agent, 4321)], f"a named teammate stays registered when one of its turns ends, and a listener that is not running is started again: {again}")
+        held = hooks.hold(child.path(agent, ".lock"))
+        hooks.stopped({"session_id": session, "agent_id": agent}, env, spawn=lambda *a: again.append("twice"))
+        held.close()
+        check("twice" not in again, "while its listener runs, none is started")
+        check(hooks.stopped({"session_id": session, "agent_id": "a1b2"}, env) is True and child.load("a1b2") is None, "an unnamed helper is removed when it finishes, as before")
+        check(hooks.stopped({"session_id": session, "agent_id": "../x"}, env) is False, "an unusable agent id is a quiet no-op")
+
+        store.save(session, {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "Lead"})
+        real_in = sys.stdin
+
+        class Typed:
+            def __init__(self, data):
+                self.buffer = io.BytesIO(json.dumps(data).encode())
+
+        try:
+            store._write(session, ".woke", {"stamp": "s"})
+            sys.stdin = Typed({**ev, "hook_event_name": "PostToolUse", "tool_name": "Bash"})
+            hooks.main(["sub-tool"], env)
+            kept = store.path(session, ".woke").exists()
+            sys.stdin = Typed({"session_id": session, "agent_id": "a9z9", "agent_type": "general-purpose"})
+            hooks.main(["sub-tool"], env)
+            check(kept and not store.path(session, ".woke").exists(), "a teammate's hooks do not count as the lead responding to a wake, while an unnamed helper's still do")
+        finally:
+            sys.stdin = real_in
+
+        gate = threading.Event()
+
+        def script(service, conn, n):
+            if n == 1:
+                conn.sendall(state(0, 7, agent="Helper"))
+                gate.wait(8)
+            conn.sendall(state(1, 8, agent="Helper"))
+            time.sleep(1.5)
+            if n > 1:
+                conn.sendall(state(0, 8, agent="Helper"))
+            time.sleep(6)
+
+        service = FakeService(script)
+        child.save(agent, {"ticket": TICKET, "url": service.url, "agent": "Helper", "mate": "Mate"})
+        inbox.write_text("[]", encoding="utf-8")
+        live = dict(env, TEAMMATE_COMMS_URL=service.url)
+        done = []
+        runner = threading.Thread(target=lambda: done.append(hooks.mate_listen(session, agent, 0, live, watch=0.2, unreached=60, unwritten=60, opener=lambda *a, **k: None)), daemon=True)
+        runner.start()
+        check(wait_for(lambda: service.connections == 1), "a named teammate's listener holds its wake link")
+        time.sleep(0.3)
+        check(box() == [] and not marker.exists(), "mail already announced puts nothing in its mailbox")
+        gate.set()
+        check(wait_for(lambda: marker.exists() and len(box()) == 1, 6),
+              "new mail puts one notice in the teammate's mailbox and notes it for the tool hook")
+        check(wait_for(lambda: not marker.exists() and box() == [], 8),
+              "once the service says the mail was read, a notice nobody took is cleared")
+        hooks.mate_deliver(mate, agent, line, live, now=time.time())
+        child.forget(agent)
+        runner.join(10)
+        check(done == [0] and not marker.exists() and box() == [],
+              f"the listener ends when the registration is removed, and takes its waiting notice with it: {done}")
+        service.close()
+
+        service = FakeService(lambda service, conn, n: (conn.sendall(state(0, 8, agent="Helper")), time.sleep(6)))
+        child.save(agent, {"ticket": TICKET, "url": service.url, "agent": "Helper", "mate": "Mate"})
+        left = []
+        config["members"] = config["members"][:1]
+        live = dict(env, TEAMMATE_COMMS_URL=service.url)
+        done = []
+        runner = threading.Thread(target=lambda: done.append(hooks.mate_listen(session, agent, 0, live, watch=0.2, unreached=60, unwritten=60,
+                                                                                opener=lambda request, timeout=0: left.append(request.full_url) or Reply())), daemon=True)
+
+        class Reply:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, limit):
+                return b"{}"
+
+        runner.start()
+        check(wait_for(lambda: service.connections == 1), "the listener of a teammate still in the team runs")
+        (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        runner.join(10)
+        check(done == [0] and child.load(agent) is None and len(left) == 1 and left[0].endswith("/link/leave"),
+              f"a teammate that has left the team is removed from comms and its listener ends: {done} {left}")
+        service.close()
+
+        config["members"].append({"name": "Mate", "agentId": "Mate@session-abcdefgh"})
+        (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        inbox.write_text("[]", encoding="utf-8")
+        service = FakeService(lambda service, conn, n: (conn.sendall(state(0, 8, agent="Helper")), time.sleep(6)))
+        child.save(agent, {"ticket": TICKET, "url": service.url, "agent": "Helper", "mate": "Mate"})
+        live = dict(env, TEAMMATE_COMMS_URL=service.url)
+        runner = threading.Thread(target=lambda: hooks.mate_listen(session, agent, 0, live, watch=0.2, unreached=60, unwritten=60, renew=0.5), daemon=True)
+        runner.start()
+        check(wait_for(lambda: service.connections >= 2, 12), "the listener of an idle teammate connects again from time to time, which keeps its registration from expiring")
+        child.forget(agent)
+        runner.join(10)
+        service.close()
+
+        ended = FakeService(lambda service, conn, n: (conn.sendall(frame(1, json.dumps({"t": "refused"}).encode())), time.sleep(3)))
+        child.save(agent, {"ticket": TICKET, "url": ended.url, "agent": "Helper", "mate": "Mate"})
+        live = dict(env, TEAMMATE_COMMS_URL=ended.url)
+        done = []
+        runner = threading.Thread(target=lambda: done.append(hooks.mate_listen(session, agent, 0, live, watch=0.2, unreached=60, unwritten=60)), daemon=True)
+        runner.start()
+        runner.join(15)
+        said = box()
+        check(done == [0] and child.load(agent) is None and len(said) == 1 and "this agent was removed" in said[0]["text"] and said[0]["text"].endswith("Pass temporary: true.")
+              and marker.exists(), f"a teammate removed from comms is told so in its mailbox, with how to come back, and that notice stays: {said}")
+        ended.close()
+
+
 if __name__ == "__main__":
     hooks.POLL_SECONDS = 0.2
     hooks.PROBE_SECONDS = 2
@@ -1539,5 +1835,6 @@ if __name__ == "__main__":
     test_wrappers()
     test_bounded()
     test_command()
+    test_teammates()
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

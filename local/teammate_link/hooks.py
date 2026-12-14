@@ -555,7 +555,7 @@ def forget_subagents(event, env, only=None, opener=None):
     return done
 
 
-def after_register(event, env, connect=None, locate=project_location, opener=None):
+def after_register(event, env, connect=None, locate=project_location, opener=None, spawn=None):
     """The reply the agent should see in place of the register reply, or None to leave it alone."""
     text = first_text(event.get("tool_response"))
     if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
@@ -592,12 +592,32 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
         earlier = store.load(session)
         if earlier is not None and earlier["ticket"] != ticket and earlier.get("agent") != agent:
             leave(earlier["url"], earlier["ticket"])
+        mate = teammate_of(event, env) if reply.get("temporary") is True else None
+        link = {"ticket": ticket, "url": url, "agent": agent}
+        if mate is not None:
+            link["mate"] = mate["name"]
+            for key in Store(env).children(event.get("session_id")):
+                other = store.load(key) if key != session else None
+                if other is not None and (other.get("mate") == mate["name"] or (agent is not None and other.get("agent") == agent)):
+                    if other["ticket"] != ticket and other.get("agent") != agent:
+                        leave(other["url"], other["ticket"], opener)
+                    store.forget(key)
         try:
-            kept = store.save(session, {"ticket": ticket, "url": url, "agent": agent})
+            kept = store.save(session, link)
         except OSError:
             kept = False
         if not kept:
             reply["wake"] = "this plugin could not save your registration. When you finish, call remove_agent with your own name"
+            return reply
+        if mate is not None:
+            try:
+                mate_clear(mate, session, env)
+                store.save_seen(session, {"announced": latest, "nudges": 0, "nudged_at": time.time()})
+                started = (spawn or spawn_mate)(event.get("session_id"), session, mate["pid"] or host_pid(names=CLAUDE_HOSTS) or 0, env)
+            except OSError:
+                started = False
+            reply["wake_linked"] = bool(started)
+            reply["wake"] = MATE_WAKE if started else MATE_UNSTARTED
             return reply
         if reply.get("temporary") is True:
             reply["wake"] = ("You are a subagent, so this registration is temporary: it is removed when you finish, with any mail you have not read. "
@@ -790,9 +810,10 @@ def host_gone(pid, names, table=None):
     return bool(rows) and rows.get(pid, (0, ""))[1] not in names
 
 
-def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify, find_host=None, table=None, woke=None):
+def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None, take_over=False, alert=notify, find_host=None, table=None, woke=None,
+           store=None, on_state=None, renew=None):
     """Waits for mail for this session. Returns WAKE_EXIT with a line for the agent, or 0 to end quietly."""
-    store = Store(env)
+    store = Store(env) if store is None else store
     session = event.get("session_id")
     lock_path = store.path(session, ".lock")
     if lock_path is None or store.load(session) is None:
@@ -868,7 +889,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
 
             try:
                 connection = connect(data["url"], LINK_PATH, ticket)
-                last_heard = last_ping = time.monotonic()
+                last_heard = last_ping = opened = time.monotonic()
                 while ended is None:
                     try:
                         text = connection.receive(POLL_SECONDS if held is None else max(0.1, held - time.monotonic()))
@@ -906,6 +927,11 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                         named = state.get("agent") if isinstance(state.get("agent"), str) and AGENT_RE.match(state["agent"]) else None
                         before = (store.status(session) or {}).get("needs")
                         store.save_status(session, named or data.get("agent"), state)
+                        if on_state is not None:
+                            try:
+                                on_state(state)
+                            except Exception:
+                                pass
                         now_needs = (store.status(session) or {}).get("needs")
                         if now_needs and now_needs != before:
                             alert(named or data.get("agent") or "An agent", now_needs, env)
@@ -923,7 +949,7 @@ def listen(event, env, connect=None, sleep=time.sleep, clock=time.time, out=None
                             held = now + HOLD_SECONDS
                         if held is not None and now >= held:
                             return wake_now()
-                    if now - last_heard > SILENCE_SECONDS:
+                    if now - last_heard > SILENCE_SECONDS or (renew is not None and held is None and now - opened >= renew):
                         break
                     if now - last_ping >= PING_SECONDS:
                         last_ping = now
@@ -1469,6 +1495,393 @@ def codex_listen(session, parent, env, queue=queue_wake, table=process_table, wa
         stop.set()
 
 
+MATE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+MATE_SENDER = "teammate-comms"
+MATE_SUMMARY = "Teammate Comms notice"
+MATE_WAKE = ("You are a named teammate, so this registration is temporary and it is linked for waking: when mail arrives you get a Teammate Comms notice, "
+             "after one of your tool calls or as a message from teammate-comms in your team mailbox. Read the mail with inbox and never reply to teammate-comms. "
+             "The registration lasts between your turns, until you leave the team or your lead's session ends. Use comms to talk with your lead and your own team.")
+MATE_UNSTARTED = ("You are a named teammate, so this registration is temporary. The plugin could not start its listener, so you are not woken for mail: "
+                  "call register once more, and if this repeats call inbox at sensible points and tell your lead.")
+MAILBOX_WAIT_SECONDS = 5
+MAILBOX_HOOK_WAIT_SECONDS = 1
+MAILBOX_STALE_SECONDS = 30
+MATE_WATCH_SECONDS = 15
+MATE_MISSING_CHECKS = 3
+MATE_UNREACHED_SECONDS = 180
+MATE_UNWRITTEN_SECONDS = 30
+MATE_ALARMS_AN_HOUR = 3
+MATE_MARKER_STALE_SECONDS = 3600
+MATE_RENEW_SECONDS = 4 * 3600
+
+
+def teammate_of(event, env):
+    """The named teammate a hook event came from, proven by its team's own files: name, mailbox, lead and lead process. None for anything else."""
+    session, agent, name = event.get("session_id"), event.get("agent_id"), event.get("agent_type")
+    if not (isinstance(session, str) and SESSION_RE.match(session) and isinstance(agent, str) and SESSION_RE.match(agent)
+            and isinstance(name, str) and MATE_RE.match(name) and agent.startswith(f"a{name}-")):
+        return None
+    team = f"session-{session[:8]}"
+    folder = Path(env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")) / "teams" / team
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    members = config.get("members") if isinstance(config, dict) else None
+    if not isinstance(members, list) or not any(isinstance(m, dict) and m.get("name") == name and m.get("agentId") == f"{name}@{team}" for m in members):
+        return None
+    inboxes = folder / "inboxes"
+    inbox = inboxes / f"{name}.json"
+    try:
+        if not inboxes.is_dir() or inbox.is_symlink() or (inbox.exists() and not inbox.is_file()) or inbox.resolve().parent != inboxes.resolve():
+            return None
+    except OSError:
+        return None
+    lead = config.get("leadAgentId")
+    lead = lead[:-len(team) - 1] if isinstance(lead, str) and lead.endswith(f"@{team}") else None
+    lead = lead if isinstance(lead, str) and MATE_RE.match(lead) and lead != name else None
+    process = config.get("leadProcess")
+    pid = process.get("pid") if isinstance(process, dict) else None
+    return {"name": name, "session": session, "inbox": inbox, "lead": lead, "lead_inbox": inboxes / f"{lead}.json" if lead else None,
+            "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else 0}
+
+
+def mailbox_edit(path, change, wait=MAILBOX_WAIT_SECONDS, sleep=time.sleep):
+    """Changes a Claude Code mailbox file the way Claude Code does: under its lock folder, by replacing the file.
+
+    change(rows) returns (new rows or None for no write, result). Returns that result, or None when the mailbox is missing or could not be read or written."""
+    import secrets
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.mkdir(lock)
+            break
+        except FileExistsError:
+            try:
+                stale = time.time() - lock.stat().st_mtime > MAILBOX_STALE_SECONDS
+            except OSError:
+                stale = False
+            if time.monotonic() >= deadline:
+                return None
+            if stale:
+                aside = lock.with_name(f"{lock.name}.{secrets.token_hex(4)}")
+                try:
+                    os.rename(lock, aside)
+                    if time.time() - aside.stat().st_mtime > MAILBOX_STALE_SECONDS:
+                        os.rmdir(aside)
+                    else:
+                        os.rename(aside, lock)
+                except OSError:
+                    pass
+            sleep(0.05)
+        except OSError:
+            return None
+    try:
+        rows = None
+        for _ in range(3):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            except OSError:
+                sleep(0.05)
+                continue
+            try:
+                data = json.loads(text) if text.strip() else []
+            except ValueError:
+                data = None
+            if isinstance(data, list):
+                rows = data
+                break
+            sleep(0.05)
+        if rows is None:
+            return None
+        fresh, result = change(rows)
+        if fresh is None:
+            return result
+        made = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
+        try:
+            made.write_text(json.dumps(fresh, indent=2), encoding="utf-8")
+            for attempt in range(20):
+                try:
+                    os.replace(made, path)
+                    return result
+                except PermissionError:
+                    sleep(0.1)
+        except OSError:
+            pass
+        try:
+            made.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+    finally:
+        try:
+            os.rmdir(lock)
+        except OSError:
+            pass
+
+
+def mailbox_entry(text):
+    import datetime
+    import uuid
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return {"from": MATE_SENDER, "text": text, "summary": MATE_SUMMARY, "timestamp": stamp, "msgV": 1, "msg_id": str(uuid.uuid4()), "type": "message", "read": False}
+
+
+def unread_entry(rows, entry):
+    return any(isinstance(r, dict) and r.get("msg_id") == entry and r.get("read") is not True for r in rows)
+
+
+def take_entry(entry, more=()):
+    """A mailbox change that removes entries of ours; its result says whether the first was still waiting to be read."""
+    gone = {e for e in (entry, *more) if isinstance(e, str)}
+
+    def change(rows):
+        kept = [r for r in rows if not (isinstance(r, dict) and r.get("msg_id") in gone)]
+        return (None, False) if len(kept) == len(rows) else (kept, unread_entry(rows, entry))
+    return change
+
+
+def mate_marker(agent, env):
+    """Where the notice waiting for one teammate is noted, for the hook that runs after its tool calls."""
+    data = env.get("CLAUDE_PLUGIN_DATA")
+    if not data or not isinstance(agent, str) or not SESSION_RE.match(agent):
+        return None
+    return Path(data) / "mail" / f"{agent}.json"
+
+
+def read_note(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_note(path, data):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fresh = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        fresh.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(fresh, path)
+        return True
+    except OSError:
+        return False
+
+
+def mate_deliver(mate, agent, text, env, now=None):
+    """Puts one notice where a teammate will get it: its team mailbox for when its turn ends, and a note for the hook after its next tool call.
+
+    Returns the note, whose entry is None when the mailbox could not be written."""
+    marker = mate_marker(agent, env)
+    if marker is None:
+        return None
+    old = read_note(marker) or {}
+    fresh = mailbox_entry(text)
+
+    def change(rows):
+        if isinstance(old.get("entry"), str) and old.get("text") == text and unread_entry(rows, old["entry"]):
+            return None, "kept"
+        prior = old.get("entry") if isinstance(old.get("entry"), str) else None
+        return [r for r in rows if prior is None or not (isinstance(r, dict) and r.get("msg_id") == prior)] + [fresh], "added"
+
+    did = mailbox_edit(mate["inbox"], change)
+    if did == "kept":
+        return old
+    made = {"entry": fresh["msg_id"] if did == "added" else None, "text": text, "at": time.time() if now is None else now}
+    write_note(marker, made)
+    return made
+
+
+def mate_clear(mate, agent, env, more=()):
+    """Takes back notices the teammate no longer needs: the note and our entries in its mailbox."""
+    marker = mate_marker(agent, env)
+    if marker is None:
+        return
+    note = read_note(marker)
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+    entry = note.get("entry") if note else None
+    if isinstance(entry, str) or more:
+        mailbox_edit(mate["inbox"], take_entry(entry, more))
+
+
+def sweep_notes(env, now=None):
+    """Drops notes nobody took for a long time, so they stop every tool call from starting this program."""
+    data = env.get("CLAUDE_PLUGIN_DATA")
+    if not data:
+        return
+    now = time.time() if now is None else now
+    try:
+        for old in (Path(data) / "mail").iterdir():
+            if now - old.stat().st_mtime > MATE_MARKER_STALE_SECONDS:
+                old.unlink()
+    except OSError:
+        pass
+
+
+def sub_tool(event, env, now=None):
+    """After a named teammate's tool call: the notice waiting for it, so it is told mid-turn, or None. The mailbox copy is then taken back."""
+    sweep_notes(env, now)
+    agent = event.get("agent_id")
+    marker = mate_marker(agent, env)
+    if marker is None or not marker.exists():
+        return None
+    tool = event.get("tool_name")
+    if isinstance(tool, str) and "_comms__" in tool:
+        return None
+    mate = teammate_of(event, env)
+    if mate is None:
+        return None
+    claim = marker.with_name(f"{marker.stem}.claim.{os.getpid()}")
+    try:
+        os.replace(marker, claim)
+    except OSError:
+        return None
+    note = read_note(claim)
+    try:
+        claim.unlink(missing_ok=True)
+    except OSError:
+        pass
+    text = note.get("text") if note else None
+    at = note.get("at") if note else None
+    now = time.time() if now is None else now
+    if not isinstance(text, str) or not text.strip() or not isinstance(at, (int, float)) or now - at > MATE_MARKER_STALE_SECONDS:
+        return None
+    if isinstance(note.get("entry"), str) and mailbox_edit(mate["inbox"], take_entry(note["entry"]), MAILBOX_HOOK_WAIT_SECONDS) is False:
+        return None
+    return text
+
+
+def mate_alarm(mate, agent, made, env, seconds):
+    """Tells the lead, through its own mailbox, that a notice has not reached its teammate. True when the lead was told."""
+    marker = mate_marker(agent, env)
+    if marker is None or not made or mate.get("lead_inbox") is None or read_note(marker) != made:
+        return False
+    if teammate_of({"session_id": mate.get("session"), "agent_id": agent, "agent_type": mate["name"]}, env) is None:
+        return False
+    entry = made.get("entry")
+    if isinstance(entry, str):
+        try:
+            rows = json.loads(mate["inbox"].read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rows = None
+        if not isinstance(rows, list) or not unread_entry(rows, entry):
+            return False
+    text = (f"{NOTICE_MARK}, not an error: your teammate {mate['name']} has unread mail on Teammate Comms and its notice has not reached it for {int(seconds)} seconds. "
+            "It may be in the middle of a long step and will see the notice when that ends. If it stays silent, send it a message telling it to check its comms inbox.")
+
+    def change(rows):
+        if any(isinstance(r, dict) and r.get("from") == MATE_SENDER and r.get("text") == text and r.get("read") is not True for r in rows):
+            return None, False
+        return rows + [mailbox_entry(text)], True
+
+    return mailbox_edit(mate["lead_inbox"], change) is True
+
+
+def spawn_mate(session, agent, pid, env, run=None):
+    """Starts the listener of one named teammate."""
+    return detached(["mate-listen", session, agent, str(pid or 0)], env, run)
+
+
+def stopped(event, env, spawn=None):
+    """A subagent's turn ended. A named teammate lives on between turns and stays registered, and its listener is started again if it is not running.
+
+    Any other subagent is finished and is removed."""
+    agent = event.get("agent_id")
+    if not isinstance(agent, str) or not SESSION_RE.match(agent):
+        return False
+    child = Store(env).child(event.get("session_id"))
+    link = child.load(agent) if child is not None else None
+    if link is not None and isinstance(link.get("mate"), str):
+        mate = teammate_of({**event, "agent_type": link["mate"]}, env)
+        lock = hold(child.path(agent, ".lock")) if mate is not None else None
+        if lock is not None:
+            lock.close()
+            (spawn or spawn_mate)(event.get("session_id"), agent, mate["pid"] or host_pid(names=CLAUDE_HOSTS) or 0, env)
+        return False
+    forget_subagents(event, env, only=agent)
+    return True
+
+
+def mate_listen(session, agent, lead_pid, env, connect=None, table=None, watch=MATE_WATCH_SECONDS, unreached=MATE_UNREACHED_SECONDS,
+                unwritten=MATE_UNWRITTEN_SECONDS, opener=None, renew=MATE_RENEW_SECONDS):
+    """The listener for one named teammate: each wake is handed to it through its mailbox and the hook after its tool calls.
+
+    Ends when its registration is gone, the teammate has left the team or the lead's program has ended."""
+    import io
+    import threading
+    global RENUDGES
+    RENUDGES = 0
+    store = Store(env).child(session)
+    link = store.load(agent) if store is not None else None
+    name = link.get("mate") if link else None
+    event = {"session_id": session, "agent_id": agent, "agent_type": name}
+    mate = teammate_of(event, env)
+    if mate is None:
+        return 0
+    stop = threading.Event()
+    alarms = []
+    sent = []
+    sweep_notes(env)
+
+    def guard():
+        missing = 0
+        while not stop.wait(watch):
+            current = store.load(agent)
+            if current is None:
+                return
+            missing = 0 if teammate_of(event, env) is not None else missing + 1
+            if missing >= MATE_MISSING_CHECKS or host_gone(lead_pid, CLAUDE_HOSTS, table):
+                leave(current["url"], current["ticket"], opener)
+                store.forget(agent, current["ticket"])
+                return
+
+    def later(made):
+        seconds = unreached if made.get("entry") else unwritten
+        if stop.wait(seconds):
+            return
+        recent = [t for t in alarms if time.time() - t < 3600]
+        if len(recent) < MATE_ALARMS_AN_HOUR and mate_alarm(mate, agent, made, env, seconds):
+            alarms.append(time.time())
+
+    def on_state(state):
+        unread = state.get("unread") if isinstance(state.get("unread"), int) else 0
+        marker = mate_marker(agent, env)
+        if unread <= 0 and (sent or (marker is not None and marker.exists())):
+            mate_clear(mate, agent, env, tuple(sent))
+            sent.clear()
+
+    threading.Thread(target=guard, daemon=True).start()
+    try:
+        while True:
+            out = io.StringIO()
+            code = listen({"session_id": agent}, env, connect=connect, out=out, take_over=True, alert=lambda *a, **k: False, store=store, on_state=on_state,
+                          renew=renew)
+            if code != WAKE_EXIT:
+                break
+            line = out.getvalue().strip()
+            if "register again" in line:
+                line += " Pass temporary: true."
+            if line and teammate_of(event, env) is not None:
+                made = mate_deliver(mate, agent, line, env)
+                if made:
+                    if isinstance(made.get("entry"), str) and made["entry"] not in sent:
+                        sent.append(made["entry"])
+                    threading.Thread(target=later, args=(made,), daemon=True).start()
+            if store.load(agent) is None:
+                return 0
+        if store.load(agent) is None:
+            mate_clear(mate, agent, env, tuple(sent))
+        return 0
+    finally:
+        stop.set()
+
+
 def publish(env):
     """Keeps a pointer to this plugin's folder in its data folder, so a status line script can import statusline/api.mjs."""
     data, root = env.get("CLAUDE_PLUGIN_DATA"), env.get("CLAUDE_PLUGIN_ROOT")
@@ -1497,6 +1910,10 @@ def main(argv=None, env=None):
         if len(argv) > 2 and SESSION_RE.match(argv[1]):
             wake_check(argv[1], argv[2], int(argv[3]) if len(argv) > 3 and argv[3].isdigit() else 0, env)
         return 0
+    if mode == "mate-listen":
+        if len(argv) > 2 and SESSION_RE.match(argv[1]) and SESSION_RE.match(argv[2]):
+            return mate_listen(argv[1], argv[2], int(argv[3]) if len(argv) > 3 and argv[3].isdigit() else 0, env)
+        return 0
     if mode == "codex-listen":
         parent = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 0
         return codex_listen(argv[1], parent, env) if len(argv) > 1 and SESSION_RE.match(argv[1]) else 0
@@ -1510,7 +1927,8 @@ def main(argv=None, env=None):
         event = {}
     if mode not in CODEX_MODES:
         try:
-            landed(Store(env), event.get("session_id"))
+            if teammate_of(event, env) is None:
+                landed(Store(env), event.get("session_id"))
         except Exception:
             pass
     if mode == "register":
@@ -1552,9 +1970,15 @@ def main(argv=None, env=None):
         answered(event, env)
         return 0
     if mode == "sub-stop":
-        agent = event.get("agent_id")
-        if isinstance(agent, str) and SESSION_RE.match(agent):
-            forget_subagents(event, env, only=agent)
+        stopped(event, env)
+        return 0
+    if mode == "sub-tool":
+        try:
+            line = sub_tool(event, env)
+        except Exception:
+            line = None
+        if line is not None:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}))
         return 0
     if mode == "remove":
         after_remove(event, env)
