@@ -1561,7 +1561,7 @@ def teammates():
         home = Path(folder) / "claude"
         team = home / "teams" / "session-abcdefgh"
         inboxes = team / "inboxes"
-        inboxes.mkdir(parents=True)
+        team.mkdir(parents=True)
         config = {"leadAgentId": "team-lead@session-abcdefgh", "leadProcess": {"pid": 4321},
                   "members": [{"name": "team-lead", "agentId": "team-lead@session-abcdefgh"}, {"name": "Mate", "agentId": "Mate@session-abcdefgh"}]}
         (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
@@ -1578,7 +1578,22 @@ def teammates():
         ev = {"session_id": session, "agent_id": agent, "agent_type": "Mate"}
         mate = hooks.teammate_of(ev, env)
         check(mate is not None and mate["name"] == "Mate" and mate["inbox"] == inbox and mate["lead"] == "team-lead" and mate["pid"] == 4321
-              and mate["lead_inbox"] == inboxes / "team-lead.json", f"a named teammate is known from its team's own files, before its mailbox exists: {mate}")
+              and mate["lead_inbox"] == inboxes / "team-lead.json", f"a named teammate is known from its team's member list, before its team has a mailbox folder: {mate}")
+        inboxes.write_text("x", encoding="utf-8")
+        check(hooks.teammate_of(ev, env) is None, "a mailbox folder that is not a folder proves nothing")
+        inboxes.unlink()
+        elsewhere = Path(folder) / "elsewhere"
+        elsewhere.mkdir()
+        try:
+            os.symlink(elsewhere, inboxes, target_is_directory=True)
+        except OSError:
+            pass
+        else:
+            check(hooks.teammate_of(ev, env) is None, "nor does a mailbox folder that is a link to somewhere else")
+            inboxes.unlink()
+        gone = home / "teams" / "session-gone" / "inboxes" / "Mate.json"
+        check(hooks.mailbox_edit(gone, lambda rows: (rows + [{}], "added"), wait=0.3, create=True) is None and not gone.parent.parent.exists(),
+              "a team whose folder is gone is never brought back by a notice")
         for label, bad in (("an unnamed helper", {**ev, "agent_id": "a1b2c3", "agent_type": "general-purpose"}),
                            ("an agent type that is not its id", {**ev, "agent_id": "aOther-0f0f"}),
                            ("a name the team does not list", {**ev, "agent_id": "aGhost-1", "agent_type": "Ghost"}),
@@ -1591,7 +1606,13 @@ def teammates():
         (team / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
         add = lambda rows: (rows + [{"msg_id": "x1", "read": False}], "added")
-        check(hooks.mailbox_edit(inbox, add, wait=0.3) is None and list(inboxes.iterdir()) == [], "a mailbox that does not exist is never created")
+        check(hooks.mailbox_edit(inbox, add, wait=0.3) is None and not inboxes.exists(), "taking something back never starts a mailbox that does not exist")
+        check(hooks.mailbox_edit(inbox, add, wait=0.3, create=True) == "added" and box() == [{"msg_id": "x1", "read": False}]
+              and sorted(p.name for p in inboxes.iterdir()) == ["Mate.json"], "a notice starts the mailbox folder and file when the team has none yet")
+        inbox.unlink()
+        fresh = hooks.mate_deliver(mate, agent, "first notice", env, now=1)
+        check(fresh["entry"] and [r["msg_id"] for r in box()] == [fresh["entry"]], "so a teammate that registered before any team message is still woken")
+        hooks.mate_clear(mate, agent, env)
         inbox.write_text("[]", encoding="utf-8")
         check(hooks.teammate_of({"session_id": "019b2c3d-codex", "agent_id": "a1"}, env) is None, "a Codex helper, which has no team, is never taken for a named teammate")
         check(hooks.mailbox_edit(inbox, add) == "added" and box() == [{"msg_id": "x1", "read": False}]
@@ -1661,7 +1682,7 @@ def teammates():
 
         lead_inbox = inboxes / "team-lead.json"
         made = hooks.mate_deliver(mate, agent, line, env, now=now)
-        check(hooks.mate_alarm(mate, agent, made, env, 180) is False and not lead_inbox.exists(), "a lead with no mailbox is not given one")
+        check(hooks.mate_alarm(mate, agent, made, env, 180) is True and len(box(lead_inbox)) == 1, "a lead whose mailbox does not exist yet is still told")
         lead_inbox.write_text("[]", encoding="utf-8")
         check(hooks.mate_alarm(mate, agent, made, env, 180) is True, "a notice that reached nobody is reported to the lead")
         said = box(lead_inbox)

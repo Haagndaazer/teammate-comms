@@ -1533,7 +1533,7 @@ def teammate_of(event, env):
     inboxes = folder / "inboxes"
     inbox = inboxes / f"{name}.json"
     try:
-        if not inboxes.is_dir() or inbox.is_symlink() or (inbox.exists() and not inbox.is_file()) or inbox.resolve().parent != inboxes.resolve():
+        if inboxes.is_symlink() or (inboxes.exists() and not inboxes.is_dir()) or inbox.is_symlink() or (inbox.exists() and not inbox.is_file()) or inbox.resolve().parent != inboxes.resolve():
             return None
     except OSError:
         return None
@@ -1546,11 +1546,17 @@ def teammate_of(event, env):
             "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else 0}
 
 
-def mailbox_edit(path, change, wait=MAILBOX_WAIT_SECONDS, sleep=time.sleep):
+def mailbox_edit(path, change, wait=MAILBOX_WAIT_SECONDS, sleep=time.sleep, create=False):
     """Changes a Claude Code mailbox file the way Claude Code does: under its lock folder, by replacing the file.
 
-    change(rows) returns (new rows or None for no write, result). Returns that result, or None when the mailbox is missing or could not be read or written."""
+    change(rows) returns (new rows or None for no write, result). Returns that result, or None when the mailbox could not be read or written.
+    A mailbox that does not exist yet is started only with create, as Claude Code starts one on its first message; otherwise None."""
     import secrets
+    if create:
+        try:
+            path.parent.mkdir(exist_ok=True)
+        except OSError:
+            return None
     lock = path.with_name(path.name + ".lock")
     deadline = time.monotonic() + wait
     while True:
@@ -1583,7 +1589,9 @@ def mailbox_edit(path, change, wait=MAILBOX_WAIT_SECONDS, sleep=time.sleep):
             try:
                 text = path.read_text(encoding="utf-8")
             except FileNotFoundError:
-                return None
+                if not create:
+                    return None
+                text = ""
             except OSError:
                 sleep(0.05)
                 continue
@@ -1687,7 +1695,7 @@ def mate_deliver(mate, agent, text, env, now=None):
         prior = old.get("entry") if isinstance(old.get("entry"), str) else None
         return [r for r in rows if prior is None or not (isinstance(r, dict) and r.get("msg_id") == prior)] + [fresh], "added"
 
-    did = mailbox_edit(mate["inbox"], change)
+    did = mailbox_edit(mate["inbox"], change, create=True)
     if did == "kept":
         return old
     made = {"entry": fresh["msg_id"] if did == "added" else None, "text": text, "at": time.time() if now is None else now}
@@ -1780,7 +1788,7 @@ def mate_alarm(mate, agent, made, env, seconds):
             return None, False
         return rows + [mailbox_entry(text)], True
 
-    return mailbox_edit(mate["lead_inbox"], change) is True
+    return mailbox_edit(mate["lead_inbox"], change, create=True) is True
 
 
 def spawn_mate(session, agent, pid, env, run=None):
