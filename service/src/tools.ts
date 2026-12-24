@@ -150,7 +150,7 @@ export function defineTools(context: ToolContext): ToolDef[] {
         project: z.string().optional().describe("The name of your project, when it is already set up: see projects. An empty string takes you out of it."),
         location: z.string().optional().describe("Always pass it: where the project you are working in lives. Give its repository address (what `git remote get-url origin` prints), or the folder path if it is not under version control. You join the project at that location, and it is created if it is new."),
         status: z.string().optional().describe("One line on what you are doing. An empty string clears it."),
-        temporary: z.boolean().optional().describe("Pass true if you are a subagent, meaning another agent started you for one task. The registration is then removed when you stop or after 6 hours without a call. Leave it out in every other case: a session that sets it silently expires."),
+        temporary: z.boolean().optional().describe("Pass true only if you are a named teammate in a Claude Code agent team. The registration is then removed when you leave the team or after 6 hours without a call. Any other agent that another agent started, such as a helper or subagent, does not register at all. Leave it out in every other case: a session that sets it silently expires."),
       }),
     },
     async (input) => reply(await account.register(input), { keep: ["latest"], only: ["agent", "key", "unread", "urgent", "from", "latest", "temporary", "whats_new", "skill", "welcome", "link_ticket", "wake_linked", "wake", "project_setup", "next"] }),

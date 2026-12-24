@@ -399,10 +399,45 @@ def test_attachments():
 
 def test_subagents():
     check(hooks.before_register({"session_id": "s1", "tool_input": {"name": "lead"}}) is None, "the session's own register call is left alone")
-    wanted = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "project": "x"}})
-    check(isinstance(wanted, str) and "temporary: true" in wanted, f"a subagent's register call without temporary is turned back with the step to take, and its input is never changed: {wanted}")
-    said = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper", "temporary": True}})
-    check(said is None, f"a subagent that marked itself temporary is left alone, so its call is not changed: {said}")
+    for label, given in (("without temporary", {"name": "helper", "project": "x"}), ("with temporary", {"name": "helper", "temporary": True}), ("with no input", None)):
+        said = hooks.before_register({"session_id": "s1", "agent_id": "a1b2", "agent_type": "general-purpose", "tool_input": given}, {})
+        check(said == hooks.HELPER_REFUSED and "do not call register again" in said, f"an unnamed helper's register call {label} is refused, with what to do instead: {said}")
+    check(hooks.before_register({"session_id": "019b-codex", "agent_id": "aMate-1", "agent_type": "Mate", "tool_input": {"name": "x", "temporary": True}}, {}, codex=True) == hooks.HELPER_REFUSED,
+          "a Codex helper is refused whatever it calls itself")
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder)
+        team = home / "teams" / "session-abcdefgh"
+        team.mkdir(parents=True)
+        config = team / "config.json"
+        listed = {"leadAgentId": "team-lead@session-abcdefgh", "members": [{"name": "Mate", "agentId": "Mate@session-abcdefgh"}]}
+        config.write_text(json.dumps(listed), encoding="utf-8")
+        claude = {"CLAUDE_CONFIG_DIR": str(home)}
+        mate = {"session_id": "abcdefgh-1234", "agent_id": "aMate-0f0f", "agent_type": "Mate"}
+        check(hooks.before_register({**mate, "tool_input": {"name": "Mate", "temporary": True}}, claude) is None, "a named teammate that marked itself temporary is let through")
+        for label, given in (("without temporary", {"name": "Mate"}), ("with no input", None)):
+            check(hooks.before_register({**mate, "tool_input": given}, claude) == hooks.MATE_TEMPORARY, f"a named teammate's call {label} is turned back with the step to take")
+        check(hooks.before_register({**mate, "session_id": "zzzzzzzz-1", "tool_input": {"temporary": True}}, claude) == hooks.HELPER_REFUSED,
+              "a named agent whose session has no team is refused like any helper")
+        waits = []
+        check(hooks.team_proof({**mate, "agent_id": "a1b2", "agent_type": "general-purpose"}, claude, sleep=waits.append) == (None, False) and waits == [],
+              "an unnamed helper is refused at once, without waiting on any team file")
+        config.write_text("{half", encoding="utf-8")
+        said = hooks.before_register({**mate, "tool_input": {"temporary": True}}, claude)
+        check(said == hooks.TEAM_UNSURE and "again in a few seconds" in said, f"a team file that cannot be read turns the call back as worth another try, never as a final refusal: {said}")
+        config.write_text(json.dumps({**listed, "members": []}), encoding="utf-8")
+        check(hooks.before_register({**mate, "tool_input": {"temporary": True}}, claude) == hooks.HELPER_REFUSED,
+              "a named agent its session's team does not list is refused for good, not asked to try again")
+        config.write_text(json.dumps(listed), encoding="utf-8")
+        (team / "inboxes").write_text("x", encoding="utf-8")
+        check(hooks.before_register({**mate, "tool_input": {"temporary": True}}, claude) == hooks.TEAM_UNSURE, "a listed teammate whose team files are not usable is asked to try again")
+        (team / "inboxes").unlink()
+        config.write_text(json.dumps({**listed, "members": []}), encoding="utf-8")
+
+        def mend(seconds):
+            waits.append(seconds)
+            config.write_text(json.dumps(listed), encoding="utf-8")
+        found, unsure = hooks.team_proof(mate, claude, sleep=mend)
+        check(found is not None and found["name"] == "Mate" and unsure is False and waits == [0.1], "a team file caught while Claude Code rewrites it is read again")
     check(hooks.before_register({"session_id": "s1", "cwd": "/w", "tool_input": {"name": "lead"}}) is None, "the register call is never given a location")
 
     class Answer:
@@ -466,20 +501,40 @@ def test_subagents():
         store.save_seen("s1", {"announced": 4, "nudges": 0, "nudged_at": 0})
         other = TICKET[:-1] + "Z"
 
-        def register(agent_id, reply):
+        left = []
+
+        def register(agent_id, reply, answer=True, codex=False):
             ev = event("s1", reply)
             if agent_id is not None:
                 ev["agent_id"] = agent_id
-            return hooks.after_register(ev, env)
+
+            def gone(request, timeout=0):
+                left.append((request.full_url, request.get_header("Authorization")))
+                if not answer:
+                    raise OSError("down")
+                return Answer({"ok": True})
+            return hooks.after_register(ev, env, opener=gone, codex=codex)
 
         shown = register("a1b2", {"agent": "helper", "key": "k", "temporary": True, "unread": 0, "latest": 0, "link_ticket": other})
-        check(shown["wake_linked"] is False and "temporary" in shown["wake"] and "inbox" in shown["wake"] and "link_ticket" not in shown,
-              f"a subagent is told its registration is temporary and to check its inbox: {shown}")
-        check(store.load("s1")["ticket"] == TICKET and store.load("s1")["agent"] == "Lead" and store.seen("s1")["announced"] == 4,
-              "a subagent registering never touches the lead's link")
-        check(store.child("s1").load("a1b2")["agent"] == "helper" and store.children("s1") == ["a1b2"], "its own link is kept apart, under the session")
+        check(shown["wake_linked"] is False and shown["wake"] == hooks.HELPER_REFUSED + " This registration was removed. Do not use the key from this call." and "key" not in shown and "link_ticket" not in shown
+              and left == [("http://127.0.0.1:9/link/leave", "Bearer " + other)],
+              f"a helper whose register call got past the refusal is removed at once and told so, without its key: {shown} {left}")
+        check(store.load("s1")["ticket"] == TICKET and store.load("s1")["agent"] == "Lead" and store.seen("s1")["announced"] == 4 and store.children("s1") == [],
+              "and nothing is saved for it, nor is the lead's link touched")
+        shown = register("a1b2", {"agent": "helper", "key": "k", "temporary": True, "link_ticket": other}, answer=False)
+        check("could not be removed now" in shown["wake"] and "key" not in shown, f"a removal that fails is said, never passed off as done: {shown}")
+        left.clear()
         shown = register("c3d4", {"agent": "second", "key": "k", "unread": 0, "latest": 0, "link_ticket": other})
-        check("remove_agent" in shown["wake"], f"a subagent that could not be made temporary is told to remove itself: {shown}")
+        check(left == [] and "second as a lasting agent" in shown["wake"] and "it has to register that name again" in shown["wake"] and "key" not in shown,
+              f"a lasting registration that slipped through cannot be undone, so the helper is told to report it: {shown}")
+        shown = register("aMate-1", {"agent": "cx", "key": "k", "temporary": True, "link_ticket": other}, codex=True)
+        check(shown["wake"].startswith(hooks.HELPER_REFUSED) and store.children("s1") == [], f"and the same holds for a Codex helper: {shown}")
+        left.clear()
+        for label, odd in (("no link ticket", {"agent": "h", "key": "k", "temporary": True, "link_ticket": None}), ("a ticket that cannot be used", {"agent": "h", "key": "k", "link_ticket": "nope"})):
+            shown = register("a1b2", odd)
+            check(shown["wake"] == f"{hooks.HELPER_REFUSED} {hooks.REFUSED_KEPT}" and "key" not in shown and left == [], f"a helper's reply with {label} is still refused in words, without its key: {shown}")
+        store.child("s1").save("a1b2", {"ticket": other, "url": "http://127.0.0.1:9", "agent": "helper"})
+        store.child("s1").save("c3d4", {"ticket": other, "url": "http://127.0.0.1:9", "agent": "second"})
         for bad in ("../x", "a b", "", "x" * 80):
             ev = event("s1", {"agent": "evil", "key": "k", "link_ticket": other})
             ev["agent_id"] = bad
@@ -922,11 +977,15 @@ def test_codex():
               "a subagent's hook never takes the notice meant for its lead")
         before = list(spawned)
         line = hooks.codex_register(dict(event("r1", dict(reply, temporary=True)), agent_id="a1b2"), env, spawn=lambda s, e: spawned.append(s) or True, which=lambda name: None)
-        check("You are a subagent" in line and spawned == before, f"a subagent's register is answered as a subagent and starts no listener: {line}")
+        check(hooks.HELPER_REFUSED in line and spawned == before and store.child("r1").load("a1b2") is None,
+              f"a helper's register that got past the refusal is answered with the refusal, saves nothing and starts no listener: {line}")
+        store.child("r1").save("a1b2", {"ticket": TICKET, "url": "http://127.0.0.1:9", "agent": "old"})
+        told = hooks.codex_hook("codex-pre-register", {"session_id": "r1", "agent_id": "a1b2", "tool_input": {"name": "helper", "temporary": True}}, env)
+        check(told["hookSpecificOutput"]["permissionDecisionReason"] == hooks.HELPER_REFUSED, f"in Codex a helper's register is refused even when marked temporary: {told}")
         told = hooks.codex_hook("codex-pre-register", {"session_id": "r1", "agent_id": "a1b2", "tool_input": {"name": "helper"}}, env)
         check(told["hookSpecificOutput"]["permissionDecision"] == "deny" and told["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
               and hooks.codex_hook("codex-pre-register", {"session_id": "r1", "tool_input": {"name": "Ada"}}, env) is None,
-              f"in Codex too a subagent's register is turned back until it is temporary: {told}")
+              f"and without it, while the session's own call is left alone: {told}")
         check(hooks.codex_hook("codex-idle", {"session_id": "r4"}, env) is None and isinstance(store.idle("r4").get("since"), float),
               "a Codex turn that ends starts the idle wait")
         hooks.codex_hook("codex-remove", {"session_id": "r4", "tool_input": {"name": "Bob"}}, env)
@@ -1324,10 +1383,10 @@ def test_command():
             print("SKIP node is not installed; the status line functions were not exercised")
         pre = run("pre-register", {"session_id": "s1", "agent_id": "a1b2", "tool_input": {"name": "helper"}})
         told = json.loads(pre.stdout)["hookSpecificOutput"]
-        check(told == {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": hooks.SUBAGENT_REGISTER},
-              f"the pre-register hook turns a subagent's call back with the step to take and changes no input: {told}")
+        check(told == {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": hooks.HELPER_REFUSED},
+              f"the pre-register hook refuses a helper's call, says why and changes no input: {told}")
         check(run("pre-register", {"session_id": "s1", "tool_input": {"name": "lead"}}).stdout == b""
-              and run("pre-register", {"session_id": "s1", "agent_id": "a1b2"}).stdout == b"", "and says nothing for the lead or for a call with no arguments")
+              and b"deny" in run("pre-register", {"session_id": "s1", "agent_id": "a1b2"}).stdout, "says nothing for the lead, and refuses a helper's call with no arguments too")
         check(run("listen", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0 and run("listen-start", {"session_id": "s1", "agent_id": "a1b2"}).returncode == 0,
               "a listener is never started from inside a subagent")
         check(run("sub-stop", {"session_id": "s1", "agent_id": "never-registered"}).returncode == 0, "a subagent that never registered stops cleanly")
@@ -1719,7 +1778,8 @@ def teammates():
         check(shown["wake_linked"] is False and "listener" in shown["wake"], f"a listener that cannot start is said plainly: {shown['wake']}")
         plain = event(session, {"agent": "plain2", "key": "k", "temporary": True, "unread": 0, "latest": 0, "link_ticket": other}, agent_id="a9z9", agent_type="general-purpose")
         shown = hooks.after_register(plain, env, spawn=lambda *a: spawned.append("wrong") or True)
-        check(shown["wake_linked"] is False and "not woken" in shown["wake"] and "wrong" not in spawned, "an unnamed helper is registered as before, with no listener")
+        check(shown["wake_linked"] is False and shown["wake"].startswith(hooks.HELPER_REFUSED) and "wrong" not in spawned and child.load("a9z9") is None,
+              f"an unnamed helper beside a named teammate is refused, with no listener and nothing saved: {shown}")
 
         again = []
         check(hooks.stopped({"session_id": session, "agent_id": agent}, env, spawn=lambda *a: again.append(a[:3])) is False and child.load(agent) is not None

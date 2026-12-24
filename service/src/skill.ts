@@ -1,4 +1,4 @@
-export const SKILL_VERSION = "0.18.2";
+export const SKILL_VERSION = "0.19.0";
 
 const RAW = "https://raw.githubusercontent.com/Haagndaazer/teammate-comms";
 const FILE = "local/skills/teammate-comms/SKILL.md";

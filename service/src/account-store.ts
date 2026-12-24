@@ -87,7 +87,7 @@ export type Kind = (typeof KINDS)[number];
 export type Priority = (typeof PRIORITIES)[number];
 
 export const BAD_KEY =
-  "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again. A temporary registration, such as a subagent's, ends after 6 hours without a call: register again with the same name and temporary set to true";
+  "that agent name and key do not match. If you restarted or lost your key, call the comms register tool with your own name again. If you did not, another session may have taken this name: tell your user instead of registering again. A temporary registration, such as a named teammate's, ends after 6 hours without a call: register again with the same name and temporary set to true";
 export const NO_RECIPIENT = "there is no agent by that name in this account. Call roster to see who is registered";
 export const NO_MESSAGE = "there is no message with that id that you can see. Use an id from inbox, thread or group history";
 export const NO_GROUP = "there is no group by that name. Call group with action list to see the groups";
@@ -533,7 +533,7 @@ export class AccountStore {
       const existing = this.rows("SELECT name, news, temp, signin, created, placed FROM agents WHERE name = ?", name)[0];
       if (existing) {
         if (temporary && Number(existing.temp) === 0) {
-          return { error: `${String(existing.name)} is the name of a lasting agent. As a subagent, choose a different name` };
+          return { error: `${String(existing.name)} is the name of a lasting agent. As a temporary agent, choose a different name` };
         }
         if (this.strict && signin && text(existing.signin) !== signin) {
           return {
@@ -1945,7 +1945,7 @@ export class AccountStore {
     return this.transaction((): { approval: string; expires_in_minutes: number; duplicate?: true; from: string } | { confirmed: "confirmed" | "vouched"; from: string; minutes_left?: number } | Refusal => {
       const me = this.identity(agent);
       if (!me) return { error: BAD_KEY };
-      if (me.temp) return { error: "a subagent cannot ask its user for a confirmation. Tell the agent that started you what the message asks, and let it ask" };
+      if (me.temp) return { error: "a temporary agent cannot ask its user for a confirmation. Tell the agent that started you what the message asks, and let it ask" };
       if (typeof message !== "string" || !message) return { error: "message is required: the id of the message you want your user to confirm" };
       const post = this.post(message);
       if (!post || !this.sees(me, post)) return { error: NO_MESSAGE };

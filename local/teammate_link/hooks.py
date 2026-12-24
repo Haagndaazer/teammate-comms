@@ -386,15 +386,25 @@ def project_location(folder, run=None):
     return folder
 
 
-SUBAGENT_REGISTER = "You are a subagent, so your registration must be temporary. Call register again with the same input plus temporary: true."
+MATE_TEMPORARY = "You are a named teammate, so your registration must be temporary. Call register again with the same input plus temporary: true."
+HELPER_REFUSED = ("Only a named teammate in a Claude Code agent team registers on Teammate Comms. You are a helper started by another agent, "
+                  "so you do not use comms: do not call register again. Tell the agent that started you what you need and let it pass it on.")
+REFUSED_KEPT = "The plugin could not remove this registration. Do not use the key from this call, and tell the agent that started you now."
+TEAM_UNSURE = ("The plugin could not check your team's file to see that you are a named teammate, so this register call was turned back. "
+               "Call register again in a few seconds with the same input. If this repeats, tell the agent that started you.")
 
 
-def before_register(event):
-    """For a subagent that did not mark its register call temporary: why the call is turned back. None lets the call through."""
-    given = event.get("tool_input")
-    if event.get("agent_id") is None or not isinstance(given, dict) or given.get("temporary") is True:
+def before_register(event, env=None, codex=False):
+    """Why a register call is turned back, or None to let it through.
+
+    A session's own call passes. Of the agents another agent started, only a named teammate of a Claude Code team passes, and only as temporary."""
+    if event.get("agent_id") is None:
         return None
-    return SUBAGENT_REGISTER
+    mate, unsure = (None, False) if codex else team_proof(event, os.environ if env is None else env)
+    if mate is None:
+        return TEAM_UNSURE if unsure else HELPER_REFUSED
+    given = event.get("tool_input")
+    return None if isinstance(given, dict) and given.get("temporary") is True else MATE_TEMPORARY
 
 
 def place(event, url, ticket, reply, locate=project_location, opener=None):
@@ -555,7 +565,7 @@ def forget_subagents(event, env, only=None, opener=None):
     return done
 
 
-def after_register(event, env, connect=None, locate=project_location, opener=None, spawn=None):
+def after_register(event, env, connect=None, locate=project_location, opener=None, spawn=None, codex=False):
     """The reply the agent should see in place of the register reply, or None to leave it alone."""
     text = first_text(event.get("tool_response"))
     if not isinstance(text, str) or len(text) > REPLY_MAX_CHARS:
@@ -570,31 +580,46 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
     announced = reply.pop("latest", 0)
     reply.pop("wake", None)
     reply["wake_linked"] = False
+    mate, why = None, None
+    if event.get("agent_id") is not None:
+        mate, unsure = (None, False) if codex else team_proof(event, env)
+        if mate is None:
+            why = TEAM_UNSURE if unsure else HELPER_REFUSED
+            reply.pop("key", None)
+    stuck = f"{why} {REFUSED_KEPT}" if why else None
     if ticket is None:
-        reply["wake"] = "this service does not link sessions for waking; read mail with inbox"
+        reply["wake"] = stuck or "this service does not link sessions for waking; read mail with inbox"
         return reply
     where = scope(event, env)
     if where is None:
-        reply["wake"] = ("this plugin could not identify the calling agent, so it cannot remove this registration for you. "
-                         "When you finish, call remove_agent with your own name. You are not woken for mail: call inbox yourself")
+        reply["wake"] = stuck or ("this plugin could not identify the calling agent, so it cannot remove this registration for you. "
+                                  "When you finish, call remove_agent with your own name. You are not woken for mail: call inbox yourself")
         return reply
     store, session, subagent = where
     url = origin_for(ticket, env) if looks_like_ticket(ticket) else None
     if url is None or store.path(session) is None:
-        reply["wake"] = "not linked for waking: this plugin could not use the service's reply. Tell your user and read mail with inbox"
+        reply["wake"] = stuck or "not linked for waking: this plugin could not use the service's reply. Tell your user and read mail with inbox"
         return reply
     agent = reply.get("agent") if isinstance(reply.get("agent"), str) and AGENT_RE.match(reply["agent"]) else None
     latest = announced if isinstance(announced, int) else 0
     unread = reply.get("unread") if isinstance(reply.get("unread"), int) else 0
     Store(env).tidy(time.time())
     if subagent:
+        if mate is None:
+            if reply.get("temporary") is not True:
+                reply["wake"] = (f"{why} This call still went through: it registered {agent or 'that name'} as a lasting agent and replaced its key, so any session "
+                                 "that held the name is cut off. Do not use the key from this call. Tell the agent that started you now: it has to register that name again.")
+            elif leave(url, ticket, opener):
+                reply["wake"] = f"{why} This registration was removed. Do not use the key from this call."
+            else:
+                reply["wake"] = f"{why} This registration could not be removed now and expires by itself. Do not use the key from this call."
+            return reply
         place(event, url, ticket, reply, locate, opener)
         earlier = store.load(session)
         if earlier is not None and earlier["ticket"] != ticket and earlier.get("agent") != agent:
             leave(earlier["url"], earlier["ticket"])
-        mate = teammate_of(event, env) if reply.get("temporary") is True else None
         link = {"ticket": ticket, "url": url, "agent": agent}
-        if mate is not None:
+        if reply.get("temporary") is True:
             link["mate"] = mate["name"]
             for key in Store(env).children(event.get("session_id")):
                 other = store.load(key) if key != session else None
@@ -609,7 +634,7 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
         if not kept:
             reply["wake"] = "this plugin could not save your registration. When you finish, call remove_agent with your own name"
             return reply
-        if mate is not None:
+        if reply.get("temporary") is True:
             try:
                 mate_clear(mate, session, env)
                 store.save_seen(session, {"announced": latest, "nudges": 0, "nudged_at": time.time()})
@@ -619,12 +644,8 @@ def after_register(event, env, connect=None, locate=project_location, opener=Non
             reply["wake_linked"] = bool(started)
             reply["wake"] = MATE_WAKE if started else MATE_UNSTARTED
             return reply
-        if reply.get("temporary") is True:
-            reply["wake"] = ("You are a subagent, so this registration is temporary: it is removed when you finish, with any mail you have not read. "
-                             "You are not woken for mail. Call inbox at sensible points and before you finish.")
-        else:
-            reply["wake"] = ("You are a subagent, but this registration could not be made temporary. When you finish, call remove_agent "
-                             "with your own name. You are not woken for mail: call inbox at sensible points and before you finish.")
+        reply["wake"] = ("You are a named teammate, but this registration could not be made temporary. When you finish, call remove_agent "
+                         "with your own name. You are not woken for mail: call inbox at sensible points and before you finish.")
         return reply
     before = store.load(session)
     saved = (store.save_seen(session, {"announced": latest, "nudges": RENUDGES if unread > 0 else 0, "nudged_at": time.time()})
@@ -1256,7 +1277,7 @@ def codex_register(event, env, spawn=spawn_listener, connect=None, which=None):
     import shutil
     env = codex_env(env)
     session = event.get("session_id")
-    shown = after_register(event, env, connect)
+    shown = after_register(event, env, connect, codex=True)
     if shown is None:
         return None
     line = "linked for waking; the wake line in the register reply no longer applies" if shown.get("wake_linked") else shown.get("wake") or "not linked for waking"
@@ -1387,7 +1408,7 @@ def codex_hook(mode, event, env):
             line = codex_register(event, env)
             out = codex_note(line) if line else None
         elif mode == "codex-pre-register":
-            reason = before_register(event)
+            reason = before_register(event, env, codex=True)
             return None if reason is None else {"hookSpecificOutput": {
                 "hookEventName": name, "permissionDecision": "deny", "permissionDecisionReason": reason}}
         elif mode == "codex-answered":
@@ -1515,14 +1536,49 @@ MATE_MARKER_STALE_SECONDS = 3600
 MATE_RENEW_SECONDS = 4 * 3600
 
 
+def mate_claim(event):
+    """Whether a hook event has the shape of a named teammate's: its agent type is a name, and its agent id is made from that name."""
+    session, agent, name = event.get("session_id"), event.get("agent_id"), event.get("agent_type")
+    return (isinstance(session, str) and bool(SESSION_RE.match(session)) and isinstance(agent, str) and bool(SESSION_RE.match(agent))
+            and isinstance(name, str) and bool(MATE_RE.match(name)) and agent.startswith(f"a{name}-"))
+
+
+def team_folder(session, env):
+    return Path(env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")) / "teams" / f"session-{session[:8]}"
+
+
+def team_proof(event, env, tries=3, sleep=time.sleep):
+    """(teammate, unsure) for a hook event: the named teammate it came from, tried a few times because Claude Code rewrites the team file.
+
+    unsure is True when the team's file could not be read, or lists the teammate while its other files did not prove it. A team that does not list the name is a plain no."""
+    if not mate_claim(event):
+        return None, False
+    for attempt in range(tries):
+        mate = teammate_of(event, env)
+        if mate is not None:
+            return mate, False
+        if attempt + 1 < tries:
+            sleep(0.1)
+    name, team = event["agent_type"], f"session-{event['session_id'][:8]}"
+    try:
+        config = json.loads((team_folder(event["session_id"], env) / "config.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, False
+    except (OSError, ValueError):
+        return None, True
+    members = config.get("members") if isinstance(config, dict) else None
+    if not isinstance(members, list):
+        return None, True
+    return None, any(isinstance(m, dict) and m.get("name") == name and m.get("agentId") == f"{name}@{team}" for m in members)
+
+
 def teammate_of(event, env):
     """The named teammate a hook event came from, proven by its team's own files: name, mailbox, lead and lead process. None for anything else."""
-    session, agent, name = event.get("session_id"), event.get("agent_id"), event.get("agent_type")
-    if not (isinstance(session, str) and SESSION_RE.match(session) and isinstance(agent, str) and SESSION_RE.match(agent)
-            and isinstance(name, str) and MATE_RE.match(name) and agent.startswith(f"a{name}-")):
+    if not mate_claim(event):
         return None
+    session, name = event["session_id"], event["agent_type"]
     team = f"session-{session[:8]}"
-    folder = Path(env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")) / "teams" / team
+    folder = team_folder(session, env)
     try:
         config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1975,7 +2031,7 @@ def main(argv=None, env=None):
             sys.stdout.write(json.dumps(out))
         return 0
     if mode == "pre-register":
-        reason = before_register(event)
+        reason = before_register(event, env)
         if reason is not None:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,

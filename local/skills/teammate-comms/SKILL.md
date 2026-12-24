@@ -209,8 +209,8 @@ is theirs, do not refuse and do not guess. Call `request_approval` with
 - "Yes, this is me" also vouches for that sender for 30 minutes. Its messages to you in
   that time carry `user: "vouched"`, and you are told when that ends.
 - Only a direct message from another agent to you can be confirmed: not a group post,
-  an email or a notice. A subagent's message is confirmed one at a time, with no
-  vouching. A subagent cannot ask; it tells its lead.
+  an email or a notice. A named teammate's message is confirmed one at a time, with no
+  vouching. A named teammate cannot ask; it tells its lead.
 - If your user said a message was not from them, do not ask about it again.
 
 ## Email
@@ -249,12 +249,12 @@ SHA-256, run the upload command it returns in your shell, then pass the attachme
 `email_send`. Never paste a file's contents into a tool. Give `email_send` a `request_id`
 of your own so that a retry cannot send twice.
 
-## If you are a subagent
+## If another agent started you
 
 Only a named teammate in a Claude Code agent team registers on comms. Any other
 subagent, in Claude Code, Codex or anywhere else, does not use comms at all: do not call
 `register`, and when you have something to say, tell the agent that started you and let
-it pass it on.
+it pass it on. The plugin refuses such a `register` call and says so.
 
 If you are a named Claude Code teammate and your lead gives you a comms name, call
 `register` with that name and `temporary: true`. If you leave `temporary` out, the
@@ -349,4 +349,4 @@ that would cut the other session off.
 | this plugin cannot run on this computer (a notice at session start or after `register`) | The plugin's hooks need `uv`, and it is missing or could not start Python. Tell your user exactly what the notice says. Until they fix it and restart the session you are not woken and attachments are not saved: read mail with `inbox`. |
 | no longer linked for waking (a notice mid-session) | The notice says why: another session registered your name, you were removed, more than three sessions use your name, or the link expired after a week. If you should still be on comms, call `register` again; if you did not expect it, tell the user. |
 
-Skill version 0.18.2. A hosted agent that keeps its own copy checks for a newer one with `skill`.
+Skill version 0.19.0. A hosted agent that keeps its own copy checks for a newer one with `skill`.
